@@ -1,0 +1,12 @@
+{
+  "name": "Chinese New Year",
+  "description": "Rich red and gold with lanterns.",
+  "effect": "LANTERNS",
+  "colors": {
+    "background": "#1A0809", "foreground": "#FFF3DF", "card": "#301011", "card-foreground": "#FFF3DF",
+    "card-hover": "#592024", "muted": "#4A191C", "muted-foreground": "#E0C3A8", "border": "#D9A95566",
+    "input": "#552021", "primary": "#F4C86A", "primary-foreground": "#2A1010", "secondary": "#8A2228",
+    "secondary-foreground": "#FFF3DF", "accent": "#8A2228", "accent-foreground": "#FFF3DF", "sidebar": "#130506",
+    "sidebar-accent": "#702024", "checkbox": "#F4C86A", "checkbox-tick": "#2A1010", "score": "#F4C86A", "destructive": "#F07A70"
+  }
+}

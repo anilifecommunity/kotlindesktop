@@ -1,0 +1,10 @@
+{
+  "name": "Thanksgiving",
+  "description": "Autumn brown and warm gold with leaves.",
+  "effect": "LEAVES",
+  "colors": {
+    "background": "#1A100A", "foreground": "#FFF2DF", "card": "#2C1A10", "card-foreground": "#FFF2DF",
+    "muted": "#41291A", "muted-foreground": "#E0C7A9", "primary": "#EFB86E", "primary-foreground": "#241308",
+    "sidebar": "#140B07", "accent": "#59331C", "accent-foreground": "#FFF2DF", "score": "#EFB86E"
+  }
+}

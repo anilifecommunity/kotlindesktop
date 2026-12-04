@@ -1,0 +1,24 @@
+{
+  "events": [
+    {
+      "id": "chinese-new-year",
+      "title": "Chinese New Year",
+      "start": "2027-01-30",
+      "end": "2027-02-13",
+      "mode": "country",
+      "country": "CN",
+      "limit": 21,
+      "chineseTitles": true
+    },
+    {
+      "id": "chinese-new-year-2028",
+      "title": "Chinese New Year",
+      "start": "2028-01-19",
+      "end": "2028-02-02",
+      "mode": "country",
+      "country": "CN",
+      "limit": 21,
+      "chineseTitles": true
+    }
+  ]
+}

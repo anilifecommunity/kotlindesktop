@@ -1,0 +1,12 @@
+{
+  "name": "Neon City",
+  "description": "A futuristic neon yellow and cyan palette.",
+  "effect": "STARS",
+  "colors": {
+    "background": "#090C19", "foreground": "#F8F9F1", "card": "#14192B", "card-foreground": "#F8F9F1",
+    "card-hover": "#232D42", "muted": "#232D42", "muted-foreground": "#BDC8D1", "border": "#59DFF066",
+    "input": "#243149", "primary": "#F4E95D", "primary-foreground": "#12140C", "secondary": "#164856",
+    "secondary-foreground": "#F8F9F1", "accent": "#164856", "accent-foreground": "#F8F9F1", "sidebar": "#060916",
+    "sidebar-accent": "#164856", "checkbox": "#F4E95D", "checkbox-tick": "#12140C", "score": "#59DFF0"
+  }
+}

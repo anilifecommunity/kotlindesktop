@@ -1,0 +1,10 @@
+{
+  "name": "New Year's",
+  "description": "Midnight blue and gold with stars.",
+  "effect": "STARS",
+  "colors": {
+    "background": "#080B1A", "foreground": "#F9F4E8", "card": "#11182A", "card-foreground": "#F9F4E8",
+    "muted": "#202A41", "muted-foreground": "#C1C9D9", "primary": "#F3D17C", "primary-foreground": "#20160B",
+    "sidebar": "#050817", "accent": "#263754", "accent-foreground": "#F9F4E8", "score": "#F3D17C"
+  }
+}
