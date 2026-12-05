@@ -324,8 +324,10 @@ object TrackingAccount {
 
     private suspend fun malProfile(): TrackingProfile {
         val profile = MyAnimeListSync.profile()
-        val list = MyAnimeListSync.list()
+        val cached = MyAnimeListSync.entries.value
+        val list = cached.ifEmpty { MyAnimeListSync.list() }
         ensureCards(list.map { it.id })
+        recompute()
         return malTrackingProfile(profile, list, malCards.toMap())
     }
 

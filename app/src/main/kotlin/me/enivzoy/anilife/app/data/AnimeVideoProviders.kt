@@ -60,6 +60,13 @@ data class AnimeVideoSource(
     val label: String get() = listOfNotNull(provider, server, quality, format.uppercase()).joinToString(" · ")
     val audioLanguage: AudioLanguage get() = AudioLanguages.forSource(language, audio)
     val resolvedLanguage: String get() = AudioLanguages.displayName(audioLanguage)
+    val audioKindLabel: String
+        get() = when (audioKind?.lowercase()) {
+            "dub" -> "Dub"
+            "multi" -> "Sub + Dub"
+            "original" -> "Sub"
+            else -> if (audio.equals("Dub", true)) "Dub" else "Sub"
+        }
 }
 
 // Same URL can arrive twice with different metadata. Keep audio variants apart so a dub cannot

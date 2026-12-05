@@ -488,9 +488,10 @@ fun AnimeWatchScreen(
                             LazyColumn(Modifier.fillMaxSize(), state = serverListState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 grouped.forEach { (group, langSources) ->
                                     val (kind, language) = group
+                                    val kindLabel = langSources.firstOrNull()?.audioKindLabel ?: kind
                                     item(key = "audio-$kind-$language") {
                                         Text(
-                                            "$kind · $language".uppercase(),
+                                            "$kindLabel · $language".uppercase(),
                                             color = AniLifeColors.MutedForeground,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
@@ -642,10 +643,25 @@ private fun ServerRow(source: AnimeVideoSource, onClick: () -> Unit) {
             .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(13.dp)).padding(13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(source.provider, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    source.provider,
+                    Modifier.weight(1f, fill = false),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                SourceBadge(
+                    source.audioKindLabel.uppercase(),
+                    if (source.audioKindLabel.contains("Dub", true)) AniLifeColors.Gold else AniLifeColors.Primary,
+                )
+                SourceBadge(source.resolvedLanguage, Color.White.copy(alpha = 0.72f))
+            }
             Text(
-                listOfNotNull(source.server.takeIf(String::isNotBlank), source.quality, source.format.uppercase(), source.resolvedLanguage).joinToString(" · "),
+                listOfNotNull(source.server.takeIf(String::isNotBlank), source.quality, source.format.uppercase()).joinToString(" · "),
                 color = Color.White.copy(alpha = 0.52f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -655,6 +671,18 @@ private fun ServerRow(source: AnimeVideoSource, onClick: () -> Unit) {
             Text("Play", modifier = Modifier.padding(start = 4.dp), fontSize = 12.sp)
         }
     }
+}
+
+@Composable
+private fun SourceBadge(text: String, color: Color) {
+    Text(
+        text,
+        Modifier.clip(CircleShape).background(color.copy(alpha = 0.14f)).padding(horizontal = 7.dp, vertical = 2.dp),
+        color = color,
+        fontSize = 9.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 1,
+    )
 }
 
 @Composable

@@ -5,9 +5,17 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class ServerPriorityTest {
-	private fun source(provider: String, server: String, quality: String, id: String) = AnimeVideoSource(
-		provider = provider, server = server, audio = "Sub", format = "hls", quality = quality,
-		url = "https://example.test/$id.m3u8", headers = emptyMap(),
+	private fun source(
+		provider: String,
+		server: String,
+		quality: String,
+		id: String,
+		audio: String = "Sub",
+		audioKind: String? = null,
+		language: String = "",
+	) = AnimeVideoSource(
+		provider = provider, server = server, audio = audio, format = "hls", quality = quality,
+		url = "https://example.test/$id.m3u8", headers = emptyMap(), language = language, audioKind = audioKind,
 	)
 
 	@Test
@@ -44,11 +52,36 @@ class ServerPriorityTest {
 		val second = source("sun", "vault", "720p", "b")
 		val disabled = ServerPreference("HOP", "vid", false)
 		val merged = mergeDiscoveredServers(listOf(disabled), listOf(first, second, second))
-		assertEquals(listOf(disabled, ServerPreference("sun", "vault")), merged)
+		assertEquals(
+			listOf(
+				disabled.copy(audioKinds = setOf("sub")),
+				ServerPreference("sun", "vault", audioKinds = setOf("sub")),
+			),
+			merged,
+		)
 		assertEquals(listOf(second), prioritizeServers(listOf(first, second), merged))
 		assertEquals(second, pickDownloadSource(listOf(first, second), DownloadTarget(1080, "Vid"), serverPriority = merged))
 		assertEquals(null, pickDownloadSource(listOf(first), DownloadTarget(1080, "Auto"), serverPriority = merged))
 		assertEquals(emptyList(), prioritizeServers(listOf(first), merged))
+	}
+
+	@Test
+	fun discoveryTracksAudioKindsAndKnownLanguages() {
+		val sub = source("sun", "vault", "1080p", "a", language = "Japanese")
+		val dub = source("sun", "vault", "720p", "b", audio = "Dub", language = "English")
+		val multi = source("hop", "Vid", "1080p", "c", audio = "Dub", audioKind = "multi", language = "English")
+		val merged = mergeDiscoveredServers(emptyList(), listOf(sub, dub, multi))
+		assertEquals(
+			ServerPreference("sun", "vault", audioKinds = setOf("sub", "dub"), languages = setOf("Japanese", "English")),
+			merged[0],
+		)
+		assertEquals(
+			ServerPreference("hop", "Vid", audioKinds = setOf("sub", "dub"), languages = setOf("English")),
+			merged[1],
+		)
+		assertEquals("Sub", sub.audioKindLabel)
+		assertEquals("Dub", dub.audioKindLabel)
+		assertEquals("Sub + Dub", multi.audioKindLabel)
 	}
 
 	@Test
@@ -75,7 +108,12 @@ class ServerPriorityTest {
 			file.writeText("audio=sub\n")
 			val store = AppSettingsStore(file)
 			assertEquals(emptyList(), store.settings.value.serverPriority)
-			val priorities = listOf(ServerPreference("sun", "vault-7-direct-1"), ServerPreference("hop", "Vid", false), ServerPreference("custom/module", "server=1"), ServerPreference("extra", "fourth"))
+			val priorities = listOf(
+				ServerPreference("sun", "vault-7-direct-1", audioKinds = setOf("sub"), languages = setOf("Japanese")),
+				ServerPreference("hop", "Vid", false, audioKinds = setOf("sub", "dub"), languages = setOf("English")),
+				ServerPreference("custom/module", "server=1"),
+				ServerPreference("extra", "fourth"),
+			)
 			store.update { it.copy(serverPriority = priorities) }
 			assertEquals(priorities, AppSettingsStore(file).settings.value.serverPriority)
 		} finally {

@@ -117,6 +117,7 @@ data class AppSettings(
     val appFont: String = "SansSerif",
     val appFontFile: String = "",
     val downloadDirectory: String? = null,
+    val preferredResolution: String = "auto",
     val playIntro: Boolean = true,
     val minimizeToTray: Boolean = true,
     val titleLanguage: String = "english",
@@ -169,6 +170,10 @@ data class AppSettings(
     val caveIncognito: Boolean = false,
     val showDiscoButton: Boolean = true,
     val strictFilter: Boolean = false,
+    val dopamineEnabled: Boolean = true,
+    val currentStreak: Int = 0,
+    val lastOpenedDate: String = "",
+    val longestStreak: Int = 0,
 ) {
     val subtitleAppearance: SubtitleAppearance
         get() = SubtitleAppearance(
@@ -288,10 +293,22 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
                 ?.let { AudioLanguages.parse(it)?.code }
                 ?: deviceAudioLanguage(),
             serverPriority = (1..(properties.getProperty("serverPriorityCount")?.toIntOrNull()?.coerceIn(0, 10000) ?: 3)).map { index ->
-                ServerPreference(properties.getProperty("serverPriority${index}Provider", ""), properties.getProperty("serverPriority${index}Server", ""), properties.getProperty("serverPriority${index}Enabled", "true").toBooleanStrictOrNull() ?: true)
+                ServerPreference(
+                    provider = properties.getProperty("serverPriority${index}Provider", ""),
+                    server = properties.getProperty("serverPriority${index}Server", ""),
+                    enabled = properties.getProperty("serverPriority${index}Enabled", "true").toBooleanStrictOrNull() ?: true,
+                    audioKinds = parseServerAudioKinds(properties.getProperty("serverPriority${index}Audio")),
+                    languages = parseServerLanguages(properties.getProperty("serverPriority${index}Languages")),
+                )
             }.filter { it.provider.isNotBlank() && it.server.isNotBlank() },
             caveServerPriority = (1..(properties.getProperty("caveServerPriorityCount")?.toIntOrNull()?.coerceIn(0, 10000) ?: 0)).map { index ->
-                ServerPreference(properties.getProperty("caveServerPriority${index}Provider", ""), properties.getProperty("caveServerPriority${index}Server", ""), properties.getProperty("caveServerPriority${index}Enabled", "true").toBooleanStrictOrNull() ?: true)
+                ServerPreference(
+                    provider = properties.getProperty("caveServerPriority${index}Provider", ""),
+                    server = properties.getProperty("caveServerPriority${index}Server", ""),
+                    enabled = properties.getProperty("caveServerPriority${index}Enabled", "true").toBooleanStrictOrNull() ?: true,
+                    audioKinds = parseServerAudioKinds(properties.getProperty("caveServerPriority${index}Audio")),
+                    languages = parseServerLanguages(properties.getProperty("caveServerPriority${index}Languages")),
+                )
             }.filter { it.provider.isNotBlank() && it.server.isNotBlank() },
             subtitleLanguage = properties.getProperty("subtitleLanguage", "en"),
             subtitlesByDefault = properties.getProperty("subtitlesByDefault", "true").toBooleanStrictOrNull() ?: true,
@@ -332,6 +349,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             appFont = properties.getProperty("appFont", "SansSerif"),
             appFontFile = resolvePortableFontPath(properties.getProperty("appFontFile", ""), System.getProperty("os.name"), portableUserDataDirectory()),
             downloadDirectory = properties.getProperty("downloadDirectory")?.takeIf(String::isNotBlank),
+            preferredResolution = properties.getProperty("preferredResolution", "auto").takeIf { it in resolutionChoices } ?: "auto",
             playIntro = properties.getProperty("playIntro", "true").toBooleanStrictOrNull() ?: true,
             minimizeToTray = properties.getProperty("minimizeToTray", "true").toBooleanStrictOrNull() ?: true,
             titleLanguage = properties.getProperty("titleLanguage") ?: if (properties.getProperty("preferEnglishTitles", "true").toBooleanStrictOrNull() ?: true) "english" else "romaji",
@@ -377,6 +395,10 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             caveIncognito = properties.getProperty("caveIncognito", "false").toBooleanStrictOrNull() ?: false,
             showDiscoButton = properties.getProperty("showDiscoButton", "true").toBooleanStrictOrNull() ?: true,
             strictFilter = properties.getProperty("strictFilter", "false").toBooleanStrictOrNull() ?: false,
+            dopamineEnabled = properties.getProperty("dopamineEnabled", "true").toBooleanStrictOrNull() ?: true,
+            currentStreak = properties.getProperty("currentStreak", "0").toIntOrNull()?.coerceAtLeast(0) ?: 0,
+            lastOpenedDate = properties.getProperty("lastOpenedDate").orEmpty(),
+            longestStreak = properties.getProperty("longestStreak", "0").toIntOrNull()?.coerceAtLeast(0) ?: 0,
             expServerSelectionAvailability = properties.getProperty("expServerSelectionAvailability", "false").toBooleanStrictOrNull() ?: false,
             expMenuAmbience = properties.getProperty("expMenuAmbience", "false").toBooleanStrictOrNull() ?: false,
             uiLanguage = UiLanguage.parse(properties.getProperty("uiLanguage")),
@@ -416,12 +438,16 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
                 setProperty("serverPriority${index + 1}Provider", preference.provider)
                 setProperty("serverPriority${index + 1}Server", preference.server)
                 setProperty("serverPriority${index + 1}Enabled", preference.enabled.toString())
+                setProperty("serverPriority${index + 1}Audio", preference.audioKinds.sorted().joinToString("|"))
+                setProperty("serverPriority${index + 1}Languages", preference.languages.sorted().joinToString("|"))
             }
             setProperty("caveServerPriorityCount", settings.caveServerPriority.size.toString())
             settings.caveServerPriority.forEachIndexed { index, preference ->
                 setProperty("caveServerPriority${index + 1}Provider", preference.provider)
                 setProperty("caveServerPriority${index + 1}Server", preference.server)
                 setProperty("caveServerPriority${index + 1}Enabled", preference.enabled.toString())
+                setProperty("caveServerPriority${index + 1}Audio", preference.audioKinds.sorted().joinToString("|"))
+                setProperty("caveServerPriority${index + 1}Languages", preference.languages.sorted().joinToString("|"))
             }
             setProperty("subtitleLanguage", settings.subtitleLanguage)
             setProperty("subtitlesByDefault", settings.subtitlesByDefault.toString())
@@ -460,6 +486,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("appFont", settings.appFont)
             setProperty("appFontFile", settings.appFontFile)
             settings.downloadDirectory?.let { setProperty("downloadDirectory", it) }
+            setProperty("preferredResolution", settings.preferredResolution)
             setProperty("playIntro", settings.playIntro.toString())
             setProperty("minimizeToTray", settings.minimizeToTray.toString())
             setProperty("titleLanguage", settings.titleLanguage)
@@ -502,6 +529,10 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("caveIncognito", settings.caveIncognito.toString())
             setProperty("showDiscoButton", settings.showDiscoButton.toString())
             setProperty("strictFilter", settings.strictFilter.toString())
+            setProperty("dopamineEnabled", settings.dopamineEnabled.toString())
+            setProperty("currentStreak", settings.currentStreak.toString())
+            setProperty("lastOpenedDate", settings.lastOpenedDate)
+            setProperty("longestStreak", settings.longestStreak.toString())
             setProperty("expServerSelectionAvailability", settings.expServerSelectionAvailability.toString())
             setProperty("expMenuAmbience", settings.expMenuAmbience.toString())
             setProperty("uiLanguage", settings.uiLanguage.name)
@@ -578,6 +609,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         captionFontFile = captionFontFile.take(2048),
         appFontFile = appFontFile.take(2048),
         downloadDirectory = downloadDirectory?.let { runCatching { Path.of(it).toAbsolutePath().normalize().toString() }.getOrNull() },
+        preferredResolution = preferredResolution.takeIf { it in resolutionChoices } ?: "auto",
         discordApplicationId = discordApplicationId.filter(Char::isDigit).take(20),
         homeSectionOrder = HomeSection.normalizeOrder(homeSectionOrder),
         hiddenHomeSections = hiddenHomeSections.intersect(HomeSection.entries.toSet()),
@@ -592,6 +624,9 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         captionPreset = captionPreset.takeIf { it in captionPresets } ?: "custom",
         keyBindings = keyBindings.withPlayerDefaults(),
         trackingProvider = trackingProvider.takeIf { it in setOf("AUTO", "ANI_LIST", "MY_ANIME_LIST") } ?: "AUTO",
+        currentStreak = currentStreak.coerceAtLeast(0),
+        longestStreak = longestStreak.coerceAtLeast(currentStreak.coerceAtLeast(0)),
+        lastOpenedDate = lastOpenedDate.takeIf { runCatching { LocalDate.parse(it) }.isSuccess }.orEmpty(),
         expSmartDownloadsStartAfter = expSmartDownloadsStartAfter.coerceIn(0, 3),
         expSmartDownloadsFast4K = expSmartDownloadsFast4K && expSmartDownloads,
         autoDetectDirectories = autoDetectDirectories
@@ -606,6 +641,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         val bufferSizes = listOf("auto", "small", "medium", "large")
         val contentScales = listOf("fit", "crop", "fill")
         val screenshotResolutions = listOf("native", "4k", "8k")
+        val resolutionChoices = setOf("auto", "1080p", "720p", "480p", "360p")
         val supportedSubtitleLanguages = listOf("en", "ja", "es", "pt", "fr", "de", "it", "ru", "ar", "zh", "none")
         val fontFamilies = listOf("SansSerif", "Serif", "Monospaced", "Cursive")
         val themeModes = setOf("DEFAULT", "FROSTED_GLASS", "LIQUID_GLASS")
@@ -629,4 +665,11 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         }
     }
 }
+
+private fun parseServerAudioKinds(value: String?): Set<String> =
+    value.orEmpty().split('|').map { it.trim().lowercase() }
+        .filter { it == "sub" || it == "dub" }.toSet()
+
+private fun parseServerLanguages(value: String?): Set<String> =
+    value.orEmpty().split('|').map(String::trim).filter(String::isNotBlank).toSet()
 

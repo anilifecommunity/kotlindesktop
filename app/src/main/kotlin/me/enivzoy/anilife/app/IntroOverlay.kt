@@ -54,7 +54,7 @@ internal fun introPlaybackOptions(): List<Pair<String, String>> =
         )
 
 @Composable
-fun IntroOverlay(homeReady: Boolean, onFinished: () -> Unit) {
+fun IntroOverlay(homeReady: Boolean, videoFile: File? = null, onFinished: () -> Unit) {
     val currentHomeReady by rememberUpdatedState(homeReady)
     var frame by remember { mutableStateOf<ImageBitmap?>(null) }
     var blackCover by remember { mutableStateOf(true) }
@@ -64,19 +64,21 @@ fun IntroOverlay(homeReady: Boolean, onFinished: () -> Unit) {
         label = "intro-black-fade",
     )
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(videoFile) {
         var player: Mpv? = null
         var surface: Mpv.SoftwareVideoSurface? = null
         var renderedFrame = false
         try {
             val introFile = withContext(Dispatchers.IO) {
-                val destination = File.createTempFile("AniLife-intro-", ".mp4")
-                destination.deleteOnExit()
-                val input = checkNotNull(Mpv::class.java.getResourceAsStream("/anilife-intro.mp4")) {
-                    "The intro video resource is missing."
+                videoFile?.takeIf { it.isFile && it.length() > 0L } ?: run {
+                    val destination = File.createTempFile("AniLife-intro-", ".mp4")
+                    destination.deleteOnExit()
+                    val input = checkNotNull(Mpv::class.java.getResourceAsStream("/anilife-intro.mp4")) {
+                        "The intro video resource is missing."
+                    }
+                    input.use { stream -> destination.outputStream().use(stream::copyTo) }
+                    destination
                 }
-                input.use { stream -> destination.outputStream().use(stream::copyTo) }
-                destination
             }
             val library = Mpv.defaultLibraryPath() ?: error("libmpv wasn't found.")
             val activePlayer = withContext(Dispatchers.IO) { Mpv(library, introPlaybackOptions()) }
@@ -108,7 +110,8 @@ fun IntroOverlay(homeReady: Boolean, onFinished: () -> Unit) {
             withContext(Dispatchers.IO) { activePlayer.loadfile(introFile.absolutePath) }
 
             val playbackStartedAt = System.nanoTime()
-            while (!ended.isCompleted && elapsedMillis(playbackStartedAt) < INTRO_TIMEOUT_MILLIS) {
+            val timeout = if (videoFile != null) 30 * 60_000L else INTRO_TIMEOUT_MILLIS
+            while (!ended.isCompleted && elapsedMillis(playbackStartedAt) < timeout) {
                 val pixels = withContext(Dispatchers.IO) {
                     if (videoSurface.needsRender()) videoSurface.render() else null
                 }

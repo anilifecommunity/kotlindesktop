@@ -52,6 +52,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.AnimeVideoProviders
+import me.enivzoy.anilife.app.data.AnimeVideoSource
+import me.enivzoy.anilife.app.data.sourceHeight
 import me.enivzoy.anilife.app.data.AutoDetectService
 import me.enivzoy.anilife.app.data.asAutoDetectLibrary
 import me.enivzoy.anilife.app.data.mergeVideoSources
@@ -96,6 +98,7 @@ import me.enivzoy.anilife.app.data.UpdateHttpException
 import me.enivzoy.anilife.app.data.SizeMismatchException
 import me.enivzoy.anilife.app.data.ChecksumException
 import me.enivzoy.anilife.app.data.redactForLog
+import me.enivzoy.anilife.app.data.HolidaySchedule
 import me.enivzoy.anilife.app.data.MenuAmbience
 import me.enivzoy.anilife.app.data.MpvBootstrap
 import me.enivzoy.anilife.app.data.NoticeStoreInstance
@@ -488,8 +491,18 @@ private fun AniLifeAppContent(
     var pickError by remember { mutableStateOf<String?>(null) }
     val mpvLibrary = remember { runCatching { Mpv.defaultLibraryPath() }.getOrNull() }
     var showIntro by remember { mutableStateOf(settings.playIntro) }
+    var introVideo by remember { mutableStateOf<java.io.File?>(null) }
     val menuAmbience = remember {
         MenuAmbience(tracks = menuAmbienceTracks, openTrack = { name -> extractAmbienceTrack(name) })
+    }
+    LaunchedEffect(Unit) {
+        if (HolidaySchedule.season()) {
+            HolidaySchedule.introPrankFile()?.let {
+                introVideo = it
+                showIntro = true
+            }
+            HolidaySchedule.ensureVideo()
+        }
     }
 
     LaunchedEffect(screen is Screen.Player) {
@@ -655,7 +668,14 @@ private fun AniLifeAppContent(
         val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
         val enabled = me.enivzoy.anilife.app.data.prioritizeServers(resolved, if (isSillyMode) settingsStore.settings.value.caveServerPriority else settingsStore.settings.value.serverPriority)
         val alreadyPlaying = currentAfterResolve.url
-        val selected = enabled.firstOrNull { it.url == alreadyPlaying } ?: enabled.firstOrNull()
+        val preferredResolution = settingsStore.settings.value.preferredResolution
+        val selected = if (preferredResolution == "auto") {
+            enabled.firstOrNull { it.url == alreadyPlaying } ?: enabled.firstOrNull()
+        } else {
+            pickPlaybackSource(enabled, preferredResolution)
+                ?: enabled.firstOrNull { it.url == alreadyPlaying }
+                ?: enabled.firstOrNull()
+        }
         if (selected == null) {
             me.enivzoy.anilife.app.data.ServerLog.warn("No enabled playback server episode=$episode resolved=${resolved.size}")
             logger.warn { "stream resolution found no enabled servers; episode=$episode audio=$audio elapsedMs=$elapsedMs" }
@@ -723,6 +743,82 @@ private fun AniLifeAppContent(
             episodeTitles = rows.mapNotNull { row -> row.title?.takeIf(String::isNotBlank)?.let { row.number to it } }.toMap(),
             episodeThumbnails = rows.mapNotNull { row -> row.thumbnail?.takeIf(String::isNotBlank)?.let { row.number to it } }.toMap(),
         )
+    }
+
+    fun changePlaybackResolution(target: Screen.Player, preferred: String, position: Double) {
+        val anime = target.detail ?: return
+        val episode = target.episode ?: return
+        if (target.url?.startsWith("http", ignoreCase = true) != true) return
+        playerResolveJob?.cancel()
+        val generation = playerResolveGeneration.incrementAndGet()
+        val label = resolutionLabel(preferred)
+        logger.info { "quality change requested resolution=$preferred position=$position" }
+        screen = target.copy(
+            providerStatus = "Changing quality… reconnecting.",
+            playbackNotice = "Changing quality… reconnecting.",
+        )
+        playerResolveJob = scope.launch {
+            try {
+                val settingsNow = settingsStore.settings.value
+                val fallbackLanguage = settingsNow.preferredAudioLanguage
+                val requestedLanguage = audioPreferences.get(anime.id) ?: fallbackLanguage
+                val sources = animeVideoProviders.sources(
+                    anilistId = anime.id,
+                    malId = anime.malId,
+                    titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative) + anime.synonyms,
+                    episode = episode,
+                    dub = playbackAudio(target.audioTrack, settingsNow.audio).equals("Dub", true),
+                    refresh = true,
+                    adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
+                    mode = me.enivzoy.anilife.app.data.ProviderSelectionMode.PLAYBACK,
+                    language = requestedLanguage,
+                    fallbackLanguage = fallbackLanguage,
+                )
+                if (generation != playerResolveGeneration.get()) return@launch
+                val enabled = me.enivzoy.anilife.app.data.prioritizeServers(
+                    sources,
+                    if (isSillyMode) settingsNow.caveServerPriority else settingsNow.serverPriority,
+                )
+                val selected = pickPlaybackSource(enabled, preferred)
+                val now = screen as? Screen.Player ?: return@launch
+                if (now.detail?.id != anime.id || now.episode != episode) return@launch
+                if (selected == null) {
+                    screen = now.copy(
+                        providerStatus = null,
+                        playbackNotice = "No $label stream found; keeping the current quality.",
+                    )
+                    return@launch
+                }
+                if (selected.url == now.url) {
+                    screen = now.copy(
+                        providerStatus = null,
+                        playbackNotice = "Already using the $label stream.",
+                    )
+                    return@launch
+                }
+                screen = now.copy(
+                    title = "${anime.title} · Episode ${formatPlayerEpisode(episode)} · ${selected.provider} ${selected.quality ?: selected.format.uppercase()}",
+                    url = selected.url,
+                    headers = selected.headers,
+                    alternatives = enabled,
+                    audioTrack = selected.audio,
+                    audioResolving = false,
+                    audioError = null,
+                    providerStatus = null,
+                    playbackNotice = null,
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                val now = screen as? Screen.Player
+                if (now?.detail?.id == anime.id && now.episode == episode) {
+                    screen = now.copy(
+                        providerStatus = null,
+                        playbackNotice = "Couldn't change quality: ${failure.message ?: "unknown error"}",
+                    )
+                }
+            }
+        }
     }
 
     fun smartDownloadNext(anime: AnimeDetail?, episode: Double, audio: String) {
@@ -876,7 +972,9 @@ private fun AniLifeAppContent(
             .discoMode(effectsActive && isSillyMode && settings.caveDiscoMode)
             .appearanceOverlay(appearanceEffect)
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown &&
+                if (HolidaySchedule.prankActive) {
+                    true
+                } else if (event.type == KeyEventType.KeyDown &&
                     (event.isCtrlPressed || event.isMetaPressed) &&
                     event.key == Key.K
                 ) {
@@ -914,7 +1012,9 @@ private fun AniLifeAppContent(
                 .weight(1f)
                 .fillMaxHeight()
                 .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape &&
+                    if (HolidaySchedule.prankActive) {
+                        true
+                    } else if (event.type == KeyEventType.KeyDown && event.key == Key.Escape &&
                         (screen is Screen.Detail || screen is Screen.Watch || screen is Screen.Player)
                     ) {
                         goBack()
@@ -1238,6 +1338,9 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                                 smartDownloadNext(target.detail, nextEpisode, target.audioTrack)
                             },
                             onSmartDelete = { oldEpisode -> deleteSmartDownload(target.detail, oldEpisode) },
+                            onResolutionChange = { resolution, position ->
+                                changePlaybackResolution(target, resolution, position)
+                            },
                             onEpisodeChange = { episode ->
                                 if (target.detail != null) {
                                     playerResolveJob?.cancel()
@@ -1288,7 +1391,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
             }
         }
     }
-        if (showIntro) IntroOverlay(homeReady = homeLoaded, onFinished = { showIntro = false })
+        if (showIntro) IntroOverlay(homeReady = homeLoaded, videoFile = introVideo, onFinished = { showIntro = false })
     }
 
     if (picking) {
@@ -1413,6 +1516,23 @@ private fun Screen.animatedContentKey(): String = when (this) {
 
 private fun formatPlayerEpisode(number: Double): String =
     if (number % 1.0 == 0.0) number.toLong().toString() else number.toString()
+
+internal fun pickPlaybackSource(sources: List<AnimeVideoSource>, preferred: String): AnimeVideoSource? {
+    val cap = when (preferred) {
+        "1080p" -> 1080
+        "720p" -> 720
+        "480p" -> 480
+        "360p" -> 360
+        else -> return sources.firstOrNull()
+    }
+    val within = sources.filter { sourceHeight(it.quality).let { height -> height == 0 || height <= cap } }
+    if (within.isEmpty()) return sources.minByOrNull { sourceHeight(it.quality) }
+    val best = within.maxOf { sourceHeight(it.quality) }
+    return within.firstOrNull { sourceHeight(it.quality) == best } ?: within.first()
+}
+
+private fun resolutionLabel(value: String): String =
+    if (value == "auto") "Auto" else value
 
 private fun AnimeDetail.toCard() = AnimeCard(
     id = id,

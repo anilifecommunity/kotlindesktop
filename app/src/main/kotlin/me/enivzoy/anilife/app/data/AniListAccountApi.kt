@@ -230,6 +230,11 @@ internal class AniListAccountApi(
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .orEmpty(),
             isAdult = boolean("isAdult") ?: false,
+            studios = (this["studios"] as? JsonObject)
+                ?.get("nodes")
+                ?.let { it as? JsonArray }
+                ?.mapNotNull { (it as? JsonObject)?.string("name") }
+                .orEmpty(),
         )
     }
 
@@ -242,6 +247,7 @@ internal class AniListAccountApi(
             id idMal isAdult format status episodes averageScore season seasonYear genres
             title { romaji english native userPreferred }
             coverImage { extraLarge large color }
+            studios(isMain: true) { nodes { name } }
         """
 
         const val ENTRY_FIELDS = """

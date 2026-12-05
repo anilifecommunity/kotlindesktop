@@ -111,6 +111,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.ServerPreference
 import me.enivzoy.anilife.app.data.applyChineseNewYear
 import me.enivzoy.anilife.app.data.chooseTheme
 import me.enivzoy.anilife.app.data.chooseUiLanguage
@@ -457,6 +458,7 @@ SettingSearchEntry("Keyboard shortcuts", SettingsPage.Player, "keys binding rebi
     SettingSearchEntry("Restore from a backup", SettingsPage.Data, "restore import backup android json"),
     SettingSearchEntry("Export MyAnimeList XML", SettingsPage.Data, "mal export xml list"),
     SettingSearchEntry("Import MyAnimeList XML", SettingsPage.Data, "mal import xml list"),
+    SettingSearchEntry("Dopamine", SettingsPage.App, "streak flex privileges daily"),
     SettingSearchEntry("Play startup intro", SettingsPage.App, "animation splash opening startup"),
     SettingSearchEntry("Minimize to System Tray", SettingsPage.App, "tray close window minimize background"),
     SettingSearchEntry("Update channel", SettingsPage.App, "release testing pre-release hotfix candidate updates"),
@@ -1764,7 +1766,7 @@ private fun CaveSettings(
         settings.caveServerPriority.forEachIndexed { index, item ->
             val activeIndex = settings.caveServerPriority.filter { it.enabled }.indexOf(item)
             val rank = if (!item.enabled) "Disabled" else listOf("Primary", "Secondary", "Tertiary").getOrNull(activeIndex) ?: "Active"
-            SettingsRow("${item.provider} / ${item.server}", rank) {
+            SettingsRow("${item.provider} / ${item.server}", "$rank · ${serverAudioSummary(item)}") {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     SettingsSwitch(item.enabled) { enabled ->
                         onSettingsChange { current -> current.copy(caveServerPriority = current.caveServerPriority.map { if (it.provider == item.provider && it.server == item.server) it.copy(enabled = enabled) else it }) }
@@ -1789,6 +1791,17 @@ private fun CaveSettings(
             }
         }
     }
+}
+
+private fun serverAudioSummary(preference: ServerPreference): String {
+    val audio = when {
+        "sub" in preference.audioKinds && "dub" in preference.audioKinds -> "Sub + Dub"
+        "dub" in preference.audioKinds -> "Dub"
+        "sub" in preference.audioKinds -> "Sub"
+        else -> return "Audio not discovered yet"
+    }
+    val languages = preference.languages.sorted().joinToString(", ").ifBlank { "language unknown" }
+    return "$audio · $languages"
 }
 
 @Composable
@@ -1824,10 +1837,12 @@ private fun ServerSettings(
             }
         }
     }
-    LaunchedEffect(Unit) { if (settings.serverPriority.isEmpty()) discover() }
+    LaunchedEffect(Unit) {
+        if (settings.serverPriority.isEmpty() || settings.serverPriority.all { it.audioKinds.isEmpty() }) discover()
+    }
     SettingsSection("Server Priority") {
         SettingsNote("Drag the handle to set the order; hold near the top or bottom to scroll. The first three active servers are primary, secondary and tertiary; other active servers follow. Click a server to enable or disable it for playback and downloads.")
-        SettingsNote("Servers depend on the episode. Discovery samples a few shows and adds other servers as you open episodes; the list cannot guarantee every server. Disabling a server does not stop a stream already playing.")
+        SettingsNote("Servers depend on the episode. Discovery samples a few shows and adds other servers as you open episodes; the list cannot guarantee every server. Audio and language labels fill in from discovered streams, so run Discover servers to refresh them. Disabling a server does not stop a stream already playing.")
         SettingsButton(if (discovering) "Discovering..." else "Discover servers", enabled = !discovering) { discover() }
         discoveryMessage?.let { SettingsNote(it) }
         Column(Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(12.dp))
@@ -1849,14 +1864,18 @@ private fun ServerSettings(
                             } else current
                         }
                     }
-                    Row(serverPriorityRowModifier(dragState, serverKey).fillMaxWidth().height(54.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(serverPriorityRowModifier(dragState, serverKey).fillMaxWidth().height(62.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("☰", color = AniLifeColors.MutedForeground, modifier = Modifier.serverPriorityHandle(dragState, serverKey).padding(8.dp))
                         Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
                             .background(if (item.enabled) AniLifeColors.SettingsControl else AniLifeColors.Background)
                             .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp))
                             .clickable { onSettingsChange { current -> current.copy(serverPriority = current.serverPriority.map { if (it.provider == item.provider && it.server == item.server) it.copy(enabled = !it.enabled) else it }) } }
-                            .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${item.provider} / ${item.server}", color = if (item.enabled) AniLifeColors.Foreground else AniLifeColors.MutedForeground, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("${item.provider} / ${item.server}", color = if (item.enabled) AniLifeColors.Foreground else AniLifeColors.MutedForeground, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(serverAudioSummary(item), color = AniLifeColors.MutedForeground, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Spacer(Modifier.width(8.dp))
                             Text(rank, color = if (item.enabled) AniLifeColors.Primary else AniLifeColors.MutedForeground, fontSize = 12.sp)
                         }
                         SettingsButton("↑") { move(-1) }
@@ -2564,6 +2583,16 @@ private fun AppSettingsPage(
                 enabled = !checkingForUpdates,
                 onClick = onCheckForUpdates,
             )
+        }
+    }
+    SettingsSection("Preferences") {
+        SettingsRow(
+            "Dopamine",
+            "Flex privileges",
+        ) {
+            SettingsSwitch(settings.dopamineEnabled) { enabled ->
+                onSettingsChange { it.copy(dopamineEnabled = enabled) }
+            }
         }
     }
     SettingsSection("Startup") {

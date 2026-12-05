@@ -24,6 +24,7 @@ data class AnimeCard(
     val nextAiring: NextAiring? = null,
     val isAdult: Boolean = false,
     val aliases: List<String> = emptyList(),
+    val studios: List<String> = emptyList(),
 )
 
 data class AnimeDetail(

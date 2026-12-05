@@ -40,6 +40,12 @@ import me.enivzoy.anilife.app.ui.ProvideHighRefresh
 import me.enivzoy.anilife.app.ui.FrameProbe
 import me.enivzoy.anilife.app.data.AppSettingsStore
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.TrackingAccount
+import me.enivzoy.anilife.app.ui.DopaminePopup
+import me.enivzoy.anilife.app.ui.DopaminePopupState
+import me.enivzoy.anilife.core.net.StreakConfigManager
+import me.enivzoy.anilife.core.util.SecureTime
+import me.enivzoy.anilife.core.util.StreakManager
 import me.enivzoy.anilife.app.data.DiagnosticLogging
 import me.enivzoy.anilife.app.data.DependencyManager
 import me.enivzoy.anilife.app.data.DirectMediaDownloader
@@ -160,8 +166,42 @@ fun main() {
     val setupScope = rememberCoroutineScope()
     val dependencyManager = remember { DependencyManager(setupScope, dependencyDirectory()) }
     val appSettings by settingsStore.settings.collectAsState()
+    var dopaminePopup by remember { mutableStateOf<DopaminePopupState?>(null) }
     LaunchedEffect(appSettings.effectiveDiagnosticsEnabled) {
         DiagnosticLogging.syncWith(appSettings)
+    }
+    LaunchedEffect(Unit) {
+        StreakConfigManager.ensureLoaded()
+    }
+    LaunchedEffect(Unit) {
+        val today = SecureTime.today()
+        val before = settingsStore.settings.value
+        val update = StreakManager.update(
+            today = today,
+            lastOpenedDate = before.lastOpenedDate,
+            currentStreak = before.currentStreak,
+            longestStreak = before.longestStreak,
+        )
+        if (update.current != before.currentStreak ||
+            update.longest != before.longestStreak ||
+            update.lastOpenedDate != before.lastOpenedDate
+        ) {
+            settingsStore.update {
+                it.copy(
+                    currentStreak = update.current,
+                    longestStreak = update.longest,
+                    lastOpenedDate = update.lastOpenedDate,
+                )
+            }
+        }
+        if (before.dopamineEnabled && update.newDay) {
+            StreakConfigManager.ensureLoaded()
+            dopaminePopup = DopaminePopupState(
+                streak = update.current,
+                longest = update.longest,
+                username = TrackingAccount.identity.value?.name ?: "AniLife user",
+            )
+        }
     }
 
     val windowStateStore = remember { WindowStateStore() }
@@ -361,6 +401,9 @@ fun main() {
                             ?: WindowPlacement.Floating
                     }
             }, onPlayerPip = { pip -> state.isMinimized = pip }, onExitApplication = ::exitApplication)
+                    }
+                    dopaminePopup?.let { popup ->
+                        DopaminePopup(popup, onDismiss = { dopaminePopup = null })
                     }
                 }
             }

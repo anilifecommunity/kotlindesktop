@@ -73,6 +73,8 @@ internal fun PlayerPanelLayer(
     onSpeedChange: (Float) -> Unit,
     screenSize: String,
     onScreenSizeChange: (String) -> Unit,
+    resolution: String,
+    onResolutionChange: (String) -> Unit,
     autoplayNext: Boolean,
     onAutoplayNextChange: (Boolean) -> Unit,
     onAudioChoice: (PlayerAudioChoice) -> Unit,
@@ -104,7 +106,7 @@ internal fun PlayerPanelLayer(
                 "audio" -> AudioPanel(audioChoices, audioResolving, audioError, onAudioChoice)
                 "episodes" -> EpisodesPanel(episodes, currentEpisode, posterUrl, onEpisodeSelect)
                 "subtitles" -> SubtitlesPanel(subtitles, subtitleSources, onSubtitleSelect)
-                "settings" -> SettingsPanel(volume, onVolumeChange, speed, onSpeedChange, screenSize, onScreenSizeChange, autoplayNext, onAutoplayNextChange)
+                "settings" -> SettingsPanel(volume, onVolumeChange, speed, onSpeedChange, screenSize, onScreenSizeChange, resolution, onResolutionChange, autoplayNext, onAutoplayNextChange)
             }
         }
     }
@@ -121,14 +123,15 @@ private fun ColumnScope.SourcesPanel(
         EmptyPanelMessage("No servers are available for this episode.")
         return
     }
-    val grouped = sources.groupBy { AudioLanguages.displayName(it.audioLanguage) }
+    val grouped = sources.groupBy { it.audioKindLabel to it.resolvedLanguage }
     val sourceListState = rememberLazyListState()
     Box(Modifier.weight(1f)) {
         LazyColumn(Modifier.fillMaxSize(), state = sourceListState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            grouped.forEach { (language, langSources) ->
-                item(key = "lang-$language") {
+            grouped.forEach { (audio, langSources) ->
+                val (kind, language) = audio
+                item(key = "audio-$kind-$language") {
                     Text(
-                        language.uppercase(),
+                        "$kind · $language".uppercase(),
                         color = AniLifeColors.MutedForeground,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -138,15 +141,21 @@ private fun ColumnScope.SourcesPanel(
                 }
                 items(langSources, key = { "${it.provider}:${it.server}:${it.audio}:${it.url}" }) { source ->
                     val selected = source.url == selectedUrl
+                    val available = source.subtitles.map(AnimeSubtitleSource::label).distinct().ifEmpty { subtitles.map(PlayerSubtitleTrack::label).distinct() }
                     PanelChoice(
                         title = listOf(source.provider, source.server).filter(String::isNotBlank).joinToString(" · "),
                         subtitle = buildString {
                             if (selected) append("Playing now · ")
-                            append(if (source.audio.equals("Dub", true)) "Dubbed audio" else "Original audio")
-                            val available = source.subtitles.map(AnimeSubtitleSource::label).distinct().ifEmpty { subtitles.map(PlayerSubtitleTrack::label).distinct() }
-                            append(if (available.isEmpty()) " · subtitles load with the video" else " · subtitles: ${available.joinToString(", ")}")
+                            append(if (available.isEmpty()) "subtitles load with the video" else "subtitles: ${available.joinToString(", ")}")
                             source.quality?.let { append(" · $it") }
                         },
+                        badges = listOf(
+                            PanelBadge(
+                                source.audioKindLabel.uppercase(),
+                                if (source.audioKindLabel.contains("Dub", true)) Color(0xFFF5C451) else Color(0xFF7DD3A8),
+                            ),
+                            PanelBadge(source.resolvedLanguage, Color.White.copy(alpha = 0.72f)),
+                        ),
                         selected = selected,
                         onClick = { onSelect(source) },
                     )
@@ -316,6 +325,8 @@ private fun SettingsPanel(
     onSpeedChange: (Float) -> Unit,
     screenSize: String,
     onScreenSizeChange: (String) -> Unit,
+    resolution: String,
+    onResolutionChange: (String) -> Unit,
     autoplayNext: Boolean,
     onAutoplayNextChange: (Boolean) -> Unit,
 ) {
@@ -341,6 +352,17 @@ private fun SettingsPanel(
         }
     }
     Spacer(Modifier.height(20.dp))
+    PanelSection("RESOLUTION", resolution.replaceFirstChar { it.uppercase() })
+    Row(Modifier.fillMaxWidth().clip(CircleShape).background(Color(0xFF1A1A1A)).padding(4.dp)) {
+        listOf("auto" to "Auto", "1080p" to "1080p", "720p" to "720p", "480p" to "480p", "360p" to "360p").forEach { (value, label) ->
+            Box(
+                Modifier.weight(1f).clip(CircleShape).background(if (resolution == value) Color(0xFF343434) else Color.Transparent)
+                    .clickable { onResolutionChange(value) }.padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF1A1A1A)).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -361,8 +383,16 @@ private fun PanelSection(label: String, value: String? = null) {
     }
 }
 
+private data class PanelBadge(val text: String, val color: Color)
+
 @Composable
-private fun PanelChoice(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+private fun PanelChoice(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    badges: List<PanelBadge> = emptyList(),
+) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(if (selected) Color(0xFF303034) else Color(0xFF191919))
@@ -371,6 +401,21 @@ private fun PanelChoice(title: String, subtitle: String, selected: Boolean, onCl
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (badges.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    badges.forEach { badge ->
+                        Text(
+                            badge.text,
+                            Modifier.clip(CircleShape).background(badge.color.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                            color = badge.color,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             Text(subtitle, color = AniLifeColors.MutedForeground, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))

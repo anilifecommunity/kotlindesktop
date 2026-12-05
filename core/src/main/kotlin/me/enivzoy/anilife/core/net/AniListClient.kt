@@ -54,6 +54,7 @@ private const val CARD_FIELDS = """
   coverImage { extraLarge large color }
   bannerImage
   nextAiringEpisode { episode airingAt }
+  studios(isMain: true) { nodes { name } }
 """
 
  
@@ -282,7 +283,6 @@ class AniListClient(
                 title { native }
                 startDate { year month day }
                 endDate { year month day }
-                studios(isMain: true) { nodes { name } }
                 trailer { site id }
                 tags { name rank isMediaSpoiler }
                 relations { edges { relationType(version: 2) node { type $CARD_FIELDS } } }
@@ -703,6 +703,11 @@ internal fun parseCard(json: JsonObject, titleLanguage: String = "english"): Ani
             title?.string("native")?.let(::add)
             json["synonyms"].asArray()?.forEach { (it as? JsonPrimitive)?.contentOrNull?.let(::add) }
         }.distinct(),
+        studios = (json["studios"] as? JsonObject)
+            ?.get("nodes")
+            .asArray()
+            ?.mapNotNull { (it as? JsonObject)?.string("name") }
+            .orEmpty(),
     )
 }
 
