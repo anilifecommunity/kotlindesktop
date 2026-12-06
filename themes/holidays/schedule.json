@@ -1,0 +1,14 @@
+{
+  "schedule": [
+    { "start": "12-31", "end": "01-07", "file": "new-years.json" },
+    { "start": "12-01", "end": "12-30", "file": "christmas.json" },
+    { "start": "01-30", "end": "02-13", "year": 2027, "file": "chinese-new-year.json" },
+    { "start": "01-19", "end": "02-02", "year": 2028, "file": "chinese-new-year.json" },
+    { "start": "10-15", "end": "10-31", "file": "halloween.json" },
+    { "start": "11-15", "end": "11-30", "file": "thanksgiving.json" },
+    { "start": "02-01", "end": "04-30", "file": "spring.json" },
+    { "start": "05-01", "end": "08-31", "file": "summer.json" },
+    { "start": "09-01", "end": "11-30", "file": "autumn.json" },
+    { "start": "12-01", "end": "01-31", "file": "winter.json" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Winter",
+  "description": "Cool blue and silver colors with snowfall.",
+  "effect": "SNOW",
+  "colors": {
+    "background": "#0D1723", "foreground": "#F3F8FF", "card": "#1B2B3C", "card-foreground": "#F3F8FF",
+    "muted": "#2D4257", "muted-foreground": "#C7D8E9", "primary": "#A8D4F5", "primary-foreground": "#0D1C2A",
+    "sidebar": "#09121C", "accent": "#30485D", "accent-foreground": "#F3F8FF", "score": "#A8D4F5"
+  }
+}

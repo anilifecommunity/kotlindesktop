@@ -1,0 +1,10 @@
+{
+  "name": "Halloween",
+  "description": "Dark purple and pumpkin orange.",
+  "effect": "NONE",
+  "colors": {
+    "background": "#140C1A", "foreground": "#FFF1E0", "card": "#25152D", "card-foreground": "#FFF1E0",
+    "muted": "#37213F", "muted-foreground": "#DFC1C8", "primary": "#FFB45E", "primary-foreground": "#251008",
+    "sidebar": "#100914", "accent": "#4A2756", "accent-foreground": "#FFF1E0", "score": "#FFB45E"
+  }
+}

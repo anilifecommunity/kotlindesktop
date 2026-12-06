@@ -1,0 +1,10 @@
+{
+  "name": "Summer",
+  "description": "Ocean blue and sunny gold with bubbles.",
+  "effect": "BUBBLES",
+  "colors": {
+    "background": "#091923", "foreground": "#F2FAFF", "card": "#102D3B", "card-foreground": "#F2FAFF",
+    "muted": "#254754", "muted-foreground": "#C2DEE6", "primary": "#F7D77E", "primary-foreground": "#221C0A",
+    "sidebar": "#06131D", "accent": "#16495A", "accent-foreground": "#F2FAFF", "score": "#F7D77E"
+  }
+}

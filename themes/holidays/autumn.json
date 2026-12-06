@@ -1,0 +1,10 @@
+{
+  "name": "Autumn",
+  "description": "Warm copper and woodland colors with falling leaves.",
+  "effect": "LEAVES",
+  "colors": {
+    "background": "#1B120D", "foreground": "#FFF3E7", "card": "#302016", "card-foreground": "#FFF3E7",
+    "muted": "#493122", "muted-foreground": "#E2CCB9", "primary": "#EFB278", "primary-foreground": "#27150B",
+    "sidebar": "#150D09", "accent": "#583827", "accent-foreground": "#FFF3E7", "score": "#EFB278"
+  }
+}

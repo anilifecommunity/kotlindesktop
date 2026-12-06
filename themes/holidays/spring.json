@@ -1,0 +1,10 @@
+{
+  "name": "Spring",
+  "description": "Fresh greens and soft blossom colors with petals.",
+  "effect": "PETALS",
+  "colors": {
+    "background": "#101A14", "foreground": "#F5F8EC", "card": "#1C2C20", "card-foreground": "#F5F8EC",
+    "muted": "#304435", "muted-foreground": "#CCDCCB", "primary": "#B9E58E", "primary-foreground": "#10200F",
+    "sidebar": "#0B150E", "accent": "#51404B", "accent-foreground": "#FFF3F8", "score": "#B9E58E"
+  }
+}

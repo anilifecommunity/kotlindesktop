@@ -1,0 +1,12 @@
+{
+  "name": "Christmas",
+  "description": "Festive red, green and gold with snowfall.",
+  "effect": "SNOW",
+  "colors": {
+    "background": "#091510", "foreground": "#F9F3E8", "card": "#14251B", "card-foreground": "#F9F3E8",
+    "card-hover": "#254432", "muted": "#203C2B", "muted-foreground": "#C0CFC2", "border": "#7BA38966",
+    "input": "#294333", "primary": "#F0C875", "primary-foreground": "#241409", "secondary": "#702B32",
+    "secondary-foreground": "#FFF5ED", "accent": "#702B32", "accent-foreground": "#FFF5ED", "sidebar": "#07100B",
+    "sidebar-accent": "#702B32", "checkbox": "#F0C875", "checkbox-tick": "#241409", "score": "#F0C875"
+  }
+}
