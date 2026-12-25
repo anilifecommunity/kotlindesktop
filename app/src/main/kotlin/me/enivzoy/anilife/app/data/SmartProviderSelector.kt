@@ -5,6 +5,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import me.enivzoy.anilife.core.net.ProxyRuntime
 
 enum class ProviderSelectionMode { PLAYBACK, DOWNLOAD }
 
@@ -70,8 +71,18 @@ internal class SmartProviderSelector(
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (failure: Exception) {
-                                ProviderLog.warn("Provider lookup failed for $provider", failure)
-                                ProviderOutcome(provider, (System.nanoTime() - started) / 1_000_000L, emptyList(), failure)
+                                val retried = if (failure.isRateLimit() && ProxyRuntime.escalateForRateLimit()) {
+                                    runCatching { withTimeoutOrNull(probeTimeoutMs) { resolve(provider) } }.getOrNull().orEmpty()
+                                } else {
+                                    emptyList()
+                                }
+                                if (retried.isNotEmpty()) {
+                                    ProviderLog.warn("Provider $provider was rate limited; retried through the proxy")
+                                    ProviderOutcome(provider, (System.nanoTime() - started) / 1_000_000L, retried, null)
+                                } else {
+                                    ProviderLog.warn("Provider lookup failed for $provider", failure)
+                                    ProviderOutcome(provider, (System.nanoTime() - started) / 1_000_000L, emptyList(), failure)
+                                }
                             }
                             outcomes.send(outcome)
                         }
@@ -108,4 +119,14 @@ internal class SmartProviderSelector(
         }
         return mergeVideoSources(collected)
     }
+}
+
+/** Signals that retrying through the configured proxy is worthwhile. */
+private fun Throwable.isRateLimit(): Boolean {
+    val text = generateSequence(this) { it.cause }
+        .mapNotNull { it.message }
+        .joinToString(" ")
+        .lowercase()
+    return "429" in text || "too many requests" in text || "rate limit" in text ||
+        "403" in text || "forbidden" in text || "blocked" in text
 }

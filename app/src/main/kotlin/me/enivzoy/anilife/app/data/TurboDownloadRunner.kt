@@ -3,6 +3,7 @@ package me.enivzoy.anilife.app.data
 import dev.turbodl.core.DnsMode
 import dev.turbodl.core.DownloadRequest
 import dev.turbodl.core.ProxyMode
+import dev.turbodl.core.ProxyType
 import dev.turbodl.core.TaskProgress
 import dev.turbodl.core.TurboClient
 import dev.turbodl.core.TurboConfig
@@ -10,6 +11,10 @@ import dev.turbodl.core.TurboEvent
 import dev.turbodl.plugin.bootstrap.TurboBootstrap
 import dev.turbodl.plugin.hls.HlsPlugin
 import io.github.oshai.kotlinlogging.KotlinLogging
+import me.enivzoy.anilife.core.net.DnsProvider
+import me.enivzoy.anilife.core.net.DnsRuntime
+import me.enivzoy.anilife.core.net.ProxyKind
+import me.enivzoy.anilife.core.net.ProxyRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -40,16 +45,7 @@ internal object TurboDownloadEngine {
     private val bootstrap: TurboBootstrap? by lazy {
         try {
             TurboBootstrap.create(
-                config = TurboConfig(
-                    maxConnectionsPerTask = 8,
-                    maxConcurrentTasks = 5,
-                    maxTotalConnections = 48,
-                    dynamicSegmentation = true,
-                    proxy = ProxyMode.Direct,
-                    dns = DnsMode.System,
-                    userAgent = "AniLife/1.0",
-                    workDir = File(dependencyDirectory(), "download-work"),
-                ),
+                config = turboConfig(),
                 extraPlugins = listOf(HlsPlugin()),
             )
         } catch (failure: Throwable) {
@@ -71,6 +67,41 @@ internal object TurboDownloadEngine {
         scope.launch(start = CoroutineStart.UNDISPATCHED, block = block)
 
     fun connectionsFor(batchSize: Int): Int = if (batchSize >= 24) 12 else 8
+
+    /** Rebuilds the client config after the DNS/proxy settings change. */
+    fun refreshNetwork() {
+        bootstrap?.let { runCatching { it.client.updateConfig(turboConfig()) }
+            .onFailure { failure -> turboLogger.warn(failure) { "download network refresh failed" } } }
+    }
+
+    private fun turboConfig(): TurboConfig = TurboConfig(
+        maxConnectionsPerTask = 8,
+        maxConcurrentTasks = 5,
+        maxTotalConnections = 48,
+        dynamicSegmentation = true,
+        proxy = turboProxy(),
+        dns = turboDns(),
+        userAgent = "AniLife/1.0",
+        workDir = File(dependencyDirectory(), "download-work"),
+    )
+
+    private fun turboProxy(): ProxyMode {
+        val proxy = ProxyRuntime.rawProxy() ?: return ProxyMode.Direct
+        val kind = if (proxy.kind == ProxyKind.SOCKS4) ProxyKind.HTTP else proxy.kind
+        val endpoint = if (proxy.kind == ProxyKind.SOCKS4) ProxyRuntime.effectiveProxy() ?: proxy else proxy
+        return ProxyMode.Manual(
+            type = if (kind == ProxyKind.HTTP) ProxyType.HTTP else ProxyType.SOCKS,
+            host = endpoint.host,
+            port = endpoint.port,
+            username = endpoint.username,
+            password = endpoint.password,
+        )
+    }
+
+    private fun turboDns(): DnsMode = when (val provider = DnsRuntime.provider) {
+        DnsProvider.SYSTEM -> DnsMode.System
+        else -> DnsMode.DoH("https://${provider.host}${provider.path}")
+    }
 
     fun noteHlsFallback(jobId: String, reason: String) {
         turboLogger.warn { "hls fell back to the legacy downloader job=$jobId reason=$reason" }

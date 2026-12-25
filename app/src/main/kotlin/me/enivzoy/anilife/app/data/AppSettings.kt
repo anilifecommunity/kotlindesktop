@@ -187,6 +187,13 @@ data class AppSettings(
     val autoDetectEnabled: Boolean = false,
     val autoDetectDirectories: List<String> = emptyList(),
     val autoDetectSettleSeconds: Int = 45,
+    val dnsProvider: String = "system",
+    val proxyMode: String = "direct",
+    val proxyKind: String = "socks5",
+    val proxyHost: String = "",
+    val proxyPort: Int = 1080,
+    val proxyUsername: String = "",
+    val expProxyOnRateLimit: Boolean = false,
     val caveDiscoMode: Boolean = true,
     val caveMusic: Boolean = true,
     val caveIncognito: Boolean = false,
@@ -448,6 +455,16 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             autoDetectDirectories = parseDirectories(properties.getProperty("autoDetectDirectories")),
             autoDetectSettleSeconds = properties.getProperty("autoDetectSettleSeconds", "45")
                 .toIntOrNull()?.coerceIn(10, 600) ?: 45,
+            dnsProvider = me.enivzoy.anilife.core.net.DnsProvider
+                .parse(properties.getProperty("dnsProvider")).id,
+            proxyMode = properties.getProperty("proxyMode", "direct")
+                .takeIf { it in setOf("direct", "system", "manual") } ?: "direct",
+            proxyKind = properties.getProperty("proxyKind", "socks5")
+                .takeIf { it in setOf("http", "socks5", "socks4") } ?: "socks5",
+            proxyHost = properties.getProperty("proxyHost", "").trim().take(255),
+            proxyPort = properties.getProperty("proxyPort", "1080").toIntOrNull()?.coerceIn(1, 65535) ?: 1080,
+            proxyUsername = properties.getProperty("proxyUsername", "").trim().take(255),
+            expProxyOnRateLimit = properties.getProperty("expProxyOnRateLimit", "false").toBooleanStrictOrNull() ?: false,
         ).validated().let { settings ->
             when (holiday) {
                 is HolidaySnapshotRead.Present -> settings.copy(holidayTheme = holiday.snapshot)
@@ -598,6 +615,13 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("autoDetectEnabled", settings.autoDetectEnabled.toString())
             setProperty("autoDetectDirectories", settings.autoDetectDirectories.joinToString("\n"))
             setProperty("autoDetectSettleSeconds", settings.autoDetectSettleSeconds.toString())
+            setProperty("dnsProvider", settings.dnsProvider)
+            setProperty("proxyMode", settings.proxyMode)
+            setProperty("proxyKind", settings.proxyKind)
+            setProperty("proxyHost", settings.proxyHost)
+            setProperty("proxyPort", settings.proxyPort.toString())
+            setProperty("proxyUsername", settings.proxyUsername)
+            setProperty("expProxyOnRateLimit", settings.expProxyOnRateLimit.toString())
         }
         val target = file.absoluteFile
         val parent = target.parentFile ?: throw IllegalStateException("Settings file has no parent: $target")
@@ -678,6 +702,12 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         lastOpenedDate = lastOpenedDate.takeIf { runCatching { LocalDate.parse(it) }.isSuccess }.orEmpty(),
         expSmartDownloadsStartAfter = expSmartDownloadsStartAfter.coerceIn(0, 3),
         expSmartDownloadsFast4K = expSmartDownloadsFast4K && expSmartDownloads,
+        dnsProvider = me.enivzoy.anilife.core.net.DnsProvider.parse(dnsProvider).id,
+        proxyMode = proxyMode.takeIf { it in setOf("direct", "system", "manual") } ?: "direct",
+        proxyKind = proxyKind.takeIf { it in setOf("http", "socks5", "socks4") } ?: "socks5",
+        proxyHost = proxyHost.trim().take(255),
+        proxyPort = proxyPort.coerceIn(1, 65535),
+        proxyUsername = proxyUsername.trim().take(255),
         autoDetectDirectories = autoDetectDirectories
             .map { it.trim() }
             .filter(String::isNotBlank)

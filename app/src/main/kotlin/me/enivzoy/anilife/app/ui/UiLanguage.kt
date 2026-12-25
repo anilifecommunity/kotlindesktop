@@ -24,6 +24,21 @@ internal val LocalUiLanguage = staticCompositionLocalOf { UiLanguage.ENGLISH }
 
 // Catalogue guide and coverage: LOCALISATION.md. Keys are display text, not stored identifiers.
 internal enum class UiText(val english: String, val chinese: String) {
+    NETWORK("Network", "网络"),
+    DNS_PROVIDER("DNS provider", "DNS 提供商"),
+    DNS_PROVIDER_HELP("Resolve requests through a public DNS-over-HTTPS provider instead of the system resolver. Applies to AniList, provider lookups and downloads.", "使用公共 DNS-over-HTTPS 提供商解析请求，而不是系统解析器。适用于 AniList、片源查找和下载。"),
+    DNS_FILTERING_NOTE("This provider filters ads, trackers and malicious domains.", "此提供商会拦截广告、跟踪器和恶意域名。"),
+    PROXY("Proxy", "代理"),
+    PROXY_HELP("Route app requests through a proxy server. SOCKS4 and SOCKS5 are experimental.", "通过代理服务器发送应用请求。SOCKS4 和 SOCKS5 为实验性功能。"),
+    PROXY_TYPE("Proxy type", "代理类型"),
+    PROXY_HOST("Proxy host", "代理主机"),
+    PROXY_PORT("Proxy port", "代理端口"),
+    PROXY_USERNAME("Proxy username", "代理用户名"),
+    PROXY_PASSWORD("Proxy password", "代理密码"),
+    PROXY_RATE_LIMIT("Use proxy only after a rate limit", "仅在限速后使用代理"),
+    PROXY_RATE_LIMIT_HELP("Keep direct connections until a provider returns 429/403, then retry through the proxy for two minutes.", "保持直连，直到视频源返回 429/403，然后通过代理重试两分钟。"),
+    PROXY_CONFIG_REQUIRED("Enter a proxy host and port to enable it.", "请输入代理主机和端口以启用。"),
+    NETWORK_SAVED("Network changes apply to new requests immediately.", "网络更改会立即应用于新请求。"),
     // Navigation and settings categories.
     SEARCH("Search (Ctrl+K)", "搜索 (Ctrl+K)"),
     HOME("Home", "首页"),

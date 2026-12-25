@@ -40,6 +40,7 @@ import me.enivzoy.anilife.app.ui.ProvideHighRefresh
 import me.enivzoy.anilife.app.ui.FrameProbe
 import me.enivzoy.anilife.app.data.AppSettingsStore
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.NetworkSettingsController
 import me.enivzoy.anilife.app.data.TrackingAccount
 import me.enivzoy.anilife.app.ui.DopaminePopup
 import me.enivzoy.anilife.app.ui.DopaminePopupState
@@ -126,6 +127,8 @@ fun main() {
         return
     }
     val settingsStore = AppSettingsStore()
+    NetworkSettingsController.applyDns(settingsStore.settings.value)
+    NetworkSettingsController.prepare()
     DiagnosticLogging.syncWith(settingsStore.settings.value)
     DiagnosticLogging.logSessionContext(settingsStore.settings.value, Updater.currentVersion())
     runCatching { DiagnosticsPaths.ensure() }
@@ -171,6 +174,19 @@ fun main() {
     var dopaminePopup by remember { mutableStateOf<DopaminePopupState?>(null) }
     LaunchedEffect(appSettings.effectiveDiagnosticsEnabled) {
         DiagnosticLogging.syncWith(appSettings)
+    }
+    LaunchedEffect(
+        appSettings.dnsProvider,
+        appSettings.proxyMode,
+        appSettings.proxyKind,
+        appSettings.proxyHost,
+        appSettings.proxyPort,
+        appSettings.proxyUsername,
+        appSettings.expProxyOnRateLimit,
+    ) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            me.enivzoy.anilife.app.data.NetworkSettingsController.apply(appSettings)
+        }
     }
     LaunchedEffect(Unit) {
         StreakConfigManager.ensureLoaded()

@@ -62,6 +62,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import me.enivzoy.anilife.core.net.DnsProvider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -115,6 +119,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.NetworkSettingsController
 import me.enivzoy.anilife.app.data.ServerPreference
 import me.enivzoy.anilife.app.data.ServerPriorityMode
 import me.enivzoy.anilife.app.data.orderedServerPreferences
@@ -452,6 +457,8 @@ internal fun searchSettings(query: String, caveMode: Boolean, language: UiLangua
 private val settingSearchEntries = listOf(
     SettingSearchEntry("Recommended settings", SettingsPage.Recommended, "suggested recommendations apply all", UiText.SETTINGS_SEARCH_RECOMMENDED),
     SettingSearchEntry("Smart downloads", SettingsPage.App, "experimental automatic next episode download", UiText.RECOMMENDED_SMART),
+    SettingSearchEntry("DNS provider", SettingsPage.App, "network cloudflare google quad9 dns over https privacy", UiText.DNS_PROVIDER),
+    SettingSearchEntry("Proxy", SettingsPage.App, "network socks4 socks5 http proxy rate limit", UiText.PROXY),
     SettingSearchEntry("Menu Ambience", SettingsPage.App, "experimental relaxing music background soundtrack", UiText.APP_AMBIENCE),
     SettingSearchEntry("Interface language", SettingsPage.App, "experimental chinese english translation preview", UiText.INTERFACE_LANGUAGE),
     SettingSearchEntry("Playback version", SettingsPage.Player, "audio sub dubbed language track", UiText.SETTINGS_SEARCH_PLAYBACK),
@@ -2879,6 +2886,20 @@ private fun AppSettingsPage(
         }
     }
 
+    SettingsSection(uiText(UiText.NETWORK)) {
+        SettingsRow(uiText(UiText.DNS_PROVIDER), uiText(UiText.DNS_PROVIDER_HELP)) {
+            SettingsDropdown(
+                choices = listOf(DnsProvider.SYSTEM.id to "System default") +
+                    DnsProvider.selectable.map { it.id to it.label },
+                selected = settings.dnsProvider,
+                onSelect = { value -> onSettingsChange { it.copy(dnsProvider = value) } },
+            )
+        }
+        if (DnsProvider.parse(settings.dnsProvider).isFiltering) {
+            SettingsNote(uiText(UiText.DNS_FILTERING_NOTE))
+        }
+    }
+
     Spacer(Modifier.height(26.dp))
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2943,6 +2964,88 @@ private fun AppSettingsPage(
             description = uiText(UiText.APP_SERVER_SELECTION_HELP),
             checked = settings.expServerSelectionAvailability,
         ) { enabled -> onSettingsChange { it.copy(expServerSelectionAvailability = enabled) } }
+        ExperimentalRow(
+            title = uiText(UiText.PROXY),
+            description = uiText(UiText.PROXY_HELP),
+            checked = settings.proxyMode == "manual",
+        ) { enabled -> onSettingsChange { it.copy(proxyMode = if (enabled) "manual" else "direct") } }
+        if (settings.proxyMode == "manual") {
+            var proxyPassword by remember { mutableStateOf("") }
+            var proxyPasswordLoaded by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                proxyPassword = withContext(Dispatchers.IO) { NetworkSettingsController.readPassword() }
+                proxyPasswordLoaded = true
+            }
+            LaunchedEffect(
+                proxyPassword,
+                proxyPasswordLoaded,
+                settings.proxyKind,
+                settings.proxyHost,
+                settings.proxyPort,
+                settings.proxyUsername,
+            ) {
+                if (!proxyPasswordLoaded) return@LaunchedEffect
+                delay(400)
+                withContext(Dispatchers.IO) {
+                    NetworkSettingsController.savePassword(proxyPassword)
+                    NetworkSettingsController.apply(settings)
+                }
+            }
+            SettingsRow(uiText(UiText.PROXY_TYPE)) {
+                SettingsDropdown(
+                    choices = listOf("socks5" to "SOCKS5", "socks4" to "SOCKS4", "http" to "HTTP"),
+                    selected = settings.proxyKind,
+                    onSelect = { value -> onSettingsChange { it.copy(proxyKind = value) } },
+                )
+            }
+            SettingsRow(uiText(UiText.PROXY_HOST)) {
+                OutlinedTextField(
+                    value = settings.proxyHost,
+                    onValueChange = { value -> onSettingsChange { it.copy(proxyHost = value.take(255)) } },
+                    singleLine = true,
+                    modifier = Modifier.width(240.dp),
+                )
+            }
+            SettingsRow(uiText(UiText.PROXY_PORT)) {
+                OutlinedTextField(
+                    value = settings.proxyPort.toString(),
+                    onValueChange = { value ->
+                        value.filter(Char::isDigit).toIntOrNull()?.let { port ->
+                            onSettingsChange { it.copy(proxyPort = port.coerceIn(1, 65535)) }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(120.dp),
+                )
+            }
+            SettingsRow(uiText(UiText.PROXY_USERNAME)) {
+                OutlinedTextField(
+                    value = settings.proxyUsername,
+                    onValueChange = { value -> onSettingsChange { it.copy(proxyUsername = value.take(255)) } },
+                    singleLine = true,
+                    modifier = Modifier.width(240.dp),
+                )
+            }
+            SettingsRow(uiText(UiText.PROXY_PASSWORD)) {
+                OutlinedTextField(
+                    value = proxyPassword,
+                    onValueChange = { value -> proxyPassword = value },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.width(240.dp),
+                )
+            }
+            ExperimentalRow(
+                title = uiText(UiText.PROXY_RATE_LIMIT),
+                description = uiText(UiText.PROXY_RATE_LIMIT_HELP),
+                checked = settings.expProxyOnRateLimit,
+            ) { enabled -> onSettingsChange { it.copy(expProxyOnRateLimit = enabled) } }
+            if (settings.proxyHost.isBlank() || settings.proxyPort !in 1..65535) {
+                SettingsNote(uiText(UiText.PROXY_CONFIG_REQUIRED))
+            }
+            SettingsNote(uiText(UiText.NETWORK_SAVED))
+        }
         ExperimentalRow(
             title = uiText(UiText.RECOMMENDED_SMART),
             description = uiText(UiText.APP_SMART_HELP),
