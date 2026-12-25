@@ -81,53 +81,37 @@ fun Hero(
 
     val current = items[index % items.size]
     val tint = remember(current.color) { parseAnimeColor(current.color) }
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(240.dp)
-            .clipToBounds()
-            .background(tint),
+    val glass = isGlassTheme
+    val liquid = isLiquidGlass
+    val frame = if (glass) {
+        modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 14.dp)
+            .height(300.dp).clip(if (liquid) RoundedCornerShape(30.dp) else GlassShapes.toolbar)
+    } else {
+        modifier.fillMaxWidth().height(240.dp).clipToBounds()
+    }
+    ArtworkBackdrop(
+        modifier = frame.background(tint),
+        source = {
+            Crossfade(targetState = current, animationSpec = appTween(900), label = "hero-artwork") { anime ->
+                RemoteImage(
+                    url = anime.banner ?: anime.cover,
+                    contentDescription = anime.title,
+                    modifier = Modifier.fillMaxSize(),
+                    placeholderColor = parseAnimeColor(anime.color),
+                )
+            }
+        },
     ) {
-        Crossfade(targetState = current, animationSpec = appTween(900), label = "hero-artwork") { anime ->
-            RemoteImage(
-                url = anime.banner ?: anime.cover,
-                contentDescription = anime.title,
-                modifier = Modifier.fillMaxSize(),
-                placeholderColor = parseAnimeColor(anime.color),
-            )
+        if (!glass) HeroScrim()
+        val info = if (glass) {
+            Modifier.align(Alignment.CenterStart).padding(18.dp).widthIn(max = 490.dp)
+                .glassSurface(shape = if (liquid) RoundedCornerShape(24.dp) else GlassShapes.grouped, alpha = 0.84f, elevation = 10.dp)
+                .padding(horizontal = 22.dp, vertical = 16.dp)
+        } else {
+            Modifier.align(Alignment.BottomStart).padding(horizontal = 32.dp, vertical = 14.dp).widthIn(max = 680.dp)
         }
-
-         
-         
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0f to AniLifeColors.Background,
-                        0.34f to AniLifeColors.Background.copy(alpha = 0.9f),
-                        0.62f to AniLifeColors.Background.copy(alpha = 0.35f),
-                        0.82f to Color.Transparent,
-                    ),
-                ),
-        )
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.55f to Color.Transparent,
-                        1f to AniLifeColors.Background,
-                    ),
-                ),
-        )
-
         Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(horizontal = 32.dp, vertical = 14.dp)
-                .widthIn(max = 680.dp),
+            modifier = info,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -143,8 +127,8 @@ fun Hero(
             Text(
                 text = current.title,
                 color = AniLifeColors.Foreground,
-                fontSize = 34.sp,
-                lineHeight = 38.sp,
+                fontSize = if (glass) 30.sp else 34.sp,
+                lineHeight = if (glass) 34.sp else 38.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -153,7 +137,7 @@ fun Hero(
             if (current.genres.isNotEmpty()) {
                 Text(
                     text = current.genres.joinToString(" · "),
-                    color = AniLifeColors.MutedForeground,
+                    color = if (glass) AniLifeColors.Foreground.copy(alpha = 0.92f) else AniLifeColors.MutedForeground,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     maxLines = 1,
@@ -163,7 +147,7 @@ fun Hero(
             if (!synopsis.isNullOrBlank()) {
                 Text(
                     text = synopsis,
-                    color = AniLifeColors.MutedForeground.copy(alpha = 0.85f),
+                    color = if (glass) AniLifeColors.Foreground.copy(alpha = 0.84f) else AniLifeColors.MutedForeground.copy(alpha = 0.85f),
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     maxLines = 2,
@@ -171,7 +155,25 @@ fun Hero(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (glass) {
+                Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        onClick = { onOpen(current.id) },
+                        shape = if (liquid) CircleShape else GlassShapes.control,
+                        accent = true,
+                        leadingIcon = Icons.Rounded.PlayArrow,
+                    ) {
+                        Text("Watch now", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    GlassButton(
+                        onClick = { onOpen(current.id) },
+                        shape = if (liquid) CircleShape else GlassShapes.control,
+                        leadingIcon = Icons.Rounded.Info,
+                    ) {
+                        Text("Details", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = { onOpen(current.id) },
                     shape = RoundedCornerShape(10.dp),
@@ -202,7 +204,7 @@ fun Hero(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!glass || items.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items.forEachIndexed { i, item ->
                     val width by animateDpAsState(if (i == index) 32.dp else 16.dp, appTween(220), label = "hero-dot")
                     Box(
@@ -220,3 +222,29 @@ fun Hero(
     }
 }
 
+@Composable
+private fun HeroScrim() {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.horizontalGradient(
+                    0f to AniLifeColors.Background,
+                    0.34f to AniLifeColors.Background.copy(alpha = 0.9f),
+                    0.62f to AniLifeColors.Background.copy(alpha = 0.35f),
+                    0.82f to AniLifeColors.Background.copy(alpha = 0f),
+                ),
+            ),
+    )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0f to AniLifeColors.Background.copy(alpha = 0f),
+                    0.55f to AniLifeColors.Background.copy(alpha = 0f),
+                    1f to AniLifeColors.Background,
+                ),
+            ),
+    )
+}

@@ -1,12 +1,13 @@
 package me.enivzoy.anilife.app.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,16 +37,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,21 +61,43 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import io.github.oshai.kotlinlogging.KotlinLogging
+import java.awt.Desktop
+import java.net.URI
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import me.enivzoy.anilife.app.data.AccountService
@@ -85,6 +111,8 @@ import me.enivzoy.anilife.app.data.TrackingProfile
 import me.enivzoy.anilife.app.data.trackingSettingFor
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.GlassButton
+import me.enivzoy.anilife.app.ui.GlassChoiceRow
+import me.enivzoy.anilife.app.ui.GlassIconButton
 import me.enivzoy.anilife.app.ui.LocalUiLanguage
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.UiLanguage
@@ -92,18 +120,6 @@ import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.app.ui.hoverScale
 import me.enivzoy.anilife.app.ui.liquidGlass
 import me.enivzoy.anilife.app.ui.uiText
-import java.awt.Desktop
-import java.net.URI
-import java.time.DateTimeException
-import java.time.Instant
-import java.time.LocalDate
-import java.time.YearMonth
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.temporal.ChronoUnit
-import java.util.Locale
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 private val profileLogger = KotlinLogging.logger {}
 
@@ -450,33 +466,49 @@ private fun ProfileHeader(
     error: String?,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(306.dp)) {
-            Box(Modifier.fillMaxWidth().height(222.dp)) {
-                AsyncImage(model = data.banner, contentDescription = null, modifier = Modifier.fillMaxSize().background(AniLifeColors.SurfaceVariant), contentScale = ContentScale.Crop)
-                Box(
-                    Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, AniLifeColors.Background.copy(alpha = 0.35f), AniLifeColors.Background),
-                        ),
-                    ),
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 820.dp
+            if (!data.banner.isNullOrBlank()) {
+                AsyncImage(
+                    model = data.banner,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().height(if (compact) 196.dp else 244.dp)
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithCache {
+                            val fade = Brush.verticalGradient(
+                                0f to Color.White, 0.28f to Color.White.copy(alpha = 0.94f),
+                                0.65f to Color.White.copy(alpha = 0.22f), 1f to Color.White.copy(alpha = 0f),
+                            )
+                            onDrawWithContent {
+                                drawContent()
+                                drawRect(fade, blendMode = BlendMode.DstIn)
+                            }
+                        },
                 )
             }
             Row(
-                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 160.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = if (compact) 116.dp else 146.dp, bottom = 20.dp),
                 verticalAlignment = Alignment.Top,
             ) {
-                AsyncImage(
-                    model = data.avatar,
-                    contentDescription = data.name,
-                    modifier = Modifier.size(120.dp).clip(CircleShape).background(AniLifeColors.SurfaceVariant).border(4.dp, AniLifeColors.Primary, CircleShape),
-                    contentScale = ContentScale.Crop,
-                )
+                Box(
+                    Modifier.size(if (compact) 92.dp else 116.dp).clip(CircleShape)
+                        .background(AniLifeColors.SurfaceVariant).border(3.dp, AniLifeColors.Primary, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (data.avatar.isNullOrBlank()) {
+                        Text(data.name.take(1).uppercase(), fontSize = 32.sp, fontWeight = FontWeight.Bold, color = AniLifeColors.Foreground)
+                    } else {
+                        AsyncImage(model = data.avatar, contentDescription = data.name,
+                            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    }
+                }
                 Spacer(Modifier.width(18.dp))
                 Column(Modifier.weight(1f).padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text(
                         data.name,
                         color = AniLifeColors.Foreground,
-                        fontSize = 32.sp,
+                        fontSize = if (compact) 25.sp else 32.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -490,23 +522,17 @@ private fun ProfileHeader(
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(
-                        onClick = { onOpenProfile(data.profileUrl) },
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, AniLifeColors.Border),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AniLifeColors.Foreground),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(uiText(UiText.PROFILE_VIEW), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (compact) {
+                        GlassIconButton({ onOpenProfile(data.profileUrl) }, Icons.AutoMirrored.Rounded.OpenInNew,
+                            uiText(UiText.PROFILE_VIEW), alwaysGlass = true, shape = CircleShape)
+                    } else {
+                        GlassButton({ onOpenProfile(data.profileUrl) }, leadingIcon = Icons.AutoMirrored.Rounded.OpenInNew, shape = CircleShape) {
+                            Text(uiText(UiText.PROFILE_VIEW), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                    IconButton(onClick = onRefresh) {
-                        Icon(Icons.Rounded.Refresh, uiText(UiText.PROFILE_REFRESH), tint = AniLifeColors.MutedForeground)
-                    }
-                    IconButton(onClick = onLogout) {
-                        Icon(Icons.AutoMirrored.Rounded.Logout, uiText(UiText.PROFILE_LOGOUT), tint = AniLifeColors.MutedForeground)
-                    }
+                    GlassIconButton(onRefresh, Icons.Rounded.Refresh, uiText(UiText.PROFILE_REFRESH), alwaysGlass = true, shape = CircleShape)
+                    GlassIconButton(onLogout, Icons.AutoMirrored.Rounded.Logout, uiText(UiText.PROFILE_LOGOUT), alwaysGlass = true, shape = CircleShape)
                 }
             }
         }
@@ -541,42 +567,24 @@ private fun ProviderBadge(data: UnifiedProfile) {
 
 @Composable
 private fun ProviderPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(CircleShape)
-            .background(if (selected) AniLifeColors.Primary.copy(alpha = 0.18f) else Color.Transparent)
-            .border(1.dp, if (selected) AniLifeColors.Primary.copy(alpha = 0.5f) else AniLifeColors.Border, CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 3.dp),
-    ) {
-        Text(label, color = if (selected) AniLifeColors.Primary else AniLifeColors.MutedForeground, fontSize = 11.sp)
+    GlassButton(onClick, accent = selected, compact = true, shape = CircleShape) {
+        Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 internal fun TabPills(selected: Int, onSelect: (Int) -> Unit) {
-    val labels = listOf(UiText.PROFILE_OVERVIEW, UiText.PROFILE_STATS, UiText.PROFILE_ACTIVITY)
-    Row(
-        Modifier.fillMaxWidth()
-            .liquidGlass(shape = CircleShape, alpha = 0.38f)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        labels.forEachIndexed { index, label ->
-            Box(
-                Modifier.weight(1f)
-                    .clip(CircleShape)
-                    .background(if (selected == index) AniLifeColors.Primary else Color.Transparent)
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    uiText(label),
-                    color = if (selected == index) AniLifeColors.PrimaryForeground else AniLifeColors.MutedForeground,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected == index) FontWeight.Bold else FontWeight.Medium,
-                )
-            }
+    val tabs = listOf(
+        UiText.PROFILE_OVERVIEW to Icons.Rounded.Dashboard,
+        UiText.PROFILE_STATS to Icons.Rounded.BarChart,
+        UiText.PROFILE_ACTIVITY to Icons.Rounded.History,
+    )
+    GlassChoiceRow(tabs.size, selected, 40.dp, onSelect) { index, active ->
+        val color = if (active) AniLifeColors.Foreground else AniLifeColors.MutedForeground
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(tabs[index].second, null, Modifier.size(17.dp), tint = color)
+            Text(uiText(tabs[index].first), color = color, fontSize = 14.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
         }
     }
 }
@@ -592,16 +600,16 @@ private fun LazyListScope.overviewItems(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            MetricTile(data.animeCount.toString(), uiText(UiText.PROFILE_ANIME), Modifier.weight(1f))
-            MetricTile(data.watchHours?.let { "$it h" } ?: "—", uiText(UiText.PROFILE_WATCH_TIME), Modifier.weight(1f))
-            MetricTile(data.meanScore?.let { String.format(Locale.ENGLISH, "%.1f", it) } ?: "—", uiText(UiText.PROFILE_MEAN_SCORE), Modifier.weight(1f))
+            MetricTile(data.animeCount.toString(), uiText(UiText.PROFILE_ANIME), Modifier.weight(1f), icon = Icons.Rounded.VideoLibrary)
+            MetricTile(data.watchHours?.let { "$it h" } ?: "—", uiText(UiText.PROFILE_WATCH_TIME), Modifier.weight(1f), icon = Icons.Rounded.Schedule)
+            MetricTile(data.meanScore?.let { String.format(Locale.ENGLISH, "%.1f", it) } ?: "—", uiText(UiText.PROFILE_MEAN_SCORE), Modifier.weight(1f), icon = Icons.Rounded.Star)
         }
     }
     item(key = "overview-status-title") {
         SectionHeader(uiText(UiText.PROFILE_YOUR_ANIME), uiText(UiText.PROFILE_VIEW_ALL), Modifier.padding(horizontal = 24.dp), onAction = { onOpenProfile(data.profileUrl) })
     }
     item(key = "overview-status") {
-        StatusBreakdown(metrics.list, Modifier.padding(horizontal = 24.dp))
+        StatusBreakdown(metrics.list, Modifier.padding(horizontal = 24.dp).padding(top = 12.dp))
     }
     item(key = "overview-watching-title") {
         SectionHeader(uiText(UiText.CONTINUE_WATCHING), null, Modifier.padding(horizontal = 24.dp, vertical = 18.dp))
@@ -742,13 +750,22 @@ private fun MetricTile(
     label: String,
     modifier: Modifier = Modifier,
     valueSize: androidx.compose.ui.unit.TextUnit = 30.sp,
+    icon: ImageVector? = null,
 ) {
-    Column(
-        modifier.liquidGlass(shape = RoundedCornerShape(20.dp)).padding(horizontal = 14.dp, vertical = 18.dp),
+    Row(
+        modifier.liquidGlass(shape = RoundedCornerShape(20.dp), alpha = 0.38f)
+            .padding(horizontal = 16.dp, vertical = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(value, color = AniLifeColors.Foreground, fontSize = valueSize, fontWeight = FontWeight.Bold, maxLines = 1)
-        Spacer(Modifier.height(4.dp))
-        Text(label, color = AniLifeColors.MutedForeground, fontSize = 11.sp, maxLines = 1)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(value, color = AniLifeColors.Foreground, fontSize = valueSize, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(label, color = AniLifeColors.MutedForeground, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(42.dp).background(AniLifeColors.Primary.copy(alpha = 0.11f), CircleShape).padding(10.dp),
+                tint = AniLifeColors.Primary)
+        }
     }
 }
 
@@ -786,10 +803,9 @@ private fun MetricBars(slices: List<MetricSlice>, total: Int, empty: String) {
 
 @Composable
 private fun StatusBreakdown(slices: List<MetricSlice>, modifier: Modifier = Modifier) {
-    val total = slices.sumOf { it.count }
     Column(modifier) {
         Row(
-            Modifier.fillMaxWidth().height(13.dp).clip(CircleShape).background(AniLifeColors.Border),
+            Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(AniLifeColors.Border),
         ) {
             slices.filter { it.count > 0 }.forEach { slice ->
                 Box(Modifier.weight(slice.count.toFloat()).fillMaxHeight().background(slice.color))
@@ -885,51 +901,98 @@ private fun HeatmapCard(
     streak: Int,
     modifier: Modifier = Modifier,
 ) {
-    var hovered by remember { mutableStateOf<ActivityDay?>(null) }
-    val weeks = activity.chunked(7)
-    Column(modifier.liquidGlass(shape = RoundedCornerShape(22.dp)).padding(18.dp)) {
-        Text(uiText(UiText.PROFILE_ACTIVITY), color = AniLifeColors.Foreground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            weeks.forEach { week ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    repeat(7) { index ->
-                        val day = week.getOrNull(index)
-                        if (day == null) {
-                            Spacer(Modifier.size(9.dp))
-                        } else {
-                            Box(
-                                Modifier.size(9.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(heatColor(day.count))
-                                    .border(1.dp, AniLifeColors.Border.copy(alpha = 0.18f), RoundedCornerShape(2.dp))
-                                    .onPointerEvent(PointerEventType.Enter) { hovered = day }
-                                    .onPointerEvent(PointerEventType.Exit) { if (hovered == day) hovered = null },
-                            )
+    if (activity.isEmpty()) return
+    val language = LocalUiLanguage.current
+    val locale = if (language == UiLanguage.SIMPLIFIED_CHINESE) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
+    val first = activity.first().date
+    val padding = first.dayOfWeek.value - 1
+    val weeks = (activity.size + padding + 6) / 7
+    var hovered by remember(activity) { mutableStateOf<ActivityDay?>(null) }
+    var grid by remember { mutableStateOf(IntSize.Zero) }
+    Column(modifier.liquidGlass(shape = RoundedCornerShape(22.dp), alpha = 0.38f).padding(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(uiText(UiText.PROFILE_ACTIVITY), color = AniLifeColors.Foreground, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (streak == 0) uiText(UiText.PROFILE_NO_STREAK, activeDays) else uiText(UiText.PROFILE_STREAK, streak, activeDays),
+                color = AniLifeColors.Foreground, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+            )
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+            val labelWidth = 38.dp
+            val pitch = (maxWidth - labelWidth) / weeks
+            val rowHeight = pitch.coerceIn(17.dp, 29.dp)
+            Column {
+                Box(Modifier.fillMaxWidth().height(22.dp).padding(start = labelWidth)) {
+                    for (week in 0 until weeks - 1) {
+                        val monday = first.plusDays((week * 7 - padding).toLong())
+                        if (monday.dayOfMonth <= 7) {
+                            Text(monday.month.getDisplayName(java.time.format.TextStyle.SHORT, locale),
+                                Modifier.offset(x = pitch * week), fontSize = 11.sp, color = AniLifeColors.MutedForeground)
+                        }
+                    }
+                }
+                Row {
+                    Column(Modifier.width(labelWidth)) {
+                        java.time.DayOfWeek.values().forEachIndexed { index, day ->
+                            Box(Modifier.height(rowHeight), contentAlignment = Alignment.CenterStart) {
+                                if (index % 2 == 0) Text(day.getDisplayName(java.time.format.TextStyle.SHORT, locale),
+                                    fontSize = 11.sp, color = AniLifeColors.MutedForeground)
+                            }
+                        }
+                    }
+                    // Draw the entire grid in one pass. Only the detail label and highlight change on hover.
+                    Canvas(
+                        Modifier.weight(1f).height(rowHeight * 7)
+                            .onSizeChanged { grid = it }
+                            .onPointerEvent(PointerEventType.Move) { event ->
+                                val point = event.changes.first().position
+                                val index = activityCellIndex(point, grid, weeks, padding)
+                                hovered = activity.getOrNull(index)
+                            }
+                            .onPointerEvent(PointerEventType.Exit) { hovered = null },
+                    ) {
+                        val dx = size.width / weeks
+                        val dy = size.height / 7f
+                        val gap = minOf(4.dp.toPx(), dx * 0.20f, dy * 0.20f)
+                        val radius = CornerRadius(minOf(dx, dy) * 0.21f)
+                        activity.forEachIndexed { index, day ->
+                            val cell = index + padding
+                            val origin = Offset(cell / 7 * dx + gap / 2, cell % 7 * dy + gap / 2)
+                            val cellSize = Size(dx - gap, dy - gap)
+                            drawRoundRect(heatColor(day.count), origin, cellSize, radius)
+                            if (day == hovered) {
+                                drawRoundRect(AniLifeColors.Foreground, origin, cellSize, radius,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+                            }
                         }
                     }
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            hovered?.let { day -> uiText(if (day.count == 1) UiText.PROFILE_HEATMAP_ONE else UiText.PROFILE_HEATMAP_MANY, profileHeatDate(day.date, LocalUiLanguage.current), day.count) }
-                ?: uiText(UiText.PROFILE_HEATMAP_HINT),
-            color = if (hovered != null) AniLifeColors.Foreground else AniLifeColors.MutedForeground,
-            fontSize = 11.sp,
-            minLines = 1,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (streak == 0) uiText(UiText.PROFILE_NO_STREAK, activeDays) else uiText(UiText.PROFILE_STREAK, streak, activeDays),
-            color = AniLifeColors.MutedForeground,
-            fontSize = 11.sp,
-        )
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                hovered?.let { day -> uiText(if (day.count == 1) UiText.PROFILE_HEATMAP_ONE else UiText.PROFILE_HEATMAP_MANY, profileHeatDate(day.date, language), day.count) }
+                    ?: uiText(UiText.PROFILE_HEATMAP_HINT),
+                modifier = Modifier.weight(1f),
+                color = if (hovered != null) AniLifeColors.Foreground else AniLifeColors.MutedForeground,
+                fontSize = 12.sp,
+            )
+            listOf(0, 1, 3, 6).forEach { level ->
+                Box(Modifier.size(13.dp).background(heatColor(level), RoundedCornerShape(3.dp)))
+            }
+        }
     }
 }
 
+internal fun activityCellIndex(point: Offset, size: IntSize, weeks: Int, padding: Int): Int {
+    if (point.x < 0 || point.y < 0 || point.x >= size.width || point.y >= size.height) return -1
+    return (point.x * weeks / size.width).toInt() * 7 + (point.y * 7 / size.height).toInt() - padding
+}
+
 private fun heatColor(count: Int): Color = when {
-    count <= 0 -> AniLifeColors.CardHover
+    count <= 0 -> AniLifeColors.Foreground.copy(alpha = 0.09f)
     count <= 2 -> AniLifeColors.Primary.copy(alpha = 0.32f)
     count <= 5 -> AniLifeColors.Primary.copy(alpha = 0.62f)
     else -> AniLifeColors.Primary
@@ -978,25 +1041,28 @@ private fun ActivityRow(
     onOpenAnime: (me.enivzoy.anilife.core.model.AnimeCard) -> Unit,
 ) {
     Row(
-        modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+        modifier.fillMaxWidth().padding(vertical = 4.dp)
+            .hoverScale(1.005f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(AniLifeColors.Card.copy(alpha = 0.55f))
+            .border(1.dp, AniLifeColors.Border.copy(alpha = 0.32f), RoundedCornerShape(16.dp))
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable { onOpenAnime(item.anime) }
-            .padding(vertical = 7.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AsyncImage(
             model = item.anime.cover,
             contentDescription = item.anime.title,
-            modifier = Modifier.width(42.dp).height(58.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.SurfaceVariant),
+            modifier = Modifier.width(52.dp).height(72.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.SurfaceVariant),
             contentScale = ContentScale.Crop,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(item.anime.title, color = AniLifeColors.Foreground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(profileActivityLabel(item.status, item.progress, LocalUiLanguage.current), color = AniLifeColors.MutedForeground, fontSize = 11.sp, maxLines = 1)
+            Text(item.anime.title, color = AniLifeColors.Foreground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(profileActivityLabel(item.status, item.progress, LocalUiLanguage.current), color = AniLifeColors.MutedForeground, fontSize = 13.sp, maxLines = 1)
         }
-        Text(profileRelativeTime(item.updatedAt, Instant.now().epochSecond, ZoneId.systemDefault(), LocalUiLanguage.current), color = AniLifeColors.MutedForeground, fontSize = 10.sp)
+        Text(profileRelativeTime(item.updatedAt, Instant.now().epochSecond, ZoneId.systemDefault(), LocalUiLanguage.current), color = AniLifeColors.MutedForeground, fontSize = 12.sp)
     }
 }
 
@@ -1010,7 +1076,7 @@ private fun SectionHeader(
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, color = AniLifeColors.Foreground, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         if (action != null && onAction != null) {
-            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 6.dp)) {
+            GlassButton(onClick = onAction, compact = true, shape = CircleShape) {
                 Text(action, color = AniLifeColors.Primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
@@ -1069,7 +1135,7 @@ private fun buildMetrics(entries: List<TrackingEntry>, data: UnifiedProfile, lon
         .sortedByDescending { it.updatedAt }
         .map { entry ->
             ActivityItem(
-                key = "${entry.entryId}-${entry.updatedAt}",
+                key = "${entry.provider}-${entry.entryId}-${entry.anime.id}-${entry.anime.malId}-${entry.updatedAt}",
                 anime = entry.anime,
                 status = entry.status,
                 progress = entry.progress,

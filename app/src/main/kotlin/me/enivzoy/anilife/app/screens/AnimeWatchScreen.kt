@@ -59,6 +59,9 @@ import me.enivzoy.anilife.app.data.LocalPlayback
 import me.enivzoy.anilife.app.data.ProviderSelectionMode
 import me.enivzoy.anilife.app.data.isUpscaled
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.ArtworkBackdrop
+import me.enivzoy.anilife.app.ui.glassSurface
+import me.enivzoy.anilife.app.ui.isGlassTheme
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.RemoteImage
 import me.enivzoy.anilife.core.model.AnimeCard
@@ -630,14 +633,19 @@ fun AnimeWatchScreen(
 
 @Composable
 private fun WatchHero(detail: AnimeDetail, onBack: () -> Unit, episodeCount: Int) {
-    Box(Modifier.fillMaxWidth().height(176.dp).clip(RoundedCornerShape(20.dp)).background(AniLifeColors.Card)) {
-        RemoteImage(
-            url = detail.banner ?: detail.cover,
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            placeholderColor = AniLifeColors.Card,
-            tint = Color.Black.copy(alpha = 0.38f),
-        )
+    val glass = isGlassTheme
+    ArtworkBackdrop(
+        modifier = Modifier.fillMaxWidth().height(176.dp).clip(RoundedCornerShape(20.dp)).background(AniLifeColors.Card),
+        source = {
+            RemoteImage(
+                url = detail.banner ?: detail.cover,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                placeholderColor = AniLifeColors.Card,
+                tint = Color.Black.copy(alpha = if (glass) 0.12f else 0.38f),
+            )
+        },
+    ) {
         Box(
             Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent, Color.Black.copy(alpha = 0.18f))),
@@ -646,8 +654,9 @@ private fun WatchHero(detail: AnimeDetail, onBack: () -> Unit, episodeCount: Int
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, AniLifeColors.Background.copy(alpha = 0.85f)))))
         OutlinedButton(
             onClick = onBack,
-            modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+            modifier = Modifier.align(Alignment.TopStart).padding(14.dp)
+                .then(if (glass) Modifier.glassSurface(shape = CircleShape, alpha = 0.7f) else Modifier),
+            border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
         ) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(17.dp))
             Text("Back to anime", modifier = Modifier.padding(start = 6.dp), fontSize = 12.sp)

@@ -90,7 +90,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
@@ -156,9 +159,18 @@ import me.enivzoy.anilife.app.data.isBindablePlayerKey
 import me.enivzoy.anilife.app.data.rebindPlayerKey
 import me.enivzoy.anilife.app.data.ANILIFE_ICON_URL
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.ArtworkBackdrop
+import me.enivzoy.anilife.app.ui.AmbientWallpaper
+import me.enivzoy.anilife.app.ui.GlassShapes
+import me.enivzoy.anilife.app.ui.frostedTransition
+import me.enivzoy.anilife.app.ui.isGlassTheme
+import me.enivzoy.anilife.app.ui.theme.glassStyle
+import me.enivzoy.anilife.app.ui.GlassSelectionColumn
+import me.enivzoy.anilife.app.ui.glassAnchor
+import me.enivzoy.anilife.app.ui.liquidSpring
+import me.enivzoy.anilife.app.ui.isLiquidGlass
 import me.enivzoy.anilife.app.ui.DiscordProfilePreview
 import me.enivzoy.anilife.app.ui.appEnter
-import me.enivzoy.anilife.app.ui.adaptiveGlass
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.ThemeEditor
 import me.enivzoy.anilife.app.ui.RemoteTheme
@@ -255,7 +267,8 @@ internal fun SettingsScreen(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val settingsSidebarWidth = (maxWidth * 0.32f).coerceIn(180.dp, 300.dp)
-            Row(modifier.fillMaxSize().background(AniLifeColors.SettingsBackground)) {
+            val glass = isGlassTheme
+            Row(modifier.fillMaxSize().then(if (glass) Modifier else Modifier.background(AniLifeColors.SettingsBackground))) {
                 SettingsSidebar(
                     page = page,
                     query = query,
@@ -268,7 +281,7 @@ internal fun SettingsScreen(
                         query = ""
                     },
                 )
-                Box(Modifier.width(1.dp).fillMaxHeight().background(AniLifeColors.SettingsDivider))
+                if (!glass) Box(Modifier.width(1.dp).fillMaxHeight().background(AniLifeColors.SettingsDivider))
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     SettingsHeader(
                         title = if (query.isBlank()) uiText(page.titleKey) else uiText(UiText.SEARCH_RESULTS),
@@ -286,10 +299,16 @@ internal fun SettingsScreen(
                         Column(
                             Modifier.fillMaxSize()
                                 .padding(start = 4.dp, end = 8.dp)
-                                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                                .background(AniLifeColors.SettingsPanel)
-                                .adaptiveGlass(shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                                .border(1.dp, AniLifeColors.SettingsBorder, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                                .then(
+                                    if (glass) {
+                                        val shape = if (isLiquidGlass) RoundedCornerShape(24.dp) else GlassShapes.grouped
+                                        Modifier.padding(end = 8.dp, bottom = 14.dp).clip(shape).glassSurface(shape)
+                                    } else {
+                                        val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                                        Modifier.clip(shape).background(AniLifeColors.SettingsPanel)
+                                            .border(1.dp, AniLifeColors.SettingsBorder, shape)
+                                    },
+                                )
                                 .verticalScroll(settingsScrollState)
                                 .padding(horizontal = 26.dp, vertical = 16.dp),
                         ) {
@@ -535,7 +554,7 @@ private fun SettingsSidebar(
     Column(
         Modifier.width(width)
             .fillMaxHeight()
-            .background(AniLifeColors.SettingsBackground)
+            .then(if (isGlassTheme) Modifier else Modifier.background(AniLifeColors.SettingsBackground))
             .padding(top = 18.dp),
     ) {
         Text(
@@ -548,11 +567,12 @@ private fun SettingsSidebar(
         Spacer(Modifier.height(12.dp))
         SidebarSearch(query = query, onQueryChange = onQueryChange)
         Spacer(Modifier.height(12.dp))
-        Column(
+        GlassSelectionColumn(
             Modifier.weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(pageScrollState)
                 .padding(horizontal = 20.dp),
+            lensHeight = 44.dp,
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             SettingsPage.entries.filter {
@@ -563,8 +583,11 @@ private fun SettingsSidebar(
                 Row(
                     Modifier.fillMaxWidth()
                         .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) AniLifeColors.SettingsSelected else Color.Transparent)
+                        .clip(if (isLiquidGlass) CircleShape else RoundedCornerShape(10.dp))
+                        .then(
+                            if (isGlassTheme && selected) Modifier.glassAnchor()
+                            else Modifier.background(if (selected) AniLifeColors.SettingsSelected else Color.Transparent),
+                        )
                         .clickable { onSelect(entry) }
                         .padding(start = 17.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -594,9 +617,11 @@ private fun SidebarSearch(query: String, onQueryChange: (String) -> Unit) {
         Modifier.padding(horizontal = 16.dp)
             .fillMaxWidth()
             .height(38.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(AniLifeColors.SettingsControl)
-            .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp))
+            .then(
+                if (isGlassTheme) Modifier.glassSurface(if (isLiquidGlass) CircleShape else GlassShapes.control)
+                else Modifier.clip(RoundedCornerShape(8.dp)).background(AniLifeColors.SettingsControl)
+                    .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp)),
+            )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2496,12 +2521,16 @@ private fun ThemePreviewCard(
     ) {
         val appearance = LocalAppearance.current
         CompositionLocalProvider(LocalAppearance provides appearance.copy(themeMode = mode)) {
-            Box(
-                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.Background),
+            ArtworkBackdrop(
+                modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.Background),
+                source = { if (isGlassTheme) AmbientWallpaper(mode.glassStyle) },
             ) {
                 Box(
                     Modifier.padding(5.dp).size(width = 11.dp, height = 38.dp)
-                        .clip(RoundedCornerShape(4.dp)).background(AniLifeColors.Sidebar),
+                        .then(
+                            if (isGlassTheme) Modifier.glassSurface(if (isLiquidGlass) CircleShape else RoundedCornerShape(4.dp))
+                            else Modifier.clip(RoundedCornerShape(4.dp)).background(AniLifeColors.Sidebar),
+                        ),
                 )
                 Box(
                     Modifier.align(Alignment.TopEnd).padding(7.dp).size(width = 34.dp, height = 6.dp)
@@ -2510,7 +2539,7 @@ private fun ThemePreviewCard(
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(7.dp)
                         .size(width = 52.dp, height = 18.dp)
-                        .glassSurface(shape = RoundedCornerShape(5.dp), alpha = 0.4f),
+                        .glassSurface(shape = if (isLiquidGlass) CircleShape else RoundedCornerShape(5.dp), alpha = 0.4f),
                 )
             }
         }
@@ -3381,17 +3410,19 @@ private fun SettingsSegmented(
     selected: String?,
     onSelect: (String) -> Unit,
 ) {
+    val liquid = isLiquidGlass
+    val shape = if (liquid) CircleShape else RoundedCornerShape(9.dp)
     Row(
-        Modifier.clip(RoundedCornerShape(9.dp))
+        Modifier.clip(shape)
             .background(AniLifeColors.SettingsControl)
-            .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(9.dp))
+            .border(1.dp, AniLifeColors.SettingsControlBorder, shape)
             .padding(2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         choices.forEach { (value, label) ->
             val active = value == selected
             Box(
-                Modifier.clip(RoundedCornerShape(7.dp))
+                Modifier.clip(if (liquid) CircleShape else RoundedCornerShape(7.dp))
                     .background(if (active) AniLifeColors.SettingsControlActive else Color.Transparent)
                     .then(if (active) Modifier else Modifier.clickable { onSelect(value) })
                     .padding(horizontal = 13.dp, vertical = 6.dp),
@@ -3409,6 +3440,44 @@ private fun SettingsSegmented(
 
 @Composable
 internal fun SettingsSwitch(checked: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
+    if (isGlassTheme) {
+        val target = if (checked) 16f else 0f
+        val leadState = if (isLiquidGlass) liquidSpring(target, stiffness = 950f, damping = 0.74f)
+            else frostedTransition(target)
+        val lead by leadState
+        val tail by if (isLiquidGlass) liquidSpring(target, stiffness = 430f, damping = 0.78f) else leadState
+        val track = AniLifeColors.SettingsControl
+        val active = AniLifeColors.SettingsControlActive.copy(alpha = 0.85f)
+        val shine = if (isLiquidGlass) LocalAppearance.current.glassHighlightIntensity else 0.64f
+        Box(
+            modifier.size(40.dp, 24.dp)
+                .clip(CircleShape)
+                .drawBehind {
+                    val color = lerp(track, active, ((lead + tail) / 32f).coerceIn(0f, 1f))
+                    drawRect(if (enabled) color else color.copy(alpha = color.alpha * 0.5f))
+                }
+                .border(1.dp, Color.White.copy(alpha = 0.23f * shine), CircleShape)
+                .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        ) {
+            Box(
+                Modifier.padding(2.dp).size(20.dp)
+                    .graphicsLayer {
+                        translationX = ((lead + tail) * 0.5f).dp.toPx()
+                        val stretch = (kotlin.math.abs(lead - tail) / 20f).coerceAtMost(0.34f)
+                        scaleX = 1f + stretch
+                        scaleY = 1f - stretch * 0.42f
+                    }
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.White, Color.White.copy(alpha = if (enabled) 0.7f else 0.35f)),
+                        ),
+                        CircleShape,
+                    )
+                    .border(1.dp, Color.White.copy(alpha = 0.6f * shine), CircleShape),
+            )
+        }
+        return
+    }
     Box(
         modifier.width(34.dp)
             .height(20.dp)

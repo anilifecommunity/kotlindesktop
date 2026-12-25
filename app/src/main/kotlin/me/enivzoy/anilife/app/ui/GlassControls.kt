@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +59,68 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+/** Equal-width selections share one animated surface, including on the nine-day calendar. */
+@Composable
+internal fun GlassChoiceRow(
+    count: Int,
+    selected: Int,
+    height: Dp,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = CircleShape,
+    itemShape: Shape = CircleShape,
+    content: @Composable (Int, Boolean) -> Unit,
+) {
+    if (count <= 0) return
+    BoxWithConstraints(modifier.fillMaxWidth().clip(shape).liquidGlass(shape, alpha = 0.36f).padding(5.dp)) {
+        val width = maxWidth / count
+        if (selected in 0 until count) {
+            val liquid = isLiquidGlass
+            val lead = if (liquid) liquidSpring(selected.toFloat(), 540f, 0.88f)
+                else frostedTransition(selected.toFloat(), 210)
+            val tail = if (liquid) liquidSpring(selected.toFloat(), 300f, 0.85f)
+                else lead
+            Box(
+                Modifier.width(width).height(height)
+                    .graphicsLayer {
+                        translationX = (lead.value + tail.value) * 0.5f * width.toPx()
+                        val stretch = kotlin.math.abs(lead.value - tail.value).coerceAtMost(0.28f)
+                        scaleX = 1f + stretch
+                        scaleY = 1f - stretch * 0.24f
+                    }
+                    .padding(horizontal = 1.dp)
+                    .liquidGlass(itemShape, alpha = 0.55f, accent = AniLifeColors.Primary)
+                    .background(AniLifeColors.Primary.copy(alpha = if (isGlassTheme) 0.13f else 0.08f), itemShape),
+            )
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            repeat(count) { index ->
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
+                val pressed by interaction.collectIsPressedAsState()
+                val focused by interaction.collectIsFocusedAsState()
+                val fill by frostedTransition(if (hovered || focused) 0.10f else 0f, 130)
+                Box(
+                    Modifier.weight(1f).height(height)
+                        .controlMotion(true, hovered, pressed, 0.96f)
+                        .clip(itemShape)
+                        .background(AniLifeColors.Foreground.copy(alpha = fill))
+                        .then(if (focused) Modifier.border(1.dp, AniLifeColors.Primary, itemShape) else Modifier)
+                        .selectable(
+                            selected = selected == index,
+                            interactionSource = interaction,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onSelect(index) },
+                        )
+                        .pointerHoverIcon(PointerIcon.Hand),
+                    contentAlignment = Alignment.Center,
+                ) { content(index, index == selected) }
+            }
+        }
+    }
+}
 
 /** Shared corner language for the functional glass layer. */
 object GlassShapes {
@@ -119,32 +182,31 @@ fun GlassButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by rememberAppFloat(if (pressed && enabled) 0.97f else 1f)
+    val hovered by interaction.collectIsHoveredAsState()
     val glow = when {
         danger -> AniLifeColors.Destructive
         accent -> AniLifeColors.Primary
         else -> null
     }
+    val filled = isGlassTheme && accent && !danger
     val contentColor = when {
         !enabled -> AniLifeColors.MutedForeground
         danger -> AniLifeColors.Destructive
+        filled -> AniLifeColors.PrimaryForeground
         accent -> AniLifeColors.Primary
         else -> AniLifeColors.Foreground
     }
     Row(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                alpha = if (enabled) 1f else 0.55f
-            }
+            .controlMotion(enabled, hovered, pressed, 0.97f)
             .clip(shape)
             .liquidGlass(
                 shape = shape,
-                alpha = 0.48f,
+                alpha = if (isGlassTheme) 0.76f else 0.48f,
                 accent = glow,
                 interactionSource = interaction,
             )
+            .then(if (filled) Modifier.background(AniLifeColors.Primary.copy(alpha = 0.72f), shape) else Modifier)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -171,6 +233,25 @@ fun GlassButton(
     }
 }
 
+@Composable
+private fun Modifier.controlMotion(
+    enabled: Boolean,
+    hovered: Boolean,
+    pressed: Boolean,
+    pressedScale: Float,
+): Modifier {
+    if (isLiquidGlass) {
+        return if (enabled) liquidPress(hovered, pressed) else graphicsLayer { alpha = 0.55f }
+    }
+    val target = if (pressed && enabled) pressedScale else 1f
+    val scale by if (isGlassTheme) frostedTransition(target, duration = 110) else rememberAppFloat(target)
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+        alpha = if (enabled) 1f else 0.55f
+    }
+}
+
 /** Compact glass icon control used by the sidebar, toolbars and overlay actions. */
 @Composable
 fun GlassIconButton(
@@ -189,26 +270,23 @@ fun GlassIconButton(
     shape: Shape = RoundedCornerShape(11.dp),
     /** Keep a quiet glass base while idle. Needed over artwork where a flat icon would vanish. */
     alwaysGlass: Boolean = false,
+    selectionBehind: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val scale by rememberAppFloat(if (pressed && enabled) 0.94f else 1f)
     val tint = iconTint ?: when {
         !enabled -> AniLifeColors.MutedForeground.copy(alpha = 0.6f)
         selected -> AniLifeColors.Foreground
         hovered -> AniLifeColors.Foreground
         else -> AniLifeColors.MutedForeground
     }
-    val lit = selected || hovered || alwaysGlass
+    val focused by interaction.collectIsFocusedAsState()
+    val lit = !selectionBehind && (selected || hovered || alwaysGlass || (isGlassTheme && focused))
     Box(
         modifier = modifier
             .size(size)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                alpha = if (enabled) 1f else 0.55f
-            }
+            .controlMotion(enabled, hovered, pressed, 0.94f)
             .clip(shape)
             .glassIconSurface(
                 shape = shape,

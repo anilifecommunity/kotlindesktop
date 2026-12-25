@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -104,19 +105,24 @@ internal fun <T> HomeCarousel(
 				Spacer(Modifier.size(6.dp))
 			}
 			Text(title, color = AniLifeColors.Foreground, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1)
-			HomeArrow(Icons.Rounded.ChevronLeft, "Scroll left", state, -1) { jump(-1) }
-			HomeArrow(Icons.Rounded.ChevronRight, "Scroll right", state, 1) { jump(1) }
-			if (!infinite) {
-				(1..HOME_PAGE_LIMIT).forEach { number ->
-					val enabled = number <= availablePages
-					Box(
-						Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
-							.background(if (number == page) AniLifeColors.Primary else AniLifeColors.Background.copy(alpha = 0f))
-							.clickable(enabled = enabled) { onPage(number) }
-							.pointerHoverIcon(PointerIcon.Hand),
-						contentAlignment = Alignment.Center,
-					) {
-						Text(number.toString(), fontSize = 12.sp, color = if (number == page) AniLifeColors.PrimaryForeground else AniLifeColors.MutedForeground.copy(alpha = if (enabled) 1f else 0.35f))
+			val pager = if (isGlassTheme) {
+				Modifier.glassSurface(if (isLiquidGlass) CircleShape else GlassShapes.control, alpha = 0.42f).padding(4.dp)
+			} else Modifier
+			Row(pager, verticalAlignment = Alignment.CenterVertically) {
+				HomeArrow(Icons.Rounded.ChevronLeft, "Scroll left", state, -1) { jump(-1) }
+				HomeArrow(Icons.Rounded.ChevronRight, "Scroll right", state, 1) { jump(1) }
+				if (!infinite) {
+					(1..HOME_PAGE_LIMIT).forEach { number ->
+						val enabled = number <= availablePages
+						Box(
+							Modifier.size(28.dp).clip(if (isLiquidGlass) CircleShape else RoundedCornerShape(8.dp))
+								.background(if (number == page) AniLifeColors.Primary else AniLifeColors.Background.copy(alpha = 0f))
+								.clickable(enabled = enabled) { onPage(number) }
+								.pointerHoverIcon(PointerIcon.Hand),
+							contentAlignment = Alignment.Center,
+						) {
+							Text(number.toString(), fontSize = 12.sp, color = if (number == page) AniLifeColors.PrimaryForeground else AniLifeColors.MutedForeground.copy(alpha = if (enabled) 1f else 0.35f))
+						}
 					}
 				}
 			}
@@ -148,7 +154,7 @@ private fun HomeArrow(icon: ImageVector, description: String, state: LazyListSta
 		}
 	}
 	Box(
-		Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
+		Modifier.size(28.dp).clip(if (isLiquidGlass) CircleShape else RoundedCornerShape(8.dp))
 			.background(if (hovered) AniLifeColors.CardHover else AniLifeColors.Background.copy(alpha = 0f))
 			.clickable(interactionSource = interaction, indication = null) { if (!held) onClick(); held = false }
 			.pointerHoverIcon(PointerIcon.Hand),

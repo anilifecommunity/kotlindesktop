@@ -59,6 +59,9 @@ import androidx.compose.ui.unit.sp
 import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.AppSettings
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.glassSurface
+import me.enivzoy.anilife.app.ui.isGlassTheme
+import me.enivzoy.anilife.app.ui.isLiquidGlass
 import me.enivzoy.anilife.app.ui.AnimePosterCard
 import me.enivzoy.anilife.app.ui.EmptyPanel
 import me.enivzoy.anilife.app.ui.ErrorPanel
@@ -390,7 +393,7 @@ private fun BrowseSkeleton(useKeys: Boolean = true) {
 
 @Composable
 private fun SearchField(value: String, onValueChange: (String) -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = if (isLiquidGlass) CircleShape else RoundedCornerShape(12.dp)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -401,8 +404,10 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit) {
             .fillMaxWidth()
             .height(46.dp)
             .clip(shape)
-            .background(AniLifeColors.Card)
-            .border(1.dp, AniLifeColors.Border, shape),
+            .then(
+                if (isGlassTheme) Modifier.glassSurface(shape = shape)
+                else Modifier.background(AniLifeColors.Card).border(1.dp, AniLifeColors.Border, shape),
+            ),
         decorationBox = { innerTextField ->
             Row(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
