@@ -358,6 +358,19 @@ class AppSettingsTest {
     }
 
     @Test
+    fun uiRendererSurvivesRestartWithoutChangingVideoDecoding(@org.junit.jupiter.api.io.TempDir root: java.nio.file.Path) {
+        val file = root.resolve("settings.properties").toFile()
+        val store = AppSettingsStore(file)
+        assertFalse(store.settings.value.softwareUiRendering)
+        store.update { it.copy(softwareUiRendering = true) }
+        val reloaded = AppSettingsStore(file)
+        assertTrue(reloaded.settings.value.softwareUiRendering)
+        assertEquals("auto", reloaded.settings.value.gpuAcceleration)
+        reloaded.update { it.copy(softwareUiRendering = false) }
+        assertFalse(AppSettingsStore(file).settings.value.softwareUiRendering)
+    }
+
+    @Test
     fun gpuAccelerationDefaultsToAuto() {
         assertEquals("auto", AppSettings().gpuAcceleration)
     }

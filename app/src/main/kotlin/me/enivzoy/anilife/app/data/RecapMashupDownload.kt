@@ -58,6 +58,7 @@ internal suspend fun createEpisodeMashup(
             val downloaded = DirectMediaDownloader.download(
                 url = source.url, animeTitle = detail.title, episode = number.toDouble(), audio = audio,
                 downloadRoot = workspace, headers = source.headers, maxHeight = target.resolution,
+                sourceFormat = source.format,
             )
             paths.add(downloaded.path)
         }

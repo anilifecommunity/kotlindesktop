@@ -60,6 +60,8 @@ data class AnimeDetail(
     val genres: List<String> = emptyList(),
     val nextAiring: NextAiring? = null,
     val isAdult: Boolean = false,
+    val mangaTitles: List<String> = emptyList(),
+    val mangaAdaptations: List<AnimeCard> = emptyList(),
 ) {
     data class Trailer(val site: String, val id: String)
     data class Relation(val kind: String, val anime: AnimeCard)

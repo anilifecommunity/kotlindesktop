@@ -44,6 +44,13 @@ class NoticeStore(private val file: File = noticeFile()) {
     /** Non-replaying events emitted after a new notice is persisted; overflow drops oldest events. */
     val newNoticeEvents: SharedFlow<Notice> = mutableNewNoticeEvents.asSharedFlow()
 
+    internal fun reportMpvFailure(reason: String?) = synchronized(lock) {
+        val message = reason?.takeIf { it.isNotBlank() } ?: "libmpv not found. Install mpv manually."
+        if (mutableNotices.value.none { it.kind == "mpv" && !it.read && it.body == message }) {
+            addLocked("mpv", "mpv", message, null, null, System.currentTimeMillis())
+        }
+    }
+
     fun add(
         kind: String,
         title: String,
@@ -206,7 +213,8 @@ class NoticeStore(private val file: File = noticeFile()) {
                     read = properties.getProperty(prefix + "read")?.toBooleanStrictOrNull() ?: false,
                 )
             }.getOrNull()
-        }.sortedByDescending { it.createdAt }
+        }.filterNot { it.kind == "mpv" && it.body in LEGACY_MPV_STATUS }
+            .sortedByDescending { it.createdAt }
     }
 
     private fun readAnnounced(): MutableMap<String, Long> {
@@ -269,6 +277,9 @@ class NoticeStore(private val file: File = noticeFile()) {
     private fun announcementKey(animeId: Long, episode: Int): String = "$animeId:$episode"
 
     companion object {
+        // Old builds posted every successful startup and intermediate install step.
+        // Filter only these messages on read. The next normal save compacts the log.
+        private val LEGACY_MPV_STATUS = setOf("mpv ready", "mpv not found; downloading.", "fetching libmpv.", "extracting.")
         private const val MAX_NOTICES = 200
         private const val MAX_ANNOUNCEMENTS = 5_000
         private const val NOTICE_EVENT_BUFFER_CAPACITY = 64

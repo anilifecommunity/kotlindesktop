@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -59,6 +60,9 @@ import me.enivzoy.anilife.app.data.LocalEpisode
 import me.enivzoy.anilife.app.data.LocalPlayback
 import me.enivzoy.anilife.app.data.isUpscaled
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.LocalReducedMotion
+import me.enivzoy.anilife.app.ui.UiText
+import me.enivzoy.anilife.app.ui.uiText
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.RemoteImage
 import me.enivzoy.anilife.core.model.AnimeDetail
@@ -101,7 +105,7 @@ internal fun EpisodeSection(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Episodes",
+                uiText(UiText.PLAYER_EPISODES),
                 color = AniLifeColors.Foreground,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -109,7 +113,7 @@ internal fun EpisodeSection(
             Spacer(Modifier.weight(1f))
             if (episodes.isNotEmpty()) {
                 Text(
-                    "${episodes.size} episodes",
+                    uiText(UiText.APP_EPISODES, episodes.size),
                     color = AniLifeColors.MutedForeground,
                     fontSize = 12.sp,
                 )
@@ -141,7 +145,7 @@ internal fun EpisodeSection(
             ) {
                 Text(error.orEmpty(), color = AniLifeColors.MutedForeground, fontSize = 13.sp)
                 Spacer(Modifier.width(10.dp))
-                EpisodeControl("Try again") { retry++ }
+                EpisodeControl(uiText(UiText.ERROR_TRY_AGAIN)) { retry++ }
             }
 
             else -> EpisodePicker(
@@ -153,11 +157,11 @@ internal fun EpisodeSection(
                 },
                 aniListWatchedEpisodes = aniListWatchedEpisodes,
                 continueProgress = continueProgress,
-                localByEpisode = LocalPlayback.entriesFor(localEpisodes, detail.id, detail.title)
-                    .groupBy(LocalEpisode::episode)
-                    .mapValues { (_, list) ->
-                        list.sortedBy { if (it.isUpscaled()) 0 else 1 }.first()
-                    },
+                localByEpisode = remember(localEpisodes, detail.id, detail.title) {
+                    LocalPlayback.entriesFor(localEpisodes, detail.id, detail.title)
+                        .groupBy(LocalEpisode::episode)
+                        .mapValues { (_, list) -> list.firstOrNull { it.isUpscaled() } ?: list.first() }
+                },
                 onWatchEpisode = onWatchEpisode,
             )
         }
@@ -175,13 +179,19 @@ internal fun EpisodePicker(
 ) {
     var newestFirst by remember { mutableStateOf(false) }
     var compact by remember { mutableStateOf(false) }
-    var selectedRange by remember { mutableIntStateOf(0) }
+    var selectedRange by remember(episodes) { mutableIntStateOf(0) }
     var searchQuery by remember(episodes) { mutableStateOf("") }
     val ordered = remember(episodes, newestFirst) {
         if (newestFirst) episodes.asReversed() else episodes
     }
     val ranges = remember(ordered) { episodeRanges(ordered) }
+    if (ranges.isEmpty()) {
+        Text(uiText(UiText.PLAYER_NO_EPISODES), color = AniLifeColors.MutedForeground)
+        return
+    }
     val gridState = rememberLazyGridState()
+    val rangeState = rememberLazyListState()
+    val reducedMotion = LocalReducedMotion.current
     val requestedEpisode = remember(searchQuery) {
         searchQuery.trim().takeIf(String::isNotEmpty)?.toDoubleOrNull()
     }
@@ -191,19 +201,21 @@ internal fun EpisodePicker(
     val rangeIndex = searchTarget?.rangeIndex ?: selectedRange.coerceIn(0, ranges.lastIndex)
     val visible = ranges[rangeIndex]
 
-    LaunchedEffect(searchTarget) {
-        val target = searchTarget ?: return@LaunchedEffect
-        val index = visible.indexOfFirst { it.number == target.episodeNumber }
-        if (index >= 0) gridState.animateScrollToItem(index)
+    LaunchedEffect(searchTarget, rangeIndex, newestFirst, compact, episodes) {
+        val index = visible.indexOfFirst { it.number == searchTarget?.episodeNumber }.coerceAtLeast(0)
+        if (ranges.size > 1 && (searchTarget != null || rangeIndex == 0)) rangeState.scrollToItem(rangeIndex)
+        if (reducedMotion || searchTarget == null) gridState.scrollToItem(index)
+        else gridState.animateScrollToItem(index)
     }
 
     if (ranges.size > 1) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(state = rangeState, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(ranges, key = { _, range -> episodeRangeLabel(range) }) { index, range ->
                 EpisodeControl(
                     text = episodeRangeLabel(range),
                     selected = rangeIndex == index,
                 ) {
+                    searchQuery = ""
                     selectedRange = index
                 }
             }
@@ -215,27 +227,32 @@ internal fun EpisodePicker(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        EpisodeControl(if (newestFirst) "Newest first" else "Oldest first") {
+        EpisodeControl(uiText(if (newestFirst) UiText.EPISODE_NEWEST else UiText.EPISODE_OLDEST)) {
             newestFirst = !newestFirst
             selectedRange = 0
         }
         Spacer(Modifier.width(8.dp))
-        EpisodeControl(if (compact) "Episode cards" else "Compact grid") {
+        EpisodeControl(uiText(if (compact) UiText.EPISODE_CARDS else UiText.EPISODE_COMPACT)) {
             compact = !compact
         }
     }
 
     OutlinedTextField(
         value = searchQuery,
-        onValueChange = { searchQuery = it.filter(Char::isDigit) },
+        onValueChange = { value ->
+            val normalized = value.replace(',', '.')
+            if (normalized.all { it.isDigit() || it == '.' } && normalized.count { it == '.' } <= 1) {
+                searchQuery = normalized
+            }
+        },
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        placeholder = { Text("Search episode number…", color = AniLifeColors.MutedForeground, fontSize = 13.sp) },
+        placeholder = { Text(uiText(UiText.EPISODE_SEARCH), color = AniLifeColors.MutedForeground, fontSize = 13.sp) },
         leadingIcon = {
             Icon(Icons.Rounded.Search, contentDescription = null, tint = AniLifeColors.MutedForeground, modifier = Modifier.size(18.dp))
         },
         singleLine = true,
         shape = RoundedCornerShape(10.dp),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = AniLifeColors.Primary,
             unfocusedBorderColor = AniLifeColors.Border,
@@ -246,9 +263,10 @@ internal fun EpisodePicker(
             unfocusedContainerColor = AniLifeColors.Card,
         ),
     )
-    if (searchQuery.isNotBlank() && searchTarget == null) {
+    if (searchQuery.isNotBlank() && (searchTarget == null || searchTarget.episodeNumber != requestedEpisode)) {
         Text(
-            "No episode matches $searchQuery.",
+            if (searchTarget == null) uiText(UiText.EPISODE_INVALID_NUMBER)
+            else uiText(UiText.EPISODE_NEAREST, searchQuery, formatEpisodeNumber(searchTarget.episodeNumber)),
             color = AniLifeColors.MutedForeground,
             fontSize = 12.sp,
         )
@@ -477,12 +495,15 @@ internal fun episodeSearchTarget(
     query: Double,
     rangeSize: Int = EPISODES_PER_RANGE,
 ): EpisodeSearchTarget? {
-    if (episodes.isEmpty()) return null
+    require(rangeSize > 0)
+    if (episodes.isEmpty() || !query.isFinite()) return null
     val exact = episodes.indexOfFirst { it.number == query }
     val index = if (exact >= 0) {
         exact
     } else {
-        episodes.indexOfFirst { it.number >= query }.takeIf { it >= 0 } ?: episodes.lastIndex
+        // Next available episode is a numeric choice, independent of display order.
+        episodes.indices.filter { episodes[it].number > query }.minByOrNull { episodes[it].number }
+            ?: episodes.indices.maxBy { episodes[it].number }
     }
     return EpisodeSearchTarget(index / rangeSize, episodes[index].number)
 }

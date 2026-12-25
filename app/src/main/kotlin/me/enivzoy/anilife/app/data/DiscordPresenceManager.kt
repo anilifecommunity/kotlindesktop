@@ -32,6 +32,32 @@ private const val SEEK_TOLERANCE = 10.0
 private const val REFRESH_INTERVAL = 5 * 60 * 1_000L
 private const val IDLE_IDENTITY = "idle"
 
+/** An open book uses a single elapsed timer, independent of chapter and page turns. */
+internal data class DiscordReading(
+    val title: String?,
+    val chapter: Double?,
+    val page: Int,
+    val pages: Int,
+    val mangaId: Long? = null,
+    val cover: String? = null,
+) {
+    fun activity(startedAt: Instant): Activity {
+        val name = title?.trim()?.takeIf { it.isNotEmpty() }
+        val progress = "Page $page/$pages"
+        val state = chapter?.takeIf { it.isFinite() && it >= 0 }
+            ?.let { "Chapter ${it.episodeLabel()} · $progress" } ?: progress
+        val builder = Activity.builder()
+            .name("AniLife")
+            .type(ActivityType.PLAYING)
+            .details((name?.let { "Reading manga · $it" } ?: "Reading manga").discordText())
+            .state(state)
+            .largeImage(discordImageKey(cover) ?: ANILIFE_ICON_URL, state)
+            .startedAt(startedAt)
+        mangaId?.takeIf { it > 0 }?.let { builder.button("View Manga on AniList", "https://anilist.co/manga/$it") }
+        return builder.button("View Source", ANILIFE_REPO_URL).build()
+    }
+}
+
 data class DiscordPresenceTarget(
     val sessionKey: String,
     val title: String,
@@ -93,6 +119,7 @@ sealed class PresenceMessage {
     ) : PresenceMessage()
 
     data class Show(val presence: Presence, val reportedAt: Long, val epoch: Long) : PresenceMessage()
+    internal data class Reading(val startedAt: Instant, val book: DiscordReading?) : PresenceMessage()
     data class Clear(val playersOnly: Boolean = false) : PresenceMessage()
     data class PublishResult(
         val generation: Long,
@@ -235,6 +262,7 @@ class DiscordPresenceManager : AutoCloseable {
 
     // Worker-owned fields: only touched from workerThread or the event callbacks it registers.
     private var wanted: Wanted? = null
+    private var reading: PresenceMessage.Reading? = null
     private var published: Published? = null
     private var nextAttempt: Long = 0L
     private var lastLoggedState: String = "none"
@@ -309,6 +337,10 @@ class DiscordPresenceManager : AutoCloseable {
         send(PresenceMessage.Show(presence, System.currentTimeMillis(), epoch))
     }
 
+    internal fun reportReading(startedAt: Instant, book: DiscordReading?) {
+        if (book == null || enabled) send(PresenceMessage.Reading(startedAt, book))
+    }
+
     /** Playback stopped: drop the player card and fall back to the idle card. */
     fun clearPlayer() {
         if (closed.get()) return
@@ -357,6 +389,19 @@ class DiscordPresenceManager : AutoCloseable {
     private fun handleMessage(message: PresenceMessage) {
         when (message) {
             is PresenceMessage.Configure -> applyConfiguration(message)
+            is PresenceMessage.Reading -> {
+                if (message.book == null) {
+                    // Animated navigation can dispose the previous reader after a new one opens.
+                    if (reading?.startedAt != message.startedAt) return
+                    reading = null
+                    published = null
+                    nextAttempt = System.currentTimeMillis()
+                } else if (enabled) {
+                    if (reading?.startedAt != message.startedAt) nextAttempt = System.currentTimeMillis()
+                    wanted = null
+                    reading = message
+                }
+            }
             is PresenceMessage.Show -> {
                 when {
                     message.epoch != playerEpoch.get() -> DiscordPresenceLog.d(
@@ -368,6 +413,7 @@ class DiscordPresenceManager : AutoCloseable {
                     )
                     !enabled -> DiscordPresenceLog.w("worker DROPPED Show (worker enabled=false)")
                     else -> {
+                        reading = null
                         val incomingIdentity = message.presence.identity()
                         if (wanted?.presence?.identity() != incomingIdentity &&
                             published?.identity != incomingIdentity
@@ -420,6 +466,7 @@ class DiscordPresenceManager : AutoCloseable {
             is PresenceMessage.Clear -> {
                 wanted = null
                 if (message.playersOnly) {
+                    if (reading != null) return
                     DiscordPresenceLog.d("worker Clear(playersOnly) -> clearing activity")
                     clearActivity()
                     published = null
@@ -428,6 +475,7 @@ class DiscordPresenceManager : AutoCloseable {
                     pendingSubmission = ++submissionCounter
                     nextAttempt = System.currentTimeMillis()
                 } else {
+                    reading = null
                     DiscordPresenceLog.d("worker Clear(all) -> disabling")
                     enabled = false
                     applicationId = null
@@ -448,6 +496,7 @@ class DiscordPresenceManager : AutoCloseable {
         )
         if (!enabled || applicationId.isNullOrBlank()) {
             wanted = null
+            reading = null
             published = null
             closeClient()
             publishState(DiscordPresenceState(DiscordPresenceStatus.Disabled))
@@ -513,6 +562,19 @@ class DiscordPresenceManager : AutoCloseable {
         }
         if (client == null || !connected) {
             if (!ensureConnected()) return
+        }
+
+        val reader = reading
+        val book = reader?.book
+        if (book != null) {
+            // No playback drift or seeking. Coalesce rapid scrolling behind the same IPC gate.
+            if (now < nextAttempt) return
+            val identity = "reading/${reader.startedAt}/${book.chapter}/${book.page}/${book.pages}"
+            val pub = published
+            if (pub == null || pub.identity != identity || now - pub.at >= REFRESH_INTERVAL) {
+                publishActivity(book.activity(reader.startedAt), identity, 0.0)
+            }
+            return
         }
 
         val current = wanted

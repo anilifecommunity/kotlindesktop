@@ -3,6 +3,7 @@ package me.enivzoy.anilife.app.data
 import dev.turbodl.core.DnsMode
 import dev.turbodl.core.DownloadRequest
 import dev.turbodl.core.ProxyMode
+import dev.turbodl.core.ProxyType
 import dev.turbodl.core.TaskProgress
 import dev.turbodl.core.TurboClient
 import dev.turbodl.core.TurboConfig
@@ -10,6 +11,10 @@ import dev.turbodl.core.TurboEvent
 import dev.turbodl.plugin.bootstrap.TurboBootstrap
 import dev.turbodl.plugin.hls.HlsPlugin
 import io.github.oshai.kotlinlogging.KotlinLogging
+import me.enivzoy.anilife.core.net.DnsProvider
+import me.enivzoy.anilife.core.net.DnsRuntime
+import me.enivzoy.anilife.core.net.ProxyKind
+import me.enivzoy.anilife.core.net.ProxyRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -40,16 +45,7 @@ internal object TurboDownloadEngine {
     private val bootstrap: TurboBootstrap? by lazy {
         try {
             TurboBootstrap.create(
-                config = TurboConfig(
-                    maxConnectionsPerTask = 8,
-                    maxConcurrentTasks = 5,
-                    maxTotalConnections = 48,
-                    dynamicSegmentation = true,
-                    proxy = ProxyMode.Direct,
-                    dns = DnsMode.System,
-                    userAgent = "AniLife/1.0",
-                    workDir = File(dependencyDirectory(), "download-work"),
-                ),
+                config = turboConfig(),
                 extraPlugins = listOf(HlsPlugin()),
             )
         } catch (failure: Throwable) {
@@ -72,6 +68,41 @@ internal object TurboDownloadEngine {
 
     fun connectionsFor(batchSize: Int): Int = if (batchSize >= 24) 12 else 8
 
+    /** Rebuilds the client config after the DNS/proxy settings change. */
+    fun refreshNetwork() {
+        bootstrap?.let { runCatching { it.client.updateConfig(turboConfig()) }
+            .onFailure { failure -> turboLogger.warn(failure) { "download network refresh failed" } } }
+    }
+
+    private fun turboConfig(): TurboConfig = TurboConfig(
+        maxConnectionsPerTask = 8,
+        maxConcurrentTasks = 5,
+        maxTotalConnections = 48,
+        dynamicSegmentation = true,
+        proxy = turboProxy(),
+        dns = turboDns(),
+        userAgent = "AniLife/1.0",
+        workDir = File(dependencyDirectory(), "download-work"),
+    )
+
+    private fun turboProxy(): ProxyMode {
+        val proxy = ProxyRuntime.rawProxy() ?: return ProxyMode.Direct
+        val kind = if (proxy.kind == ProxyKind.SOCKS4) ProxyKind.HTTP else proxy.kind
+        val endpoint = if (proxy.kind == ProxyKind.SOCKS4) ProxyRuntime.effectiveProxy() ?: proxy else proxy
+        return ProxyMode.Manual(
+            type = if (kind == ProxyKind.HTTP) ProxyType.HTTP else ProxyType.SOCKS,
+            host = endpoint.host,
+            port = endpoint.port,
+            username = endpoint.username,
+            password = endpoint.password,
+        )
+    }
+
+    private fun turboDns(): DnsMode = when (val provider = DnsRuntime.provider) {
+        DnsProvider.SYSTEM -> DnsMode.System
+        else -> DnsMode.DoH("https://${provider.host}${provider.path}")
+    }
+
     fun noteHlsFallback(jobId: String, reason: String) {
         turboLogger.warn { "hls fell back to the legacy downloader job=$jobId reason=$reason" }
     }
@@ -87,7 +118,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         val cleanUrl = url.trim()
         when {
             DirectMediaDownloader.isDirectMediaUrl(cleanUrl) -> downloadDirect(job, cleanUrl, headers, onProgress)
-            HlsSource.looksLikePlaylist(cleanUrl) -> downloadHls(job, cleanUrl, headers, onProgress)
+            HlsSource.looksLikePlaylist(cleanUrl) || job.sourceFormat.equals("hls", true) -> downloadHls(job, cleanUrl, headers, onProgress)
             else -> legacy(job, cleanUrl, headers, onProgress)
         }
     }
@@ -134,10 +165,12 @@ internal class TurboDownloadRunner : DownloadRunner {
         onProgress: (Long, Long?, Float?) -> Unit,
     ): LocalEpisode {
         val validated = try {
-            HlsSource.validate(url, headers, job.maxHeight)
+            HlsSource.validate(url, headers, job.maxHeight, job.sourceFormat)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
+            // A confirmed error page cannot become a playlist by switching download engines.
+            if (failure is SourceException && failure.reason == SourceFailure.NotPlaylist) throw failure
             TurboDownloadEngine.noteHlsFallback(job.id, failure.message ?: "validation")
             return legacy(job, url, headers, onProgress)
         }
@@ -148,6 +181,13 @@ internal class TurboDownloadRunner : DownloadRunner {
         }
         val root = job.downloadRoot ?: DirectMediaDownloader.defaultDownloadDirectory()
         val destination = DirectMediaDownloader.streamDestination(job.title, job.episode, job.episodeTitle, root)
+        // TurboDL 0.6 routes other paths to its ordinary HTTP backend, which would
+        // save just the manifest. Reuse the validated segments without a second lookup.
+        if (!URI(validated.url).path.endsWith(".m3u8", ignoreCase = true)) {
+            return DirectMediaDownloader.downloadHls(
+                validated, destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle, onProgress,
+            )
+        }
         val extension = if (playlist.isFragmented) "mp4" else "ts"
         val raw = partialFile(destination, ".part.$extension")
         val identity = sourceIdentity(validated.url)
@@ -263,6 +303,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         episodeTitle = job.episodeTitle,
         headers = headers,
         maxHeight = job.maxHeight,
+        sourceFormat = job.sourceFormat,
         onProgress = onProgress,
     )
 

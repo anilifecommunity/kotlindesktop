@@ -24,6 +24,10 @@ data class ContinueEntry(
 )
 
 class ContinueStore(private val file: File = continueFile()) {
+    private val lock = Any()
+    private val writer = CoalescingTaskWriter("continue")
+    private val mutableEntries = MutableStateFlow(readEntries())
+    val entries: StateFlow<List<ContinueEntry>> = mutableEntries.asStateFlow()
 
     /** Seed a continue row from an AniList CURRENT entry, opening the next unwatched episode. */
     fun upsertFromAniList(anime: AnimeCard, progress: Int) {
@@ -37,9 +41,6 @@ class ContinueStore(private val file: File = continueFile()) {
             upsert(anime, nextEpisode, 0.0, 1.0)
         }
     }
-    private val lock = Any()
-    private val mutableEntries = MutableStateFlow(readEntries())
-    val entries: StateFlow<List<ContinueEntry>> = mutableEntries.asStateFlow()
 
     fun upsert(anime: AnimeCard, episode: Double, position: Double, duration: Double) {
         if (duration <= 0.0) return
@@ -52,8 +53,16 @@ class ContinueStore(private val file: File = continueFile()) {
             val updated = (mutableEntries.value.filterNot { it.anime.id == anime.id } + entry)
                 .sortedByDescending { it.updatedAt }
                 .take(24)
-            writeEntries(updated)
+            persist(updated)
             mutableEntries.value = updated
+        }
+    }
+
+    private fun persist(entries: List<ContinueEntry>) {
+        if (java.awt.EventQueue.isDispatchThread()) {
+            writer.schedule(file) { writeEntries(entries) }
+        } else {
+            writer.writeNow(file) { writeEntries(entries) }
         }
     }
 
@@ -69,7 +78,7 @@ class ContinueStore(private val file: File = continueFile()) {
             .distinctBy { it.anime.id }
             .take(24)
         if (merged == before) return@synchronized 0
-        writeEntries(merged)
+        persist(merged)
         mutableEntries.value = merged
         val previous = before.associateBy { it.anime.id }
         merged.count { it != previous[it.anime.id] }
@@ -78,7 +87,7 @@ class ContinueStore(private val file: File = continueFile()) {
     fun remove(id: Long) = synchronized(lock) {
         val updated = mutableEntries.value.filterNot { it.anime.id == id }
         if (updated.size != mutableEntries.value.size) {
-            writeEntries(updated)
+            persist(updated)
             mutableEntries.value = updated
         }
     }
@@ -98,11 +107,12 @@ class ContinueStore(private val file: File = continueFile()) {
     }
 
     fun clear() = synchronized(lock) {
-        writeEntries(emptyList())
+        persist(emptyList())
         mutableEntries.value = emptyList()
     }
 
     private fun readEntries(): List<ContinueEntry> {
+        writer.flush(file)
         if (!file.isFile) return emptyList()
         val properties = Properties()
         file.inputStream().use { properties.load(it) }
@@ -196,5 +206,5 @@ private fun continueFile(name: String = "continue.properties"): File {
     }
 }
 
-val ContinueStoreInstance: ContinueStore = ContinueStore()
-val CaveContinueStoreInstance: ContinueStore = ContinueStore.cave()
+val ContinueStoreInstance: ContinueStore by lazy { ContinueStore() }
+val CaveContinueStoreInstance: ContinueStore by lazy { ContinueStore.cave() }

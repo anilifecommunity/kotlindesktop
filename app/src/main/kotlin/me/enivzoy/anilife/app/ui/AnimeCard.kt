@@ -2,7 +2,6 @@
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -25,7 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -49,7 +49,7 @@ fun AnimePosterCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val scale by rememberAppFloat(if (hovered) 1.05f else 1f, durationMillis = 280)
+    val zoom by rememberAppFloat(if (hovered) 1.05f else 1f, durationMillis = 280)
     val ring by animateColorAsState(
         if (hovered) AniLifeColors.Ring.copy(alpha = 0.75f) else Color.Transparent,
         appTween(180),
@@ -72,16 +72,15 @@ fun AnimePosterCard(
                 .aspectRatio(2f / 3f)
                 .clip(shape)
                 .background(tint)
-                .then(if (hovered) Modifier.border(2.dp, ring, shape) else Modifier),
+                .then(if (ring.alpha > 0f) Modifier.edgeOutline(2.dp, 8.dp, ring) else Modifier),
         ) {
             RemoteImage(
                 url = anime.cover,
                 contentDescription = anime.title,
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
+                    .drawWithContent {
+                        scale(zoom) { this@drawWithContent.drawContent() }
                     },
                 placeholderColor = tint,
             )

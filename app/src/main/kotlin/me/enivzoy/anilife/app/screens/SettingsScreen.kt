@@ -62,6 +62,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import me.enivzoy.anilife.core.net.DnsProvider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -78,15 +82,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
@@ -115,6 +122,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.NetworkSettingsController
 import me.enivzoy.anilife.app.data.ServerPreference
 import me.enivzoy.anilife.app.data.ServerPriorityMode
 import me.enivzoy.anilife.app.data.orderedServerPreferences
@@ -151,9 +159,18 @@ import me.enivzoy.anilife.app.data.isBindablePlayerKey
 import me.enivzoy.anilife.app.data.rebindPlayerKey
 import me.enivzoy.anilife.app.data.ANILIFE_ICON_URL
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.ArtworkBackdrop
+import me.enivzoy.anilife.app.ui.AmbientWallpaper
+import me.enivzoy.anilife.app.ui.GlassShapes
+import me.enivzoy.anilife.app.ui.frostedTransition
+import me.enivzoy.anilife.app.ui.isGlassTheme
+import me.enivzoy.anilife.app.ui.theme.glassStyle
+import me.enivzoy.anilife.app.ui.GlassSelectionColumn
+import me.enivzoy.anilife.app.ui.glassAnchor
+import me.enivzoy.anilife.app.ui.liquidSpring
+import me.enivzoy.anilife.app.ui.isLiquidGlass
 import me.enivzoy.anilife.app.ui.DiscordProfilePreview
 import me.enivzoy.anilife.app.ui.appEnter
-import me.enivzoy.anilife.app.ui.adaptiveGlass
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.ThemeEditor
 import me.enivzoy.anilife.app.ui.RemoteTheme
@@ -170,6 +187,7 @@ import me.enivzoy.anilife.app.ui.caveIcon
 import me.enivzoy.anilife.app.ui.englishOverrideEnabled
 import me.enivzoy.anilife.app.ui.fetchRemoteTheme
 import me.enivzoy.anilife.app.ui.glassSurface
+import me.enivzoy.anilife.app.ui.edgeOutline
 import me.enivzoy.anilife.app.ui.theme.LocalAppearance
 import me.enivzoy.anilife.app.ui.theme.ScrollAnimationDuration
 import me.enivzoy.anilife.app.ui.theme.ScrollbarVisibility
@@ -250,7 +268,8 @@ internal fun SettingsScreen(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val settingsSidebarWidth = (maxWidth * 0.32f).coerceIn(180.dp, 300.dp)
-            Row(modifier.fillMaxSize().background(AniLifeColors.SettingsBackground)) {
+            val glass = isGlassTheme
+            Row(modifier.fillMaxSize().then(if (glass) Modifier else Modifier.background(AniLifeColors.SettingsBackground))) {
                 SettingsSidebar(
                     page = page,
                     query = query,
@@ -263,7 +282,7 @@ internal fun SettingsScreen(
                         query = ""
                     },
                 )
-                Box(Modifier.width(1.dp).fillMaxHeight().background(AniLifeColors.SettingsDivider))
+                if (!glass) Box(Modifier.width(1.dp).fillMaxHeight().background(AniLifeColors.SettingsDivider))
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     SettingsHeader(
                         title = if (query.isBlank()) uiText(page.titleKey) else uiText(UiText.SEARCH_RESULTS),
@@ -281,10 +300,16 @@ internal fun SettingsScreen(
                         Column(
                             Modifier.fillMaxSize()
                                 .padding(start = 4.dp, end = 8.dp)
-                                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                                .background(AniLifeColors.SettingsPanel)
-                                .adaptiveGlass(shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                                .border(1.dp, AniLifeColors.SettingsBorder, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                                .then(
+                                    if (glass) {
+                                        val shape = if (isLiquidGlass) RoundedCornerShape(24.dp) else GlassShapes.grouped
+                                        Modifier.padding(end = 8.dp, bottom = 14.dp).clip(shape).glassSurface(shape)
+                                    } else {
+                                        val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+                                        Modifier.clip(shape).background(AniLifeColors.SettingsPanel)
+                                            .edgeOutline(1.dp, 18.dp, AniLifeColors.SettingsBorder, topOnly = true)
+                                    },
+                                )
                                 .verticalScroll(settingsScrollState)
                                 .padding(horizontal = 26.dp, vertical = 16.dp),
                         ) {
@@ -452,7 +477,10 @@ internal fun searchSettings(query: String, caveMode: Boolean, language: UiLangua
 private val settingSearchEntries = listOf(
     SettingSearchEntry("Recommended settings", SettingsPage.Recommended, "suggested recommendations apply all", UiText.SETTINGS_SEARCH_RECOMMENDED),
     SettingSearchEntry("Smart downloads", SettingsPage.App, "experimental automatic next episode download", UiText.RECOMMENDED_SMART),
+    SettingSearchEntry("DNS provider", SettingsPage.App, "network cloudflare google quad9 dns over https privacy", UiText.DNS_PROVIDER),
+    SettingSearchEntry("Proxy", SettingsPage.App, "network socks4 socks5 http proxy rate limit", UiText.PROXY),
     SettingSearchEntry("Menu Ambience", SettingsPage.App, "experimental relaxing music background soundtrack", UiText.APP_AMBIENCE),
+    SettingSearchEntry("Manga", SettingsPage.App, "experimental reader suwayomi extensions web novels light novels webnovels lightnovels", UiText.MANGA),
     SettingSearchEntry("Interface language", SettingsPage.App, "experimental chinese english translation preview", UiText.INTERFACE_LANGUAGE),
     SettingSearchEntry("Playback version", SettingsPage.Player, "audio sub dubbed language track", UiText.SETTINGS_SEARCH_PLAYBACK),
     SettingSearchEntry("Resume where you left off", SettingsPage.Player, "continue progress resume", UiText.RECOMMENDED_RESUME),
@@ -466,6 +494,7 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("Player volume", SettingsPage.Player, "audio sound volume", UiText.SETTINGS_SEARCH_VOLUME),
     SettingSearchEntry("Keyboard shortcuts", SettingsPage.Player, "keys binding rebind shortcuts pause seek volume fullscreen", UiText.ABOUT_SHORTCUT_HEADING),
     SettingSearchEntry("GPU acceleration", SettingsPage.Player, "hardware decoding gpu graphics card cpu decoder performance", UiText.SETTING_GPU),
+    SettingSearchEntry("Software UI rendering", SettingsPage.Appearance, "graphics gpu checkerboard stripes artifacts glitches compatibility", UiText.APPEARANCE_SOFTWARE_UI),
     SettingSearchEntry("Extended mpv buffering", SettingsPage.Player, "stream cache reconnect memory buffering", UiText.SETTING_MPV_BUFFER),
     SettingSearchEntry("Screen fade transitions", SettingsPage.Appearance, "animation transitions cut instant gpu", UiText.APPEARANCE_FADE),
     SettingSearchEntry("Stable scroll keys", SettingsPage.Appearance, "list keys poster grid scrolling performance", UiText.APPEARANCE_SCROLL_KEYS),
@@ -528,7 +557,7 @@ private fun SettingsSidebar(
     Column(
         Modifier.width(width)
             .fillMaxHeight()
-            .background(AniLifeColors.SettingsBackground)
+            .then(if (isGlassTheme) Modifier else Modifier.background(AniLifeColors.SettingsBackground))
             .padding(top = 18.dp),
     ) {
         Text(
@@ -541,11 +570,12 @@ private fun SettingsSidebar(
         Spacer(Modifier.height(12.dp))
         SidebarSearch(query = query, onQueryChange = onQueryChange)
         Spacer(Modifier.height(12.dp))
-        Column(
+        GlassSelectionColumn(
             Modifier.weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(pageScrollState)
                 .padding(horizontal = 20.dp),
+            lensHeight = 44.dp,
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             SettingsPage.entries.filter {
@@ -556,8 +586,11 @@ private fun SettingsSidebar(
                 Row(
                     Modifier.fillMaxWidth()
                         .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) AniLifeColors.SettingsSelected else Color.Transparent)
+                        .clip(if (isLiquidGlass) CircleShape else RoundedCornerShape(10.dp))
+                        .then(
+                            if (isGlassTheme && selected) Modifier.glassAnchor()
+                            else Modifier.background(if (selected) AniLifeColors.SettingsSelected else Color.Transparent),
+                        )
                         .clickable { onSelect(entry) }
                         .padding(start = 17.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -587,9 +620,11 @@ private fun SidebarSearch(query: String, onQueryChange: (String) -> Unit) {
         Modifier.padding(horizontal = 16.dp)
             .fillMaxWidth()
             .height(38.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(AniLifeColors.SettingsControl)
-            .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp))
+            .then(
+                if (isGlassTheme) Modifier.glassSurface(if (isLiquidGlass) CircleShape else GlassShapes.control)
+                else Modifier.clip(RoundedCornerShape(8.dp)).background(AniLifeColors.SettingsControl)
+                    .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp)),
+            )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -998,6 +1033,7 @@ internal fun SubtitleSettings(settings: AppSettings, onSettingsChange: ((AppSett
     var fontError by remember { mutableStateOf<UiText?>(null) }
     val importTitle = uiText(UiText.CAPTION_IMPORT_TITLE)
     val fontFilesLabel = uiText(UiText.CAPTION_FONT_FILES)
+    val fontImportScope = rememberCoroutineScope()
 
     fun updateCaption(transform: (AppSettings) -> AppSettings) {
         onSettingsChange { transform(it).copy(captionPreset = "custom") }
@@ -1010,23 +1046,29 @@ internal fun SubtitleSettings(settings: AppSettings, onSettingsChange: ((AppSett
             fileFilter = FileNameExtensionFilter(fontFilesLabel, "ttf", "otf")
         }
         if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
-
-        try {
-            val source = chooser.selectedFile
-            require(source.length() <= 20L * 1024L * 1024L) { "Font files must be 20 MB or smaller." }
-            val family = java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, source).family
-            val directory = captionFontsDirectory()
-            if (!directory.exists() && !directory.mkdirs()) {
-                throw IllegalStateException("Couldn't create the custom fonts folder.")
+        val source = chooser.selectedFile
+        fontImportScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    require(source.length() <= 20L * 1024L * 1024L) { "Font files must be 20 MB or smaller." }
+                    val family = java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, source).family
+                    val directory = captionFontsDirectory()
+                    if (!directory.exists() && !directory.mkdirs()) {
+                        throw IllegalStateException("Couldn't create the custom fonts folder.")
+                    }
+                    val imported = File(directory, source.name)
+                    if (source.canonicalFile != imported.canonicalFile) {
+                        Files.copy(source.toPath(), imported.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
+                    family to imported.absolutePath
+                }
             }
-            val imported = File(directory, source.name)
-            if (source.canonicalFile != imported.canonicalFile) {
-                Files.copy(source.toPath(), imported.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            result.onSuccess { (family, path) ->
+                updateCaption { it.copy(captionFont = family, captionFontFile = path) }
+                fontError = null
+            }.onFailure {
+                fontError = UiText.CAPTION_FONT_ERROR
             }
-            updateCaption { it.copy(captionFont = family, captionFontFile = imported.absolutePath) }
-            fontError = null
-        } catch (_: Exception) {
-            fontError = UiText.CAPTION_FONT_ERROR
         }
     }
 
@@ -2320,6 +2362,14 @@ internal fun AppearanceSettings(
             }
         }
         SettingsRow(
+            uiText(UiText.APPEARANCE_SOFTWARE_UI),
+            uiText(UiText.APPEARANCE_SOFTWARE_UI_HELP),
+        ) {
+            SettingsSwitch(settings.softwareUiRendering) { enabled ->
+                onSettingsChange { it.copy(softwareUiRendering = enabled) }
+            }
+        }
+        SettingsRow(
             uiText(UiText.APPEARANCE_SCROLL_KEYS),
             uiText(UiText.APPEARANCE_SCROLL_KEYS_HELP),
         ) {
@@ -2482,12 +2532,16 @@ private fun ThemePreviewCard(
     ) {
         val appearance = LocalAppearance.current
         CompositionLocalProvider(LocalAppearance provides appearance.copy(themeMode = mode)) {
-            Box(
-                Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.Background),
+            ArtworkBackdrop(
+                modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.Background),
+                source = { if (isGlassTheme) AmbientWallpaper(mode.glassStyle) },
             ) {
                 Box(
                     Modifier.padding(5.dp).size(width = 11.dp, height = 38.dp)
-                        .clip(RoundedCornerShape(4.dp)).background(AniLifeColors.Sidebar),
+                        .then(
+                            if (isGlassTheme) Modifier.glassSurface(if (isLiquidGlass) CircleShape else RoundedCornerShape(4.dp))
+                            else Modifier.clip(RoundedCornerShape(4.dp)).background(AniLifeColors.Sidebar),
+                        ),
                 )
                 Box(
                     Modifier.align(Alignment.TopEnd).padding(7.dp).size(width = 34.dp, height = 6.dp)
@@ -2496,7 +2550,7 @@ private fun ThemePreviewCard(
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(7.dp)
                         .size(width = 52.dp, height = 18.dp)
-                        .glassSurface(shape = RoundedCornerShape(5.dp), alpha = 0.4f),
+                        .glassSurface(shape = if (isLiquidGlass) CircleShape else RoundedCornerShape(5.dp), alpha = 0.4f),
                 )
             }
         }
@@ -2879,6 +2933,20 @@ private fun AppSettingsPage(
         }
     }
 
+    SettingsSection(uiText(UiText.NETWORK)) {
+        SettingsRow(uiText(UiText.DNS_PROVIDER), uiText(UiText.DNS_PROVIDER_HELP)) {
+            SettingsDropdown(
+                choices = listOf(DnsProvider.SYSTEM.id to "System default") +
+                    DnsProvider.selectable.map { it.id to it.label },
+                selected = settings.dnsProvider,
+                onSelect = { value -> onSettingsChange { it.copy(dnsProvider = value) } },
+            )
+        }
+        if (DnsProvider.parse(settings.dnsProvider).isFiltering) {
+            SettingsNote(uiText(UiText.DNS_FILTERING_NOTE))
+        }
+    }
+
     Spacer(Modifier.height(26.dp))
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2918,6 +2986,11 @@ private fun AppSettingsPage(
             )
         }
         if (englishOverrideEnabled()) SettingsNote(uiText(UiText.LANGUAGE_FORCED))
+        ExperimentalRow(uiText(UiText.MANGA), uiText(UiText.MANGA_HELP), settings.expManga) { enabled ->
+            onSettingsChange { it.copy(expManga = enabled) }
+        }
+        ExperimentalRow(uiText(UiText.WEB_NOVELS), uiText(UiText.NOVEL_PLANNED), false, enabled = false) {}
+        ExperimentalRow(uiText(UiText.LIGHT_NOVELS), uiText(UiText.NOVEL_PLANNED), false, enabled = false) {}
         ExperimentalRow(
             title = uiText(UiText.APP_AMBIENCE),
             description = uiText(UiText.APP_AMBIENCE_HELP),
@@ -2943,6 +3016,86 @@ private fun AppSettingsPage(
             description = uiText(UiText.APP_SERVER_SELECTION_HELP),
             checked = settings.expServerSelectionAvailability,
         ) { enabled -> onSettingsChange { it.copy(expServerSelectionAvailability = enabled) } }
+        ExperimentalRow(
+            title = uiText(UiText.PROXY),
+            description = uiText(UiText.PROXY_HELP),
+            checked = settings.proxyMode == "manual",
+        ) { enabled -> onSettingsChange { it.copy(proxyMode = if (enabled) "manual" else "direct") } }
+        if (settings.proxyMode == "manual") {
+            var proxyPassword by remember { mutableStateOf("") }
+            var proxyPasswordLoaded by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                proxyPassword = withContext(Dispatchers.IO) { NetworkSettingsController.readPassword() }
+                proxyPasswordLoaded = true
+            }
+            SettingsRow(uiText(UiText.PROXY_TYPE)) {
+                SettingsDropdown(
+                    choices = listOf("socks5" to "SOCKS5", "socks4" to "SOCKS4", "http" to "HTTP"),
+                    selected = settings.proxyKind,
+                    onSelect = { value -> onSettingsChange { it.copy(proxyKind = value) } },
+                )
+            }
+            SettingsRow(uiText(UiText.PROXY_HOST)) {
+                OutlinedTextField(
+                    value = settings.proxyHost,
+                    onValueChange = { value -> onSettingsChange { it.copy(proxyHost = value.take(255)) } },
+                    singleLine = true,
+                    modifier = Modifier.width(240.dp),
+                )
+            }
+            SettingsRow(uiText(UiText.PROXY_PORT)) {
+                var draft by remember(settings.proxyPort) { mutableStateOf(settings.proxyPort.toString()) }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { value ->
+                        val digits = value.filter(Char::isDigit)
+                        val port = digits.toIntOrNull()
+                        if (digits.isEmpty()) draft = ""
+                        else if (port != null && port in 1..65535) {
+                            draft = digits
+                            onSettingsChange { it.copy(proxyPort = port) }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.width(120.dp).onFocusChanged {
+                        if (!it.isFocused) draft = settings.proxyPort.toString()
+                    },
+                )
+            }
+            SettingsRow(uiText(UiText.PROXY_USERNAME)) {
+                OutlinedTextField(
+                    value = settings.proxyUsername,
+                    onValueChange = { value -> onSettingsChange { it.copy(proxyUsername = value.take(255)) } },
+                    singleLine = true,
+                    modifier = Modifier.width(240.dp),
+                )
+            }
+            SettingsRow(uiText(UiText.PROXY_PASSWORD)) {
+                OutlinedTextField(
+                    value = proxyPassword,
+                    enabled = proxyPasswordLoaded,
+                    onValueChange = { value ->
+                        if (value != proxyPassword) {
+                            proxyPassword = value
+                            NetworkSettingsController.savePassword(value)
+                        }
+                    },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.width(240.dp),
+                )
+            }
+            ExperimentalRow(
+                title = uiText(UiText.PROXY_RATE_LIMIT),
+                description = uiText(UiText.PROXY_RATE_LIMIT_HELP),
+                checked = settings.expProxyOnRateLimit,
+            ) { enabled -> onSettingsChange { it.copy(expProxyOnRateLimit = enabled) } }
+            if (settings.proxyHost.isBlank() || settings.proxyPort !in 1..65535) {
+                SettingsNote(uiText(UiText.PROXY_CONFIG_REQUIRED))
+            }
+            SettingsNote(uiText(UiText.NETWORK_SAVED))
+        }
         ExperimentalRow(
             title = uiText(UiText.RECOMMENDED_SMART),
             description = uiText(UiText.APP_SMART_HELP),
@@ -3271,17 +3424,19 @@ private fun SettingsSegmented(
     selected: String?,
     onSelect: (String) -> Unit,
 ) {
+    val liquid = isLiquidGlass
+    val shape = if (liquid) CircleShape else RoundedCornerShape(9.dp)
     Row(
-        Modifier.clip(RoundedCornerShape(9.dp))
+        Modifier.clip(shape)
             .background(AniLifeColors.SettingsControl)
-            .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(9.dp))
+            .border(1.dp, AniLifeColors.SettingsControlBorder, shape)
             .padding(2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         choices.forEach { (value, label) ->
             val active = value == selected
             Box(
-                Modifier.clip(RoundedCornerShape(7.dp))
+                Modifier.clip(if (liquid) CircleShape else RoundedCornerShape(7.dp))
                     .background(if (active) AniLifeColors.SettingsControlActive else Color.Transparent)
                     .then(if (active) Modifier else Modifier.clickable { onSelect(value) })
                     .padding(horizontal = 13.dp, vertical = 6.dp),
@@ -3299,6 +3454,44 @@ private fun SettingsSegmented(
 
 @Composable
 internal fun SettingsSwitch(checked: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, onChange: (Boolean) -> Unit) {
+    if (isGlassTheme) {
+        val target = if (checked) 16f else 0f
+        val leadState = if (isLiquidGlass) liquidSpring(target, stiffness = 950f, damping = 0.74f)
+            else frostedTransition(target)
+        val lead by leadState
+        val tail by if (isLiquidGlass) liquidSpring(target, stiffness = 430f, damping = 0.78f) else leadState
+        val track = AniLifeColors.SettingsControl
+        val active = AniLifeColors.SettingsControlActive.copy(alpha = 0.85f)
+        val shine = if (isLiquidGlass) LocalAppearance.current.glassHighlightIntensity else 0.64f
+        Box(
+            modifier.size(40.dp, 24.dp)
+                .clip(CircleShape)
+                .drawBehind {
+                    val color = lerp(track, active, ((lead + tail) / 32f).coerceIn(0f, 1f))
+                    drawRect(if (enabled) color else color.copy(alpha = color.alpha * 0.5f))
+                }
+                .border(1.dp, Color.White.copy(alpha = 0.23f * shine), CircleShape)
+                .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        ) {
+            Box(
+                Modifier.padding(2.dp).size(20.dp)
+                    .graphicsLayer {
+                        translationX = ((lead + tail) * 0.5f).dp.toPx()
+                        val stretch = (kotlin.math.abs(lead - tail) / 20f).coerceAtMost(0.34f)
+                        scaleX = 1f + stretch
+                        scaleY = 1f - stretch * 0.42f
+                    }
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.White, Color.White.copy(alpha = if (enabled) 0.7f else 0.35f)),
+                        ),
+                        CircleShape,
+                    )
+                    .border(1.dp, Color.White.copy(alpha = 0.6f * shine), CircleShape),
+            )
+        }
+        return
+    }
     Box(
         modifier.width(34.dp)
             .height(20.dp)

@@ -36,6 +36,8 @@ private const val MAX_DOWNLOAD_BYTES = 100L * 1024 * 1024
 private const val MAX_METADATA_BYTES = 1024L * 1024
 private const val CHECK_INTERVAL_MS = 24 * 60 * 60_000L
 private val versionPattern = Regex("\\d{4}\\.\\d{2}\\.\\d{2}(?:\\.\\d+)?")
+private val WHITESPACE_SPLIT = Regex("\\s+")
+private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
 
 internal object YtDlp {
     private val manager = YtDlpManager(::candidates)
@@ -126,11 +128,11 @@ internal class YtDlpManager(
             val sums = assets.firstOrNull { it["name"]?.jsonPrimitive?.content == "SHA2-256SUMS" } ?: error("yt-dlp checksum unavailable")
             val sumsUrl = checkedAssetUrl(sums["browser_download_url"]?.jsonPrimitive?.content ?: error("yt-dlp checksum URL missing"), version, "SHA2-256SUMS")
             val text = transport.bytes(sumsUrl, MAX_METADATA_BYTES).toString(Charsets.UTF_8)
-            text.lineSequence().map { it.trim().split(Regex("\\s+")) }
+            text.lineSequence().map { it.trim().split(WHITESPACE_SPLIT) }
                 .firstOrNull { it.size == 2 && it[1].removePrefix("*") == name }?.first()
                 ?: error("yt-dlp checksum missing")
         }
-        check(Regex("[0-9a-fA-F]{64}").matches(expected)) { "Invalid yt-dlp checksum" }
+        check(SHA256_HEX.matches(expected)) { "Invalid yt-dlp checksum" }
         return Release(url, expected, version)
     }
 
@@ -222,7 +224,17 @@ internal object HttpYtDlpTransport : YtDlpTransport {
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).followRedirects(HttpClient.Redirect.NORMAL).build()
     private fun request(url: URI) = HttpRequest.newBuilder(url).timeout(Duration.ofMinutes(5)).header("User-Agent", "AniLife").GET().build()
     override suspend fun bytes(url: URI, limit: Long): ByteArray = send(url, limit, HttpResponse.BodyHandlers.ofByteArray())
-    override suspend fun download(url: URI, destination: Path, limit: Long) { send(url, limit, HttpResponse.BodyHandlers.ofFile(destination)) }
+    override suspend fun download(url: URI, destination: Path, limit: Long) {
+        // Cancelling sendAsync can race ofFile opening the staging path. Own the handle here
+        // so the installer can safely delete the file as soon as this coroutine exits.
+        withContext(Dispatchers.IO) {
+            Files.newOutputStream(destination).use { output ->
+                send(url, limit, HttpResponse.BodyHandlers.ofByteArrayConsumer { chunk ->
+                    chunk.ifPresent { output.write(it) }
+                })
+            }
+        }
+    }
 
     private suspend fun <T> send(url: URI, limit: Long, handler: HttpResponse.BodyHandler<T>): T {
         val bounded = HttpResponse.BodyHandler<T> { info ->

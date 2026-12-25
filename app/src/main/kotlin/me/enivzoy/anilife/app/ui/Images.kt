@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.Image as SkiaImage
@@ -28,6 +29,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.security.MessageDigest
+import java.util.HexFormat
 import me.enivzoy.anilife.core.diagnostics.ResourceTracker
 import java.time.Duration
 
@@ -39,45 +41,85 @@ object RemoteImages {
     @Volatile
     var diskCacheEnabled: Boolean = true
 
-    private val client: HttpClient by lazy {
-        HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(15))
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .build()
-    }
-
     private val cacheDir: File by lazy {
         val base = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
             ?: System.getProperty("user.home")
         File(base, "AniLife/image-cache").also { it.mkdirs() }
     }
 
-    private val lock = Any()
-    private val memory = object : LinkedHashMap<String, ImageBitmap>(96, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>): Boolean = size > 140
+    private val loader = ArtworkLoader { if (diskCacheEnabled) cacheDir else null }
+
+    fun cached(url: String): ImageBitmap? = loader.cached(url)
+    suspend fun load(url: String): ImageBitmap? = loader.load(url)
+}
+
+internal class ArtworkLoader(
+    private val maxDecodedBytes: Long = 128L * 1024 * 1024,
+    private val cacheDirectory: () -> File?,
+) {
+    private companion object {
+        const val MAX_DECODED_EDGE = 1_280
+        val client: HttpClient by lazy {
+            HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(15))
+                .followRedirects(HttpClient.Redirect.NORMAL)
+                .build()
+        }
     }
+
+    private val lock = Any()
+    private val memory = LinkedHashMap<String, ImageBitmap>(96, 0.75f, true)
+    private val loading = mutableMapOf<String, CompletableDeferred<ImageBitmap?>>()
+    private var decodedBytes = 0L
 
     fun cached(url: String): ImageBitmap? = synchronized(lock) { memory[url] }
 
-    private const val MAX_DECODED_EDGE = 1_280
+    private val ImageBitmap.decodedSize: Long get() = width.toLong() * height * 4L
+
+    private fun store(url: String, bitmap: ImageBitmap) = synchronized(lock) {
+        if (bitmap.decodedSize > maxDecodedBytes) return@synchronized
+        memory[url] = bitmap
+        decodedBytes += bitmap.decodedSize
+        while (memory.size > 140 || decodedBytes > maxDecodedBytes) {
+            decodedBytes -= memory.pollFirstEntry().value.decodedSize
+        }
+    }
 
     suspend fun load(url: String): ImageBitmap? {
         cached(url)?.let { return it }
         return withContext(Dispatchers.IO) {
-            cached(url)?.let { return@withContext it }
-            val bytes = if (url.startsWith("file:", ignoreCase = true)) {
-                File(URI.create(url)).takeIf(File::isFile)?.readBytes()
-            } else if (diskCacheEnabled) {
-                readDisk(url) ?: download(url)?.also { writeDisk(url, it) }
-            } else {
-                download(url)
+            val pending = CompletableDeferred<ImageBitmap?>()
+            val existing = synchronized(lock) {
+                memory[url]?.let { return@withContext it }
+                loading.putIfAbsent(url, pending)
             }
-            if (bytes == null || bytes.isEmpty()) return@withContext null
-            val bounded = runCatching { decodeBounded(bytes, MAX_DECODED_EDGE) }.getOrNull()
-                ?: return@withContext null
-            synchronized(lock) { memory[url] = bounded }
-            bounded
+            if (existing != null) return@withContext existing.await()
+            try {
+                val bitmap = fetch(url)
+                if (bitmap != null) store(url, bitmap)
+                pending.complete(bitmap)
+                bitmap
+            } catch (failure: Throwable) {
+                pending.completeExceptionally(failure)
+                throw failure
+            } finally {
+                synchronized(lock) { loading.remove(url) }
+            }
         }
+    }
+
+    private fun fetch(url: String): ImageBitmap? {
+        if (url.startsWith("file:", ignoreCase = true)) {
+            val source = runCatching { File(URI.create(url)) }.getOrNull() ?: return null
+            return readImage(source)
+        }
+        val file = cacheDirectory()?.let { File(it, keyFor(url)) }
+        if (file != null) readImage(file)?.let { return it }
+        val bytes = download(url) ?: return null
+        val bitmap = runCatching { decodeBounded(bytes, MAX_DECODED_EDGE) }.getOrNull() ?: return null
+        // An invalid cache entry should recover, and an HTTP 200 error page must never be cached.
+        if (file != null) writeDisk(file, bytes)
+        return bitmap
     }
 
     private fun decodeBounded(bytes: ByteArray, maxEdge: Int): ImageBitmap {
@@ -116,15 +158,13 @@ object RemoteImages {
         if (response.statusCode() in 200..299) response.body() else null
     }.getOrNull()
 
-    private fun readDisk(url: String): ByteArray? = runCatching {
-        val file = File(cacheDir, keyFor(url))
-        if (file.isFile && file.length() > 0) file.readBytes() else null
+    private fun readImage(file: File): ImageBitmap? = runCatching {
+        if (file.isFile && file.length() > 0) decodeBounded(file.readBytes(), MAX_DECODED_EDGE) else null
     }.getOrNull()
 
-    private fun writeDisk(url: String, bytes: ByteArray) {
+    private fun writeDisk(file: File, bytes: ByteArray) {
         runCatching {
-            val file = File(cacheDir, keyFor(url))
-            val temporary = File(cacheDir, "${file.name}.tmp")
+            val temporary = File(file.parentFile, "${file.name}.tmp")
             temporary.writeBytes(bytes)
             if (!temporary.renameTo(file)) {
                 file.writeBytes(bytes)
@@ -135,7 +175,7 @@ object RemoteImages {
 
     private fun keyFor(url: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        return HexFormat.of().formatHex(digest)
     }
 }
 

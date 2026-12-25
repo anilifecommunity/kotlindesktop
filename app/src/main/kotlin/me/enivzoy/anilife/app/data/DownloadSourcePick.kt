@@ -13,7 +13,12 @@ data class DownloadServerIdentity(val provider: String, val server: String)
 data class DownloadSourceExclusions(
     val urls: Set<String> = emptySet(),
     val servers: Set<DownloadServerIdentity> = emptySet(),
-)
+    val forceRefresh: Boolean = false,
+) {
+    internal val needsRefresh get() = forceRefresh || urls.isNotEmpty() || servers.isNotEmpty()
+    internal fun accepts(source: AnimeVideoSource): Boolean =
+        downloadableSource(source) && source.url !in urls && downloadServerIdentity(source) !in servers
+}
 
 internal fun downloadServerIdentity(source: AnimeVideoSource): DownloadServerIdentity =
     DownloadServerIdentity(
@@ -28,7 +33,7 @@ internal fun pickDownloadSource(
     serverPriority: List<ServerPreference> = emptyList(),
 ): AnimeVideoSource? {
     val pool = sources.filter {
-        downloadableSource(it) && it.url !in exclusions.urls && downloadServerIdentity(it) !in exclusions.servers &&
+        exclusions.accepts(it) &&
             serverPriority.none { preference -> !preference.enabled && preference.matches(it) }
     }
     if (pool.isEmpty()) {
@@ -47,7 +52,7 @@ internal fun pickDownloadSource(
     val selected = eligible.maxByOrNull { sourceHeight(it.quality) }
         ?: preferred.minByOrNull { sourceHeight(it.quality) }
         ?: pool.minByOrNull { sourceHeight(it.quality) }
-    if (selected != null) ServerLog.info("Download selected ${ServerLog.label(selected)} quality=${selected.quality ?: "unknown"}")
+    if (selected != null) ServerLog.info("Download selected ${ServerLog.label(selected)} quality=${selected.quality ?: "unknown"} format=${selected.format}")
     return selected
 }
 
@@ -57,8 +62,10 @@ internal fun downloadableSource(source: AnimeVideoSource): Boolean =
         source.format.equals("dash", ignoreCase = true) ||
         listOf(".m3u8", ".mpd").any { source.url.contains(it, ignoreCase = true) }
 
+private val sourceHeightPattern = Regex("(\\d{3,4})")
+
 internal fun sourceHeight(quality: String?): Int =
-    Regex("(\\d{3,4})").find(quality.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+    sourceHeightPattern.find(quality.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
 private fun directVideoFile(url: String): Boolean {
     val path = runCatching { URI(url).path }.getOrNull().orEmpty().lowercase()

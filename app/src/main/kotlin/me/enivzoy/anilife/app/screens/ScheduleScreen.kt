@@ -1,6 +1,5 @@
 package me.enivzoy.anilife.app.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,15 +27,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,33 +50,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import me.enivzoy.anilife.app.data.AniListRepository
-import me.enivzoy.anilife.app.data.AniListSync
-import me.enivzoy.anilife.app.data.AniListConnection
-import me.enivzoy.anilife.app.data.MyAnimeListSync
-import me.enivzoy.anilife.app.ui.AniLifeColors
-import me.enivzoy.anilife.app.ui.ErrorPanel
-import me.enivzoy.anilife.app.ui.LoadState
-import me.enivzoy.anilife.app.ui.LocalUiLanguage
-import me.enivzoy.anilife.app.ui.PageScrollbar
-import me.enivzoy.anilife.app.ui.RemoteImage
-import me.enivzoy.anilife.app.ui.UiLanguage
-import me.enivzoy.anilife.app.ui.UiText
-import me.enivzoy.anilife.app.ui.loadState
-import me.enivzoy.anilife.app.ui.parseAnimeColor
-import me.enivzoy.anilife.app.ui.uiText
-import me.enivzoy.anilife.core.model.AiringEntry
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -83,6 +75,31 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import me.enivzoy.anilife.app.data.AniListConnection
+import me.enivzoy.anilife.app.data.AniListRepository
+import me.enivzoy.anilife.app.data.AniListSync
+import me.enivzoy.anilife.app.data.MyAnimeListSync
+import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.ErrorPanel
+import me.enivzoy.anilife.app.ui.GlassButton
+import me.enivzoy.anilife.app.ui.GlassChoiceRow
+import me.enivzoy.anilife.app.ui.LoadState
+import me.enivzoy.anilife.app.ui.LocalUiLanguage
+import me.enivzoy.anilife.app.ui.PageScrollbar
+import me.enivzoy.anilife.app.ui.RemoteImage
+import me.enivzoy.anilife.app.ui.UiLanguage
+import me.enivzoy.anilife.app.ui.UiText
+import me.enivzoy.anilife.app.ui.hoverScale
+import me.enivzoy.anilife.app.ui.isGlassTheme
+import me.enivzoy.anilife.app.ui.liquidGlass
+import me.enivzoy.anilife.app.ui.loadState
+import me.enivzoy.anilife.app.ui.parseAnimeColor
+import me.enivzoy.anilife.app.ui.uiText
+import me.enivzoy.anilife.core.model.AiringEntry
+
+private val scheduleFormatters = java.util.concurrent.ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
+private fun scheduleFormatter(pattern: String, locale: Locale): DateTimeFormatter =
+    scheduleFormatters.computeIfAbsent(pattern to locale) { DateTimeFormatter.ofPattern(it.first, it.second) }
 
 @Composable
 fun ScheduleScreen(
@@ -215,11 +232,12 @@ internal fun ScheduleContent(
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
-            .background(AniLifeColors.Background)
-            .padding(start = 28.dp, end = 28.dp, top = 24.dp, bottom = 16.dp),
+            .then(if (isGlassTheme) Modifier else Modifier.background(AniLifeColors.Background))
+            .padding(horizontal = 24.dp, vertical = 18.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        val sidebarWidth = (maxWidth * 0.42f).coerceIn(180.dp, 300.dp)
-        Column(Modifier.fillMaxSize()) {
+        val sidebarWidth = (maxWidth * 0.27f).coerceIn(228.dp, 348.dp)
+        Column(Modifier.widthIn(max = 1660.dp).fillMaxSize()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     uiText(UiText.SCHEDULE),
@@ -228,7 +246,22 @@ internal fun ScheduleContent(
                     fontWeight = FontWeight.Bold,
                 )
                 Spacer(Modifier.weight(1f))
-                MyListButton(selected = onlyMyList, label = uiText(if (caveMode) UiText.SCHEDULE_MY_CAVE else UiText.SCHEDULE_MY_LIST), onClick = { onlyMyList = !onlyMyList })
+                if (selectedDate != today) {
+                    GlassButton({ onSelectDate(today) }, shape = CircleShape, leadingIcon = Icons.Rounded.CalendarToday) {
+                        Text(uiText(UiText.SCHEDULE_TODAY), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                }
+                GlassButton(
+                    onClick = { onlyMyList = !onlyMyList },
+                    modifier = Modifier.semantics { selected = onlyMyList },
+                    shape = CircleShape,
+                    accent = onlyMyList,
+                    leadingIcon = if (onlyMyList) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                ) {
+                    Text(uiText(if (caveMode) UiText.SCHEDULE_MY_CAVE else UiText.SCHEDULE_MY_LIST),
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
             Text(
                 uiText(when {
@@ -239,8 +272,8 @@ internal fun ScheduleContent(
                     else -> UiText.SCHEDULE_ALL_HELP
                 }),
                 color = AniLifeColors.MutedForeground,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 4.dp),
             )
             if (listMessage != null && onlyMyList) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -264,7 +297,7 @@ internal fun ScheduleContent(
             ) {
                 ScheduleTimeline(
                     date = selectedDate,
-                    today = today,
+                    zone = zone,
                     entries = selectedEntries,
                     now = now,
                     loading = loading || (onlyMyList && listLoading),
@@ -276,6 +309,7 @@ internal fun ScheduleContent(
                 )
                 ScheduleSidebar(
                     entries = visibleEntries,
+                    zone = zone,
                     libraryIds = matchedLibraryIds,
                     counts = dayCounts,
                     selectedDate = selectedDate,
@@ -295,34 +329,6 @@ internal fun ScheduleContent(
 }
 
 @Composable
-private fun MyListButton(selected: Boolean, label: String, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
-    Row(
-        Modifier.clip(shape)
-            .background(if (selected) AniLifeColors.Primary else AniLifeColors.Card)
-            .border(1.dp, if (selected) AniLifeColors.Primary else AniLifeColors.Border, shape)
-            .clickable(onClick = onClick)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .padding(horizontal = 13.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Icon(
-            Icons.Rounded.BookmarkBorder,
-            contentDescription = null,
-            tint = if (selected) AniLifeColors.PrimaryForeground else AniLifeColors.Foreground,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            label,
-            color = if (selected) AniLifeColors.PrimaryForeground else AniLifeColors.Foreground,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
-}
-
-@Composable
 private fun ScheduleDayStrip(
     today: LocalDate,
     anchor: LocalDate,
@@ -331,40 +337,33 @@ private fun ScheduleDayStrip(
     onSelect: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        scheduleDateWindow(anchor).forEach { date ->
-            val isSelected = date == selected
-            val shape = RoundedCornerShape(13.dp)
-            Column(
-                Modifier.weight(1f)
-                    .height(68.dp)
-                    .clip(shape)
-                    .background(if (isSelected) AniLifeColors.Primary else AniLifeColors.Card.copy(alpha = 0.45f))
-                    .border(1.dp, if (isSelected) AniLifeColors.Primary else AniLifeColors.Border, shape)
-                    .clickable { onSelect(date) }
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .padding(horizontal = 4.dp, vertical = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    scheduleDateLabel(date, today, LocalUiLanguage.current),
-                    color = if (isSelected) AniLifeColors.PrimaryForeground else AniLifeColors.Foreground,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    date.format(DateTimeFormatter.ofPattern("d MMM", scheduleLocale(LocalUiLanguage.current))),
-                    color = if (isSelected) AniLifeColors.PrimaryForeground.copy(alpha = 0.78f) else AniLifeColors.MutedForeground,
-                    fontSize = 10.sp,
-                )
-                Text(
-                    uiText(UiText.SCHEDULE_EPISODE_COUNT, counts[date] ?: 0),
-                    color = if (isSelected) AniLifeColors.PrimaryForeground else AniLifeColors.MutedForeground,
-                    fontSize = 10.sp,
-                )
+    val dates = remember(anchor) { scheduleDateWindow(anchor) }
+    val language = LocalUiLanguage.current
+    val locale = scheduleLocale(language)
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val compact = maxWidth < 880.dp
+        GlassChoiceRow(
+            count = dates.size,
+            selected = dates.indexOf(selected),
+            height = if (compact) 66.dp else 74.dp,
+            onSelect = { onSelect(dates[it]) },
+            shape = RoundedCornerShape(22.dp),
+            itemShape = RoundedCornerShape(17.dp),
+        ) { index, active ->
+            val date = dates[index]
+            val count = counts[date] ?: 0
+            val label = if (compact && date != today) date.dayOfWeek.getDisplayName(TextStyle.SHORT, locale)
+                else scheduleDateLabel(date, today, language)
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (active || date == today) AniLifeColors.Primary else AniLifeColors.MutedForeground,
+                    fontSize = if (compact) 11.sp else 12.sp)
+                Text(date.format(scheduleFormatter("d MMM", locale)),
+                    color = AniLifeColors.Foreground, fontSize = if (compact) 14.sp else 17.sp,
+                    maxLines = 1, fontWeight = FontWeight.Bold)
+                Text(uiText(if (count == 1) UiText.SCHEDULE_ONE_EPISODE else UiText.SCHEDULE_EPISODE_COUNT, count),
+                    color = if (count > 0) AniLifeColors.Foreground else AniLifeColors.MutedForeground,
+                    fontSize = 11.sp, maxLines = 1)
             }
         }
     }
@@ -373,7 +372,7 @@ private fun ScheduleDayStrip(
 @Composable
 private fun ScheduleTimeline(
     date: LocalDate,
-    today: LocalDate,
+    zone: ZoneId,
     entries: List<AiringEntry>,
     now: Long,
     loading: Boolean,
@@ -384,16 +383,15 @@ private fun ScheduleTimeline(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    val groups = remember(entries) {
-        entries.sortedBy { it.airingAt }
-            .groupBy { Instant.ofEpochSecond(it.airingAt).atZone(ZoneId.systemDefault()).toLocalDateTime().withSecond(0).withNano(0) }
-            .toList()
-    }
-    Box(modifier) {
+    LaunchedEffect(date, onlyMyList) { listState.scrollToItem(0) }
+    val groups = remember(entries) { entries.groupBy { it.airingAt / 60 }.toList() }
+    BoxWithConstraints(modifier) {
+        val compact = maxWidth < 570.dp
+        val columns = scheduleColumnCount(maxWidth)
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 28.dp),
+            contentPadding = PaddingValues(end = 6.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(13.dp),
         ) {
             item(key = "schedule-date-heading") {
@@ -403,13 +401,14 @@ private fun ScheduleTimeline(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", scheduleLocale(LocalUiLanguage.current))),
+                        text = date.format(scheduleFormatter("EEEE d MMMM", scheduleLocale(LocalUiLanguage.current))),
                         color = AniLifeColors.Foreground,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = if (compact) 16.sp else 19.sp,
+                        fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        uiText(UiText.SCHEDULE_TIMELINE_COUNTS, entries.size, entries.count { it.airingAt < now }),
+                        uiText(if (entries.size == 1) UiText.SCHEDULE_TIMELINE_ONE else UiText.SCHEDULE_TIMELINE_COUNTS,
+                            entries.size, entries.count { it.airingAt < now }),
                         color = AniLifeColors.MutedForeground,
                         fontSize = 12.sp,
                     )
@@ -425,10 +424,13 @@ private fun ScheduleTimeline(
                 item(key = "schedule-error") { ErrorPanel(error, onRetry = onRetry) }
             } else if (groups.isEmpty()) {
                 item(key = "schedule-empty") {
-                    Box(
-                        Modifier.fillMaxWidth().padding(top = 70.dp),
-                        contentAlignment = Alignment.Center,
+                    Column(
+                        Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(20.dp), alpha = 0.32f)
+                            .padding(horizontal = 20.dp, vertical = 42.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
+                        Icon(Icons.Rounded.CalendarToday, null, Modifier.size(32.dp), tint = AniLifeColors.MutedForeground)
                         Text(
                             uiText(if (onlyMyList) UiText.SCHEDULE_EMPTY_LIST else UiText.SCHEDULE_EMPTY_ALL),
                             color = AniLifeColors.MutedForeground,
@@ -437,9 +439,11 @@ private fun ScheduleTimeline(
                     }
                 }
             } else {
-                items(groups, key = { (time, _) -> time.toString() }) { (time, groupEntries) ->
+                items(groups, key = { it.first }) { (_, groupEntries) ->
                     ScheduleTimeGroup(
-                        time = time,
+                        zone = zone,
+                        compact = compact,
+                        columns = columns,
                         entries = groupEntries,
                         now = now,
                         onOpen = onOpen,
@@ -451,46 +455,49 @@ private fun ScheduleTimeline(
     }
 }
 
+internal fun scheduleColumnCount(width: Dp): Int = when {
+    width >= 1200.dp -> 3
+    width >= 830.dp -> 2
+    else -> 1
+}
+
 @Composable
 private fun ScheduleTimeGroup(
-    time: LocalDateTime,
+    zone: ZoneId,
+    compact: Boolean,
+    columns: Int,
     entries: List<AiringEntry>,
     now: Long,
     onOpen: (Long) -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Column(Modifier.width(75.dp).padding(top = 2.dp)) {
-            Text(
-                time.format(DateTimeFormatter.ofPattern("h:mm", Locale.getDefault())),
-                color = AniLifeColors.Foreground,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                relativeAiring(entries.first().airingAt, now, LocalUiLanguage.current),
-                color = AniLifeColors.MutedForeground,
-                fontSize = 10.sp,
-                maxLines = 1,
-            )
+    val instant = entries.first().airingAt
+    val upcoming = instant >= now
+    val language = LocalUiLanguage.current
+    val time = Instant.ofEpochSecond(instant).atZone(zone).format(scheduleFormatter("HH:mm", scheduleLocale(language)))
+    val relative = relativeAiring(instant, now, language)
+    val accent = if (upcoming) AniLifeColors.Primary else AniLifeColors.MutedForeground
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!compact) {
+            Column(Modifier.width(88.dp).padding(top = 14.dp), horizontalAlignment = Alignment.End) {
+                Text(time, color = AniLifeColors.Foreground, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(relative, color = accent, fontSize = 12.sp, maxLines = 1)
+            }
+            Box(Modifier.padding(top = 22.dp).size(10.dp).background(accent.copy(alpha = 0.2f), CircleShape)
+                .border(2.dp, accent, CircleShape))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            entries.chunked(3).forEach { rowEntries ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    rowEntries.forEach { entry ->
-                        ScheduleEpisodeCard(
-                            entry = entry,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onOpen(entry.anime.id) },
-                        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (compact) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(time, color = AniLifeColors.Foreground, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(relative, color = accent, fontSize = 12.sp)
+                }
+            }
+            // Weight only the actual episodes. A single airing gets a full-width banner.
+            entries.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { entry ->
+                        ScheduleEpisodeCard(entry, Modifier.weight(1f)) { onOpen(entry.anime.id) }
                     }
-                    repeat(3 - rowEntries.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }
@@ -498,73 +505,61 @@ private fun ScheduleTimeGroup(
 }
 
 @Composable
-private fun ScheduleEpisodeCard(
-    entry: AiringEntry,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
+private fun ScheduleEpisodeCard(entry: AiringEntry, modifier: Modifier, onClick: () -> Unit) {
     val anime = entry.anime
-    val shape = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(19.dp)
     val tint = remember(anime.color) { parseAnimeColor(anime.color) }
-    Row(
-        modifier.clip(shape)
-            .background(
-                Brush.horizontalGradient(
-                    listOf(tint.copy(alpha = 0.25f), AniLifeColors.Card, AniLifeColors.Card),
-                ),
-            )
-            .border(BorderStroke(1.dp, AniLifeColors.Border), shape)
-            .clickable(onClick = onClick)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .padding(10.dp)
-            .height(88.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    val language = LocalUiLanguage.current
+    val meta = listOfNotNull(formatLabel(anime.format)?.let { scheduleFormatDisplay(it, language) }, anime.genres.firstOrNull())
+        .joinToString("  ·  ")
+    BoxWithConstraints(
+        modifier.hoverScale(1.006f).clip(shape)
+            .background(AniLifeColors.Card.copy(alpha = if (isGlassTheme) 0.74f else 1f))
+            .background(Brush.horizontalGradient(listOf(tint.copy(alpha = 0.22f), tint.copy(alpha = 0f))))
+            .border(1.dp, AniLifeColors.Foreground.copy(alpha = 0.12f), shape)
+            .clickable(onClickLabel = uiText(UiText.SCHEDULE_OPEN, anime.title), onClick = onClick),
     ) {
-        RemoteImage(
-            url = anime.cover,
-            contentDescription = anime.title,
-            modifier = Modifier.width(58.dp).fillMaxHeight().clip(RoundedCornerShape(8.dp)),
-            placeholderColor = tint,
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                anime.title,
-                color = AniLifeColors.Foreground,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                uiText(UiText.PLAYER_EPISODE, entry.episode) + anime.episodes?.let { " / $it" }.orEmpty(),
-                color = AniLifeColors.MutedForeground,
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
-            Text(
-                listOfNotNull(formatLabel(anime.format)?.let { scheduleFormatDisplay(it, LocalUiLanguage.current) }, anime.genres.firstOrNull())
-                    .joinToString(" · "),
-                color = AniLifeColors.MutedForeground,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        val wide = maxWidth >= 540.dp
+        val height = if (wide) 130.dp else 112.dp
+        if (wide && (anime.banner != null || anime.cover != null)) {
+            RemoteImage(
+                anime.banner ?: anime.cover, null,
+                Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.53f).height(height)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithCache {
+                        val fade = Brush.horizontalGradient(
+                            0f to Color.White.copy(alpha = 0f), 0.26f to Color.White.copy(alpha = 0.06f),
+                            0.78f to Color.White.copy(alpha = 0.62f), 1f to Color.White.copy(alpha = 0.8f),
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(fade, blendMode = BlendMode.DstIn)
+                        }
+                    },
+                placeholderColor = tint,
             )
         }
-        IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
-            Box(
-                Modifier.fillMaxSize()
-                    .clip(CircleShape)
-                    .background(AniLifeColors.Primary),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Rounded.PlayArrow,
-                    contentDescription = uiText(UiText.SCHEDULE_OPEN, anime.title),
-                    tint = AniLifeColors.PrimaryForeground,
-                    modifier = Modifier.size(21.dp),
-                )
+        Row(
+            Modifier.fillMaxWidth().height(height).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (wide) 18.dp else 12.dp),
+        ) {
+            RemoteImage(anime.cover, null, Modifier.width(if (wide) 74.dp else 60.dp).fillMaxHeight()
+                .clip(RoundedCornerShape(11.dp)), placeholderColor = tint)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(uiText(UiText.PLAYER_EPISODE, entry.episode) + anime.episodes?.let { " / $it" }.orEmpty(),
+                    color = AniLifeColors.Primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(anime.title, color = AniLifeColors.Foreground, fontSize = if (wide) 19.sp else 15.sp,
+                    fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (meta.isNotEmpty()) Text(meta, color = AniLifeColors.MutedForeground,
+                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (wide) Spacer(Modifier.width(this@BoxWithConstraints.maxWidth * 0.25f))
+            Icon(Icons.Rounded.ChevronRight, null,
+                Modifier.size(if (wide) 38.dp else 30.dp)
+                    .background(AniLifeColors.Card.copy(alpha = 0.78f), CircleShape)
+                    .border(1.dp, AniLifeColors.Foreground.copy(alpha = 0.20f), CircleShape).padding(6.dp),
+                tint = AniLifeColors.Foreground)
         }
     }
 }
@@ -572,6 +567,7 @@ private fun ScheduleEpisodeCard(
 @Composable
 private fun ScheduleSidebar(
     entries: List<AiringEntry>,
+    zone: ZoneId,
     libraryIds: Set<Long>,
     counts: Map<LocalDate, Int>,
     selectedDate: LocalDate,
@@ -584,43 +580,42 @@ private fun ScheduleSidebar(
     onOpen: (Long) -> Unit,
 ) {
     var calendarMonth by remember(selectedDate) { mutableStateOf(month) }
-    val upcoming = entries.filter { it.airingAt >= now }.minByOrNull { it.airingAt }
-    val fromLibrary = entries
-        .filter { it.airingAt >= now && it.anime.id in libraryIds }
-        .sortedBy { it.airingAt }
-        .take(4)
+    val upcoming = remember(entries, now) { entries.asSequence().filter { it.airingAt >= now }.minByOrNull { it.airingAt } }
+    val fromLibrary = remember(entries, now, libraryIds) {
+        entries.filter { it.airingAt >= now && it.anime.id in libraryIds }.sortedBy { it.airingAt }.take(4)
+    }
 
     val scrollState = rememberScrollState()
     Box(Modifier.width(sidebarWidth).fillMaxHeight()) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(scrollState),
-        verticalArrangement = Arrangement.spacedBy(13.dp),
-    ) {
-        upcoming?.let { UpcomingCard(it, now, onOpen) }
-        FromLibraryCard(fromLibrary, onOpen)
-        CalendarCard(
-            month = calendarMonth,
-            counts = counts,
-            selectedDate = selectedDate,
-            onPrevious = { calendarMonth = calendarMonth.minusMonths(1) },
-            onNext = { calendarMonth = calendarMonth.plusMonths(1) },
-            onSelectDate = { date ->
-                calendarMonth = YearMonth.from(date)
-                onSelectDate(date)
-            },
-        )
-        FormatFilters(formatFilters, onToggleFormat)
-    }
-    PageScrollbar(scrollState, Modifier.align(Alignment.CenterEnd))
+        Column(
+            Modifier.fillMaxSize().verticalScroll(scrollState),
+            verticalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            upcoming?.let { UpcomingCard(it, now, onOpen) }
+            FromLibraryCard(fromLibrary, zone, onOpen)
+            CalendarCard(
+                month = calendarMonth,
+                counts = counts,
+                selectedDate = selectedDate,
+                onPrevious = { calendarMonth = calendarMonth.minusMonths(1) },
+                onNext = { calendarMonth = calendarMonth.plusMonths(1) },
+                onSelectDate = { date ->
+                    calendarMonth = YearMonth.from(date)
+                    onSelectDate(date)
+                },
+            )
+            FormatFilters(formatFilters, onToggleFormat)
+        }
+        PageScrollbar(scrollState, Modifier.align(Alignment.CenterEnd))
     }
 }
 
 @Composable
 private fun UpcomingCard(entry: AiringEntry, now: Long, onOpen: (Long) -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(22.dp)
     val tint = remember(entry.anime.color) { parseAnimeColor(entry.anime.color) }
     Box(
-        Modifier.fillMaxWidth().height(154.dp)
+        Modifier.fillMaxWidth().height(178.dp).hoverScale(1.008f)
             .clip(shape)
             .background(AniLifeColors.Card)
             .border(1.dp, AniLifeColors.Border, shape)
@@ -628,15 +623,16 @@ private fun UpcomingCard(entry: AiringEntry, now: Long, onOpen: (Long) -> Unit) 
             .pointerHoverIcon(PointerIcon.Hand),
     ) {
         RemoteImage(
-            url = entry.anime.cover,
+            url = entry.anime.banner ?: entry.anime.cover,
             contentDescription = null,
-            modifier = Modifier.matchParentSize().alpha(0.18f),
+            modifier = Modifier.matchParentSize().alpha(0.90f),
             placeholderColor = tint,
         )
         Box(
             Modifier.matchParentSize().background(
                 Brush.verticalGradient(
-                    listOf(AniLifeColors.Card.copy(alpha = 0.18f), AniLifeColors.Background.copy(alpha = 0.96f)),
+                    listOf(AniLifeColors.Background.copy(alpha = 0f), AniLifeColors.Background.copy(alpha = 0.55f),
+                        AniLifeColors.Background.copy(alpha = 0.92f), AniLifeColors.Background),
                 ),
             ),
         )
@@ -644,22 +640,20 @@ private fun UpcomingCard(entry: AiringEntry, now: Long, onOpen: (Long) -> Unit) 
             Modifier.fillMaxSize().padding(13.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                uiText(UiText.SCHEDULE_UP_NEXT),
-                Modifier.clip(RoundedCornerShape(5.dp))
-                    .background(AniLifeColors.Primary)
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                color = AniLifeColors.PrimaryForeground,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                Modifier.background(AniLifeColors.Card.copy(alpha = 0.88f), CircleShape).padding(horizontal = 10.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Schedule, null, Modifier.size(14.dp), tint = AniLifeColors.Primary)
+                Text(uiText(UiText.SCHEDULE_UP_NEXT), fontSize = 10.sp, fontWeight = FontWeight.Bold, color = AniLifeColors.Foreground)
+            }
             Column {
                 Text(
                     entry.anime.title,
                     color = AniLifeColors.Foreground,
-                    fontSize = 14.sp,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(uiText(UiText.PLAYER_EPISODE, entry.episode), color = AniLifeColors.MutedForeground, fontSize = 11.sp)
@@ -667,7 +661,7 @@ private fun UpcomingCard(entry: AiringEntry, now: Long, onOpen: (Long) -> Unit) 
                 Text(
                     relativeAiring(entry.airingAt, now, LocalUiLanguage.current),
                     color = AniLifeColors.Primary,
-                    fontSize = 19.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -676,7 +670,7 @@ private fun UpcomingCard(entry: AiringEntry, now: Long, onOpen: (Long) -> Unit) 
 }
 
 @Composable
-private fun FromLibraryCard(entries: List<AiringEntry>, onOpen: (Long) -> Unit) {
+private fun FromLibraryCard(entries: List<AiringEntry>, zone: ZoneId, onOpen: (Long) -> Unit) {
     SchedulePanel {
         Text(uiText(UiText.SCHEDULE_FROM_LISTS), color = AniLifeColors.Foreground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         if (entries.isEmpty()) {
@@ -693,6 +687,7 @@ private fun FromLibraryCard(entries: List<AiringEntry>, onOpen: (Long) -> Unit) 
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(7.dp))
                             .clickable { onOpen(entry.anime.id) }
+                            .pointerHoverIcon(PointerIcon.Hand)
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -700,23 +695,23 @@ private fun FromLibraryCard(entries: List<AiringEntry>, onOpen: (Long) -> Unit) 
                         RemoteImage(
                             url = entry.anime.cover,
                             contentDescription = entry.anime.title,
-                            modifier = Modifier.width(28.dp).height(38.dp).clip(RoundedCornerShape(5.dp)),
+                            modifier = Modifier.width(34.dp).height(48.dp).clip(RoundedCornerShape(8.dp)),
                             placeholderColor = AniLifeColors.CardHover,
                         )
                         Column(Modifier.weight(1f)) {
                             Text(
                                 entry.anime.title,
                                 color = AniLifeColors.Foreground,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(uiText(UiText.PLAYER_EPISODE, entry.episode), color = AniLifeColors.MutedForeground, fontSize = 10.sp)
                         }
                         Text(
-                            Instant.ofEpochSecond(entry.airingAt).atZone(ZoneId.systemDefault())
-                                .format(DateTimeFormatter.ofPattern("EEE HH:mm", scheduleLocale(LocalUiLanguage.current))),
+                            Instant.ofEpochSecond(entry.airingAt).atZone(zone)
+                                .format(scheduleFormatter("EEE HH:mm", scheduleLocale(LocalUiLanguage.current))),
                             color = AniLifeColors.MutedForeground,
                             fontSize = 10.sp,
                         )
@@ -739,7 +734,10 @@ private fun CalendarCard(
     val locale = scheduleLocale(LocalUiLanguage.current)
     val first = month.atDay(1)
     val daysBeforeMonth = first.dayOfWeek.value % 7
-    val dates = (0 until 42).map { first.minusDays(daysBeforeMonth.toLong()).plusDays(it.toLong()) }
+    val dates = remember(month) {
+        val rows = (daysBeforeMonth + month.lengthOfMonth() + 6) / 7
+        List(rows * 7) { first.plusDays((it - daysBeforeMonth).toLong()) }
+    }
 
     SchedulePanel {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -747,7 +745,7 @@ private fun CalendarCard(
                 Icon(Icons.Rounded.ChevronLeft, uiText(UiText.SCHEDULE_PREVIOUS_MONTH), tint = AniLifeColors.MutedForeground, modifier = Modifier.size(17.dp))
             }
             Text(
-                month.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale)),
+                month.format(scheduleFormatter("MMMM yyyy", locale)),
                 Modifier.weight(1f),
                 color = AniLifeColors.Foreground,
                 fontSize = 13.sp,
@@ -786,7 +784,8 @@ private fun CalendarCard(
                     Column(
                         Modifier.weight(1f)
                             .height(36.dp)
-                            .clip(RoundedCornerShape(7.dp))
+                            .semantics { this.selected = selected }
+                            .clip(RoundedCornerShape(10.dp))
                             .background(if (selected) AniLifeColors.Primary else AniLifeColors.Background.copy(alpha = 0f))
                             .clickable { onSelectDate(date) }
                             .pointerHoverIcon(PointerIcon.Hand),
@@ -864,10 +863,7 @@ private fun FormatChip(text: String, selected: Boolean, onToggle: (String) -> Un
 @Composable
 private fun SchedulePanel(content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(AniLifeColors.Card.copy(alpha = 0.55f))
-            .border(1.dp, AniLifeColors.Border, RoundedCornerShape(14.dp))
+        Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(20.dp), alpha = 0.40f)
             .padding(12.dp),
         content = { content() },
     )

@@ -3,12 +3,42 @@
 import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.Home
 import me.enivzoy.anilife.core.model.NextAiring
+import me.enivzoy.anilife.core.net.AniListClient
+import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class HomeSnapshotStoreTest {
+    @Test
+    fun coldSnapshotRespectsModeAndFiltersEverySection() = runBlocking {
+        val root = Files.createTempDirectory("AniLife-home-filter")
+        try {
+            val snapshot = HomeSnapshotStore(root.resolve("home.json").toFile())
+            val safe = AnimeCard(1, "Safe", titleRomaji = "Romaji")
+            val cards = listOf(safe, AnimeCard(2, "Hidden", genres = listOf("ecchi")), AnimeCard(3, "Other", isAdult = true))
+            snapshot.write(Home(trending = cards, popular = cards, seasonal = cards, topRated = cards,
+                upcoming = cards, newest = cards, movies = cards))
+            val repository = AniListRepository(
+                AniListClient(), "romaji", AnimeVideoProviders(),
+                LocalLibraryStore(root.resolve("library.properties").toFile()),
+                snapshot, LocalDownloadsStore(root.resolve("downloads.properties").toFile()),
+            )
+            repository.setContentFilter(disco = true, strict = true)
+            assertNull(repository.loadCachedHome())
+            repository.setContentFilter(disco = false, strict = true)
+            val expected = listOf(safe.copy(title = "Romaji"))
+            assertEquals(Home(trending = expected, popular = expected, seasonal = expected, topRated = expected,
+                upcoming = expected, newest = expected, movies = expected), repository.loadCachedHome())
+            repository.setOnlyAdult(true)
+            assertNull(repository.cachedHome())
+            assertNull(repository.loadCachedHome())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun homepageSnapshotRoundTripsAndIgnoresInvalidCache() {
         val root = Files.createTempDirectory("AniLife-home")

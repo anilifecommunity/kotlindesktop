@@ -100,6 +100,8 @@ internal object HlsSource {
     private const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
     private const val RETRIES = 3
     private const val PARALLEL = 2
+    private val resolutionPattern = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE)
+    private val bandwidthPattern = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
     private val MAX_RETRY_AFTER_MILLIS = Duration.ofMinutes(5).toMillis()
     private val restrictedHeaders = setOf(
         "host", "connection", "content-length", "expect", "upgrade", "date", "transfer-encoding", "keep-alive",
@@ -125,9 +127,10 @@ internal object HlsSource {
         url: String,
         headers: Map<String, String>,
         maxHeight: Int = Int.MAX_VALUE,
+        sourceFormat: String? = null,
     ): ValidatedSource {
-        if (isDash(url)) return ValidatedSource(url, headers, SourceKind.Dash, "dash manifest")
-        if (looksLikePlaylist(url)) return validatePlaylist(URI(url), headers, maxHeight)
+        if (isDash(url) || sourceFormat.equals("dash", true)) return ValidatedSource(url, headers, SourceKind.Dash, "dash manifest")
+        if (looksLikePlaylist(url) || sourceFormat.equals("hls", true)) return validatePlaylist(URI(url), headers, maxHeight)
         val head = probeDirect(url, headers)
         // a tokenised cdn url often hides the manifest behind a path without .m3u8
         if (head.contains("#EXTM3U", ignoreCase = true)) {
@@ -190,9 +193,9 @@ internal object HlsSource {
             when {
                 line.isEmpty() -> Unit
                 line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true) -> {
-                    height = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE)
+                    height = resolutionPattern
                         .find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    bandwidth = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
+                    bandwidth = bandwidthPattern
                         .find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
                 }
 

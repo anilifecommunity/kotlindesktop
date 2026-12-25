@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
@@ -81,20 +83,20 @@ fun AppSidebar(
     onSillyMode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val style = LocalAppearance.current.themeMode.glassStyle
+    val rail = when (style) {
+        GlassStyle.LEGACY -> Modifier.background(AniLifeColors.Sidebar)
+        GlassStyle.FROSTED -> Modifier.glassSurface(shape = RoundedCornerShape(0.dp), alpha = 0.32f)
+        GlassStyle.LIQUID -> Modifier.padding(start = 12.dp, top = 14.dp, bottom = 14.dp)
+            .glassSurface(shape = RoundedCornerShape(30.dp), alpha = 0.38f, elevation = 10.dp)
+    }
     BoxWithConstraints(
         modifier = modifier
-            .width(64.dp)
+            .width(if (style == GlassStyle.LIQUID) 72.dp else 64.dp)
             .fillMaxHeight()
-            .then(
-                // Default keeps the solid sidebar of the original layout; glass themes sample
-                // the backdrop through the glass renderer instead.
-                if (LocalAppearance.current.themeMode.glassStyle == GlassStyle.LEGACY) {
-                    Modifier.background(AniLifeColors.Sidebar)
-                } else {
-                    Modifier.liquidGlass(shape = RoundedCornerShape(0.dp))
-                },
-            )
+            .then(rail)
             .drawBehind {
+                if (style != GlassStyle.LEGACY) return@drawBehind
                 val x = size.width - 0.5f
                 drawLine(
                     color = AniLifeColors.Border,
@@ -104,18 +106,28 @@ fun AppSidebar(
                 )
             },
     ) {
-        val compact = maxHeight < 560.dp
+        val compact = maxHeight < if (style == GlassStyle.LIQUID) 664.dp else 608.dp
         val iconSize = 40.dp
         val gap = 2.dp
         val scrollState = rememberScrollState()
-        Column(
+        GlassSelectionColumn(
+            lensHeight = iconSize,
+            lensWidth = iconSize,
+            accent = if (AniLifeColors.SidebarIconBackgroundEnabled) AniLifeColors.SidebarAccent else AniLifeColors.Primary,
             modifier = Modifier.fillMaxSize()
                 .then(if (compact) Modifier.verticalScroll(scrollState) else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Top,
         ) {
             Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
-            BrandMark(size = 36.dp)
+            BrandMark(
+                size = 36.dp,
+                modifier = when (style) {
+                    GlassStyle.LIQUID -> Modifier.clip(RoundedCornerShape(50))
+                    GlassStyle.FROSTED -> Modifier.clip(GlassShapes.control)
+                    GlassStyle.LEGACY -> Modifier
+                },
+            )
             Spacer(Modifier.height(18.dp))
 
             NavIcon(Icons.Rounded.Search, UiText.SEARCH, selected = false, size = iconSize) { onSearch() }
@@ -137,8 +149,10 @@ fun AppSidebar(
             ) { onNavigate(Screen.Downloads) }
             Spacer(Modifier.height(gap))
             if (!sillyMode) {
-            NavIcon(Icons.Rounded.Extension, UiText.PROVIDERS, selected = current is Screen.Providers, size = iconSize) { onNavigate(Screen.Providers) }
-            Spacer(Modifier.height(gap))
+                NavIcon(Icons.Rounded.Extension, UiText.PROVIDERS, selected = current is Screen.Providers || current is Screen.MangaProviders, size = iconSize) { onNavigate(Screen.Providers) }
+                Spacer(Modifier.height(gap))
+                NavIcon(Icons.Rounded.MusicNote, UiText.SPOTIFY, selected = current is Screen.Spotify, size = iconSize) { onNavigate(Screen.Spotify) }
+                Spacer(Modifier.height(gap))
             }
             NavIcon(Icons.Rounded.Casino, UiText.RANDOM_PICK, selected = false, size = iconSize) { onRandom() }
 
@@ -160,6 +174,7 @@ fun AppSidebar(
                 Icons.Rounded.VisibilityOff,
                 if (sillyMode) UiText.LEAVE_CAVE else UiText.ENTER_CAVE,
                 selected = sillyMode,
+                isToggle = true,
                 size = iconSize,
             ) { onSillyMode() }
             Spacer(Modifier.height(gap))
@@ -181,9 +196,13 @@ private fun NavIcon(
     selected: Boolean,
     size: androidx.compose.ui.unit.Dp = 40.dp,
     progress: Float? = null,
+    isToggle: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val anchored = isGlassTheme && selected && !isToggle
     GlassIconButton(
+        modifier = if (anchored) Modifier.glassAnchor() else Modifier,
+        selectionBehind = anchored,
         onClick = onClick,
         icon = icon,
         contentDescription = uiText(label),
@@ -192,8 +211,10 @@ private fun NavIcon(
         size = size,
         iconSize = 20.dp,
         selected = selected,
-        accent = AniLifeColors.SidebarAccent,
-        shape = RoundedCornerShape(10.dp),
+        accent = if (isGlassTheme && selected && !AniLifeColors.SidebarIconBackgroundEnabled) {
+            AniLifeColors.Primary
+        } else AniLifeColors.SidebarAccent,
+        shape = if (isLiquidGlass) RoundedCornerShape(50) else RoundedCornerShape(10.dp),
     )
 }
 

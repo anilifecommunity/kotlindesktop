@@ -42,6 +42,15 @@ class EpisodeSearchTest {
     }
 
     @Test
+    fun newestFirstUsesTheSameNumericFallbackAndSupportsSpecials() {
+        val episodes = listOf(21.0, 14.0, 12.5, 3.0).map { AnimeEpisode(it, null) }
+        assertEquals(EpisodeSearchTarget(1, 12.5), episodeSearchTarget(episodes, 12.5, 2))
+        assertEquals(EpisodeSearchTarget(0, 14.0), episodeSearchTarget(episodes, 13.0, 2))
+        assertEquals(EpisodeSearchTarget(0, 21.0), episodeSearchTarget(episodes, 100.0, 2))
+        assertNull(episodeSearchTarget(episodes, Double.NaN))
+    }
+
+    @Test
     fun anEmptyListHasNoSearchTarget() {
         assertNull(episodeSearchTarget(emptyList(), 5.0))
     }

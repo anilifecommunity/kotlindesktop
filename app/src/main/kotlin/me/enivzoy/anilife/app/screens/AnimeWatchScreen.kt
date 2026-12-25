@@ -56,8 +56,12 @@ import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.ContinueStoreInstance
 import me.enivzoy.anilife.app.data.LocalEpisode
 import me.enivzoy.anilife.app.data.LocalPlayback
+import me.enivzoy.anilife.app.data.ProviderSelectionMode
 import me.enivzoy.anilife.app.data.isUpscaled
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.ArtworkBackdrop
+import me.enivzoy.anilife.app.ui.glassSurface
+import me.enivzoy.anilife.app.ui.isGlassTheme
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.RemoteImage
 import me.enivzoy.anilife.core.model.AnimeCard
@@ -187,6 +191,7 @@ fun AnimeWatchScreen(
     var searchJob by remember(searchKey) { mutableStateOf<Job?>(null) }
     var searchGeneration by remember(searchKey) { mutableStateOf(0) }
     var searchStatus by remember(searchKey) { mutableStateOf<String?>(null) }
+    var lookupProgress by remember(searchKey) { mutableStateOf<String?>(null) }
     DisposableEffect(searchKey) {
         onDispose { searchGeneration++; searchJob?.cancel(); searchJob = null }
     }
@@ -217,6 +222,7 @@ fun AnimeWatchScreen(
                             adult = caveMode || me.enivzoy.anilife.app.data.adultProviderLookup(detail.isAdult, detail.genres),
                             language = preferredLanguage,
                             fallbackLanguage = fallbackLanguage,
+                            preferAdultProviders = caveMode || detail.isAdult,
                             findMore = true,
                             onProgress = { attempt, total ->
                                 scope.launch { if (generation == searchGeneration) searchStatus = "Searching batch ($attempt of $total)..." }
@@ -308,12 +314,14 @@ fun AnimeWatchScreen(
         anilistId,
         activeEpisode,
         resolveAttempt,
+        dub,
+        active,
         episodes.isNotEmpty(),
         localEntry,
         preferredLanguage,
         fallbackLanguage,
     ) {
-        if (activeEpisode == null || episodes.isEmpty()) return@LaunchedEffect
+        if (!active || activeEpisode == null || episodes.isEmpty()) return@LaunchedEffect
         val local = localEntry
         if (local != null) {
             refreshRequested = null
@@ -338,6 +346,13 @@ fun AnimeWatchScreen(
                 episode = activeEpisode,
                 dub = dub,
                 refresh = refresh,
+                mode = if (playWhenResolved == activeEpisode && !serverSelectionEnabled) {
+                    ProviderSelectionMode.AUTOPLAY
+                } else ProviderSelectionMode.PLAYBACK,
+                preferAdultProviders = caveMode || detail.isAdult,
+                onProgress = { done, total ->
+                    launch { lookupProgress = "Checked $done of $total providers" }
+                },
                 adult = caveMode || me.enivzoy.anilife.app.data.adultProviderLookup(detail.isAdult, detail.genres),
                 language = preferredLanguage,
                 fallbackLanguage = fallbackLanguage,
@@ -384,7 +399,8 @@ fun AnimeWatchScreen(
                         EmptyState(error ?: "No episodes are available.")
                         if (caveMode) CaveSearchFallback(title)
                     }
-                    resolving == activeEpisode || playWhenResolved == activeEpisode -> LoadingState("Finding the best available stream")
+                    resolving == activeEpisode || playWhenResolved == activeEpisode ->
+                        LoadingState(lookupProgress ?: "Finding the best available stream")
                     else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         EmptyState(error ?: "Couldn't start this episode.")
                         Button(onClick = {
@@ -617,14 +633,19 @@ fun AnimeWatchScreen(
 
 @Composable
 private fun WatchHero(detail: AnimeDetail, onBack: () -> Unit, episodeCount: Int) {
-    Box(Modifier.fillMaxWidth().height(176.dp).clip(RoundedCornerShape(20.dp)).background(AniLifeColors.Card)) {
-        RemoteImage(
-            url = detail.banner ?: detail.cover,
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            placeholderColor = AniLifeColors.Card,
-            tint = Color.Black.copy(alpha = 0.38f),
-        )
+    val glass = isGlassTheme
+    ArtworkBackdrop(
+        modifier = Modifier.fillMaxWidth().height(176.dp).clip(RoundedCornerShape(20.dp)).background(AniLifeColors.Card),
+        source = {
+            RemoteImage(
+                url = detail.banner ?: detail.cover,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                placeholderColor = AniLifeColors.Card,
+                tint = Color.Black.copy(alpha = if (glass) 0.12f else 0.38f),
+            )
+        },
+    ) {
         Box(
             Modifier.fillMaxSize().background(
                 Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent, Color.Black.copy(alpha = 0.18f))),
@@ -633,8 +654,9 @@ private fun WatchHero(detail: AnimeDetail, onBack: () -> Unit, episodeCount: Int
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, AniLifeColors.Background.copy(alpha = 0.85f)))))
         OutlinedButton(
             onClick = onBack,
-            modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+            modifier = Modifier.align(Alignment.TopStart).padding(14.dp)
+                .then(if (glass) Modifier.glassSurface(shape = CircleShape, alpha = 0.7f) else Modifier),
+            border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
         ) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(17.dp))
             Text("Back to anime", modifier = Modifier.padding(start = 6.dp), fontSize = 12.sp)

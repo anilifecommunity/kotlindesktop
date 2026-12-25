@@ -23,8 +23,10 @@ class LocalLibraryStore(private val file: File = libraryFile()) {
 
     fun addAll(anime: List<AnimeCard>) = synchronized(lock) {
         if (anime.isEmpty()) return@synchronized
-        val updated = (mutableEntries.value.filterNot { existing -> anime.any { it.id == existing.id } } + anime)
+        val replacements = anime.associateBy(AnimeCard::id)
+        val updated = (mutableEntries.value.filterNot { it.id in replacements } + replacements.values)
             .sortedBy { it.title.lowercase() }
+        if (updated == mutableEntries.value) return@synchronized
         writeEntries(updated)
         mutableEntries.value = updated
     }

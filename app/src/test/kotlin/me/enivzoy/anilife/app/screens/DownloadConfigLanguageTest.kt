@@ -1,8 +1,8 @@
 package me.enivzoy.anilife.app.screens
 
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
@@ -62,7 +62,7 @@ class DownloadConfigLanguageTest {
 
 	@Test
 	fun downloadedEpisodesCannotBeSelected() {
-		val selected = mutableStateListOf<Int>()
+		val selected = mutableStateSetOf<Int>()
 		val scene = ImageComposeScene(200, 150, Density(1f)) {
 			CompositionLocalProvider(LocalUiLanguage provides UiLanguage.SIMPLIFIED_CHINESE) {
 				AniLifeTheme(AppSettings()) {

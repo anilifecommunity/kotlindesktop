@@ -3,7 +3,11 @@ package me.enivzoy.anilife.app.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,6 +38,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,15 +99,17 @@ fun LibraryScreen(
         syncStatus.connection == TrackingConnection.RESTORING && user == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = AniLifeColors.Primary)
         }
-        user != null -> AccountLibrary(
-            entries = remoteEntries.filterNot { it.anime.isAdult },
-            identity = user!!,
-            syncMessage = syncStatus.message,
-            syncing = syncStatus.syncing,
-            upscaledIds = upscaledIds,
-            onOpen = onOpen,
-            onBrowse = onBrowse,
-        )
+        user != null -> key(user?.provider, user?.id) {
+            AccountLibrary(
+                entries = remoteEntries.filterNot { it.anime.isAdult },
+                identity = requireNotNull(user),
+                syncMessage = syncStatus.message,
+                syncing = syncStatus.syncing,
+                upscaledIds = upscaledIds,
+                onOpen = onOpen,
+                onBrowse = onBrowse,
+            )
+        }
         else -> LocalLibrary(
             entries = localEntries.filterNot { it.isAdult },
             upscaledIds = upscaledIds,
@@ -122,6 +130,7 @@ internal fun LocalLibrary(
     if (entries.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             EmptyPanel(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
                 icon = Icons.Rounded.VideoLibrary,
                 title = uiText(if (caveMode) UiText.LIBRARY_CAVE_EMPTY else UiText.LIBRARY_LOCAL_EMPTY),
                 message = uiText(if (caveMode) UiText.LIBRARY_CAVE_EMPTY_HELP else UiText.LIBRARY_LOCAL_EMPTY_HELP),
@@ -170,7 +179,7 @@ internal fun LocalLibrary(
                         AnimePosterCard(
                             anime = anime,
                             onClick = { onOpen(anime.id) },
-                            width = 160.dp,
+                            width = null,
                             upscaled = anime.id in upscaledIds,
                         )
                     }
@@ -181,6 +190,7 @@ internal fun LocalLibrary(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AccountLibrary(
     entries: List<TrackingEntry>,
@@ -191,13 +201,18 @@ internal fun AccountLibrary(
     onOpen: (Long) -> Unit,
     onBrowse: () -> Unit,
 ) {
-    val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     var busyEntry by remember { mutableStateOf<Long?>(null) }
     var statusFilter by remember { mutableStateOf<AniListListStatus?>(null) }
-    val filteredEntries = remember(entries, statusFilter) {
-        if (statusFilter == null) entries else entries.filter { it.status == statusFilter }
+    val counts = remember(entries) { entries.groupingBy { it.status }.eachCount() }
+    val activeFilter = statusFilter?.takeIf { it in counts }
+    LaunchedEffect(statusFilter, activeFilter, syncing) {
+        if (!syncing && activeFilter == null) statusFilter = null
+    }
+    val gridState = key(activeFilter) { rememberLazyGridState() }
+    val filteredEntries = remember(entries, activeFilter) {
+        if (activeFilter == null) entries else entries.filter { it.status == activeFilter }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -217,21 +232,22 @@ internal fun AccountLibrary(
             }
             syncMessage?.let { Text(it, color = AniLifeColors.Destructive, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
             error?.let { Text(it, color = AniLifeColors.Destructive, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)) }
-            Row(
+            FlowRow(
                 modifier = Modifier.padding(top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 StatusChip(
                     label = uiText(UiText.ALL),
-                    selected = statusFilter == null,
+                    selected = activeFilter == null,
                     onClick = { statusFilter = null },
                 )
                 AniListListStatus.entries.forEach { status ->
-                    val count = entries.count { it.status == status }
+                    val count = counts[status] ?: 0
                     if (count > 0) {
                         StatusChip(
                             label = "${uiText(libraryStatusKey(status))} ($count)",
-                            selected = statusFilter == status,
+                            selected = activeFilter == status,
                             onClick = { statusFilter = status },
                         )
                     }
@@ -242,6 +258,7 @@ internal fun AccountLibrary(
         if (filteredEntries.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 EmptyPanel(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     icon = Icons.Rounded.VideoLibrary,
                     title = uiText(UiText.LIBRARY_ACCOUNT_EMPTY, identity.provider.label),
                     message = uiText(UiText.LIBRARY_ACCOUNT_EMPTY_HELP),
@@ -295,7 +312,7 @@ internal fun AccountLibrary(
                                         }
                                     }
                                 },
-                                width = 160.dp,
+                                width = null,
                                 upscaled = entry.anime.id in upscaledIds,
                             )
                         }

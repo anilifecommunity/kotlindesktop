@@ -12,6 +12,44 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DownloadQueueRetryTest {
+    @Test
+    fun bulkDownloadFallsBackWhenProviderReturnsAnErrorPageBehindAnOpaquePlaylist(
+        @org.junit.jupiter.api.io.TempDir root: Path,
+    ) = runBlocking {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        server.createContext("/stream.php") { exchange ->
+            requests.incrementAndGet()
+            val body = "<html>no video</html>".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "text/html")
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val bad = source("http://127.0.0.1:${server.address.port}/stream.php?id=2").copy(server = "First")
+            val alternate = source("https://cdn.example/good.m3u8").copy(server = "Second")
+            val attempts = mutableListOf<Pair<Double, String>>()
+            val queue = DownloadQueueManager(null, this, 2, runner = { job, url, headers, progress ->
+                attempts += job.episode to url
+                if (url == bad.url) TurboDownloadRunner().run(job, url, headers, progress)
+                else episode.copy(episode = job.episode)
+            })
+            val first = queue.enqueue("Test", 1.0, "", "sub", root, resolve = { alternate })
+            val second = queue.enqueue("Test", 2.0, "", "sub", root, resolve = { exclusions ->
+                if (exclusions.urls.isEmpty()) bad else pickDownloadSource(listOf(bad, alternate), DownloadTarget(1080, "Auto"), exclusions)
+            })
+            assertEquals(DownloadStatus.Done, awaitTerminal(queue, first).status)
+            val result = awaitTerminal(queue, second)
+            assertEquals(DownloadStatus.Done, result.status, result.error)
+            assertTrue(requests.get() > 0)
+            assertEquals(listOf(alternate.url), attempts.filter { it.first == 1.0 }.map { it.second })
+            assertEquals(listOf(bad.url, alternate.url), attempts.filter { it.first == 2.0 }.map { it.second })
+        } finally {
+            server.stop(0)
+        }
+    }
+
     private val episode = LocalEpisode(
         anime = AnimeCard(id = 1, title = "Test"),
         episode = 1.0,
@@ -30,6 +68,27 @@ class DownloadQueueRetryTest {
             url = url,
             headers = headers,
         )
+
+    @Test
+    fun manualRetryRefreshesSourcesWithoutBanningTheOnlyServer() = runBlocking {
+        val seen = mutableListOf<String>()
+        val terminal = kotlinx.coroutines.channels.Channel<DownloadEventOutcome>(2)
+        val queue = DownloadQueueManager(null, this, 2, runner = { _, url, _, _ ->
+            seen += url
+            if ("cached" in url) error("failed first attempt")
+            episode
+        }, onTerminalEvent = { terminal.trySend(it.outcome) })
+        val id = queue.enqueue("Test", 2.0, "", "sub", Path.of("C:/anime"), resolve = { exclusions ->
+            val token = if (exclusions.needsRefresh) "fresh" else "cached"
+            pickDownloadSource(listOf(source("https://cdn.example/$token.m3u8")), DownloadTarget(1080, "Auto"), exclusions)
+        })
+        withTimeout(5000) {
+            assertEquals(DownloadEventOutcome.Failure, terminal.receive())
+            queue.retry(id)
+            assertEquals(DownloadEventOutcome.Success, terminal.receive())
+        }
+        assertEquals(listOf("https://cdn.example/cached.m3u8", "https://cdn.example/fresh.m3u8"), seen)
+    }
 
     @Test
     fun duplicateActiveEnqueueReturnsTheExistingJob() = runBlocking {
@@ -60,6 +119,66 @@ class DownloadQueueRetryTest {
         assertEquals(1, queue.jobs.value.size)
         gate.complete(source("https://cdn.example/video.mp4"))
         assertEquals(DownloadStatus.Done, awaitTerminal(queue, first).status)
+    }
+
+    @Test
+    fun completedRunnerDownloadSurvivesClearingQueueAndReopeningIndex(@org.junit.jupiter.api.io.TempDir root: Path) = runBlocking {
+        val index = root.resolve("downloads.properties").toFile()
+        val repository = AniListRepository(
+            me.enivzoy.anilife.core.net.AniListClient(), "english", AnimeVideoProviders(),
+            LocalLibraryStore(root.resolve("library.properties").toFile()),
+            HomeSnapshotStore(root.resolve("home.json").toFile()), LocalDownloadsStore(index),
+        )
+        val saved = episode.copy(path = root.resolve("episode.mp4"))
+        val queue = DownloadQueueManager(repository, this, runner = { _, _, _, _ -> saved })
+        val id = queue.enqueue("Test", 1.0, "local", "sub", root, anime = saved.anime)
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, id).status)
+        queue.clearFinished()
+        assertEquals(listOf(saved), repository.localEpisodes.value)
+        assertEquals(saved.path, LocalDownloadsStore(index).entries.value.single().path)
+    }
+
+    @Test
+    fun retryCannotRaceAnotherJobForTheSameEpisode() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val attempted = mutableListOf<String>()
+        val queue = DownloadQueueManager(null, this, concurrency = 2, runner = { _, url, _, _ ->
+            attempted += url
+            if (url == "old") error("expired")
+            gate.await()
+            episode
+        })
+        val old = queue.enqueue("Test", 1.0, "old", "Sub", Path.of("anime"))
+        assertEquals(DownloadStatus.Failed, awaitTerminal(queue, old).status)
+        val fresh = queue.enqueue(" TEST ", 1.0, "fresh", "sub", Path.of("anime/."))
+        try {
+            queue.retry(old)
+            repeat(4) { kotlinx.coroutines.yield() }
+            assertEquals(listOf("old", "fresh"), attempted)
+            assertEquals(DownloadStatus.Running, queue.jobs.value.single { it.id == fresh }.status)
+        } finally {
+            gate.complete(Unit)
+        }
+    }
+
+    @Test
+    fun fallbackCreditsTheActualDownloadProvider(@org.junit.jupiter.api.io.TempDir root: Path) = runBlocking {
+        val performance = SeriesProviderPerformanceStore(root.resolve("history.properties").toFile())
+        val queue = DownloadQueueManager(null, this, performance = performance, runner = { _, url, _, _ ->
+            if (url == "expired") throw SourceException(SourceFailure.Expired, 410)
+            kotlinx.coroutines.delay(10)
+            episode
+        })
+        val id = queue.enqueue("Test", 1.0, "", "sub", root, anime = episode.anime, provider = "original",
+            resolve = { exclusions ->
+                if (exclusions.urls.isEmpty()) source("expired").copy(provider = "original")
+                else source("fresh").copy(provider = "replacement")
+            })
+        val finished = awaitTerminal(queue, id)
+        assertEquals(DownloadStatus.Done, finished.status)
+        assertEquals("replacement", finished.provider)
+        assertEquals(1, performance.get("1", "replacement")?.successfulRequests)
+        assertNull(performance.get("1", "original"))
     }
 
     @Test
@@ -167,6 +286,21 @@ class DownloadQueueRetryTest {
         val job = awaitTerminal(queue, id)
         assertEquals(DownloadStatus.Failed, job.status)
         assertEquals("provider unavailable", job.error)
+    }
+
+    @Test
+    fun progressBurstsAreBoundedAndLateCallbacksAreIgnored() {
+        var now = 0L
+        val emitted = mutableListOf<Long>()
+        val reporter = DownloadProgressReporter(clock = { now }) { bytes, _, _ -> emitted += bytes }
+        repeat(10_000) { tick ->
+            now = tick * 100_000L
+            reporter.report(tick.toLong(), 10_000L, null)
+        }
+        reporter.report(10_000L, 10_000L, null)
+        assertEquals(999L, reporter.close())
+        reporter.report(500L, 500L, 1f)
+        assertEquals((0L..10_000L step 1_000L).toList(), emitted)
     }
 
     @Test

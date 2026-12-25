@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.sp
 import java.awt.Desktop
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
-import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.AnimeVideoProviders
 import me.enivzoy.anilife.app.data.AnimeVideoSource
 import me.enivzoy.anilife.app.data.sourceHeight
@@ -68,6 +67,7 @@ import me.enivzoy.anilife.app.data.SmartDownloadTracker
 import me.enivzoy.anilife.app.data.UpscaleMode
 import me.enivzoy.anilife.app.data.shouldFastUpscaleSmartDownload
 import me.enivzoy.anilife.app.data.DirectMediaDownloader
+import me.enivzoy.anilife.app.data.DownloadJob
 import me.enivzoy.anilife.app.data.DownloadStatus
 import me.enivzoy.anilife.app.data.LocalPlayback
 import me.enivzoy.anilife.app.data.isUpscaled
@@ -78,10 +78,18 @@ import me.enivzoy.anilife.app.screens.BrowseScreen
 import me.enivzoy.anilife.app.screens.AnimeWatchScreen
 import me.enivzoy.anilife.app.screens.CommandPalette
 import me.enivzoy.anilife.app.screens.DetailScreen
+import me.enivzoy.anilife.app.screens.MangaScreen
+import me.enivzoy.anilife.app.screens.LocalSuwayomi
+import me.enivzoy.anilife.app.screens.LocalSpotify
+import me.enivzoy.anilife.app.screens.SpotifyScreen
+import me.enivzoy.anilife.app.data.SpotifyController
+import me.enivzoy.anilife.app.screens.rememberSuwayomiRuntime
+import me.enivzoy.anilife.app.data.ExtensionIndexer
 import me.enivzoy.anilife.app.screens.DownloadsScreen
 import me.enivzoy.anilife.app.screens.HomeScreen
 import me.enivzoy.anilife.app.screens.LibraryScreen
 import me.enivzoy.anilife.app.screens.PlayerScreen
+import me.enivzoy.anilife.app.screens.PlayerWindowState
 import me.enivzoy.anilife.app.screens.ProvidersScreen
 import me.enivzoy.anilife.app.screens.ScheduleScreen
 import me.enivzoy.anilife.app.screens.SettingsScreen
@@ -103,10 +111,8 @@ import me.enivzoy.anilife.app.data.redactForLog
 import me.enivzoy.anilife.app.data.HolidaySchedule
 import me.enivzoy.anilife.app.data.MenuAmbience
 import me.enivzoy.anilife.app.data.MpvBootstrap
-import me.enivzoy.anilife.app.data.NoticeStoreInstance
 import me.enivzoy.anilife.app.data.extractAmbienceTrack
 import me.enivzoy.anilife.app.data.menuAmbienceTracks
-import me.enivzoy.anilife.app.data.ContinueStoreInstance
 import me.enivzoy.anilife.app.data.ReleaseNotifier
 import me.enivzoy.anilife.core.model.Update
 import me.enivzoy.anilife.core.model.AnimeCard
@@ -131,38 +137,60 @@ import me.enivzoy.anilife.mpv.Mpv
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val logger = KotlinLogging.logger {}
 private val updaterLogger = KotlinLogging.logger("AniLife.updater")
 
-internal fun downloadQueueProgress(jobs: List<me.enivzoy.anilife.app.data.DownloadJob>): Float? {
-    val active = jobs.filter {
-        it.status == me.enivzoy.anilife.app.data.DownloadStatus.Queued ||
-            it.status == me.enivzoy.anilife.app.data.DownloadStatus.Running
-    }
-    if (active.isEmpty()) return null
-    val fractions = active.map { job ->
-        when {
-            job.status == me.enivzoy.anilife.app.data.DownloadStatus.Queued -> 0f
-            job.progressFraction != null -> job.progressFraction
-            job.total != null && job.total > 0L ->
-                (job.downloaded.toDouble() / job.total.toDouble()).toFloat().coerceIn(0f, 1f)
-            else -> null
+internal fun downloadQueueProgress(jobs: List<DownloadJob>): Float? {
+    var count = 0
+    var sum = 0.0
+    for (job in jobs) {
+        when (job.status) {
+            DownloadStatus.Queued -> count++
+            DownloadStatus.Running -> {
+                count++
+                val total = job.total
+                sum += job.progressFraction?.toDouble()?.coerceIn(0.0, 1.0)
+                    ?: if (total != null && total > 0L) (job.downloaded.toDouble() / total).coerceIn(0.0, 1.0)
+                    else return Float.NaN
+            }
+            else -> Unit
         }
     }
-    if (fractions.any { it == null }) return Float.NaN
-    return fractions.filterNotNull().average().toFloat().coerceIn(0f, 1f)
+    return if (count == 0) null else (sum / count).toFloat()
 }
 private const val UPDATE_LOG_TAIL_BYTES = 200 * 1024
+
+internal fun updateLogTail(path: java.nio.file.Path): String = Files.newByteChannel(path).use { channel ->
+    val size = channel.size()
+    val count = minOf(size, UPDATE_LOG_TAIL_BYTES.toLong()).toInt()
+    channel.position(size - count)
+    val tail = java.nio.ByteBuffer.allocate(count)
+    while (tail.hasRemaining() && channel.read(tail) > 0) Unit
+    String(tail.array(), 0, tail.position(), StandardCharsets.UTF_8)
+}
+
+// A secondary audio lookup may finish while the primary provider is still returning alternatives.
+internal fun mergeEpisodeSources(
+    primary: List<AnimeVideoSource>,
+    alreadyResolved: List<AnimeVideoSource>,
+    audio: String,
+): List<AnimeVideoSource> {
+    val other = alreadyResolved.filterNot { it.audio.equals(audio, ignoreCase = true) }
+    return if (other.isEmpty()) primary else mergeVideoSources(primary + other)
+}
 
 @Composable
 fun AniLifeApp(
     settingsStore: AppSettingsStore,
     onPlayerFullscreen: (Boolean) -> Unit = {},
-    onPlayerPip: (Boolean) -> Unit = {},
+    playerWindow: PlayerWindowState = remember { PlayerWindowState() },
     onExitApplication: () -> Unit = {},
 ) {
     val settings by settingsStore.settings.collectAsState()
@@ -172,8 +200,20 @@ fun AniLifeApp(
             delay(60_000)
         }
     }
-    CompositionLocalProvider(LocalUiLanguage provides effectiveUiLanguage(settings.uiLanguage)) {
-        AniLifeAppContent(settingsStore, onPlayerFullscreen, onPlayerPip, onExitApplication)
+    val suwayomi = rememberSuwayomiRuntime()
+    val spotifyScope = rememberCoroutineScope()
+    val spotify = remember(spotifyScope) { SpotifyController(spotifyScope) }
+    val extensionsEnabled by ExtensionIndexer.enabled.collectAsState()
+    LaunchedEffect(settings.expManga, extensionsEnabled) {
+        if (!settings.expManga || !extensionsEnabled) suwayomi.stop()
+        else if (settings.mangaAutoStart) suwayomi.start(settings.mangaPort)
+    }
+    CompositionLocalProvider(
+        LocalUiLanguage provides effectiveUiLanguage(settings.uiLanguage),
+        LocalSuwayomi provides suwayomi,
+        LocalSpotify provides spotify,
+    ) {
+        AniLifeAppContent(settingsStore, onPlayerFullscreen, playerWindow, onExitApplication)
     }
 }
 
@@ -181,7 +221,7 @@ fun AniLifeApp(
 private fun AniLifeAppContent(
     settingsStore: AppSettingsStore,
     onPlayerFullscreen: (Boolean) -> Unit,
-    onPlayerPip: (Boolean) -> Unit,
+    playerWindow: PlayerWindowState,
     onExitApplication: () -> Unit,
 ) {
     var isSillyMode by remember { mutableStateOf(false) }
@@ -194,7 +234,7 @@ private fun AniLifeAppContent(
             },
             serverPreferences = { settingsStore.settings.value.serverPriority },
             maxSources = 4,
-            maxLookupMillis = 45_000L,
+            maxLookupMillis = 30_000L,
             onSourcesDiscovered = { sources ->
                 val current = settingsStore.settings.value.serverPriority
                 if (me.enivzoy.anilife.app.data.mergeDiscoveredServers(current, sources) != current) {
@@ -209,7 +249,8 @@ private fun AniLifeAppContent(
             },
         )
     }
-    val caveLibrary = remember { me.enivzoy.anilife.app.data.LocalLibraryStore.cave() }
+    val stores = rememberStartupStores(settingsStore, normalVideoProviders) ?: return
+    val caveLibrary = stores.caveLibrary
     // Cave streams share the modules downloaded by ExtensionIndexer instead of keeping a second,
     // usually empty, cave-providers copy.
     val caveVideoProviders = remember(settingsStore) {
@@ -223,7 +264,7 @@ private fun AniLifeAppContent(
             },
             serverPreferences = { settingsStore.settings.value.caveServerPriority },
             maxSources = 4,
-            maxLookupMillis = 45_000L,
+            maxLookupMillis = 30_000L,
             onSourcesDiscovered = { sources ->
                 val current = settingsStore.settings.value.caveServerPriority
                 if (me.enivzoy.anilife.app.data.mergeDiscoveredServers(current, sources) != current) {
@@ -235,14 +276,9 @@ private fun AniLifeAppContent(
         )
     }
     val animeVideoProviders = if (isSillyMode) caveVideoProviders else normalVideoProviders
-    val continueStore = if (isSillyMode) me.enivzoy.anilife.app.data.CaveContinueStoreInstance else ContinueStoreInstance
-    val audioPreferences = me.enivzoy.anilife.app.data.SeriesAudioPreferenceStoreInstance
-    val repository = remember {
-        AniListRepository(
-            titleLanguage = settingsStore.settings.value.titleLanguage,
-            videoProviders = normalVideoProviders,
-        )
-    }
+    val continueStore = if (isSillyMode) stores.caveHistory else stores.history
+    val audioPreferences = stores.audioPreferences
+    val repository = stores.repository
     LaunchedEffect(repository) {
         TrackingAccount.cardResolver = { malIds ->
             repository.lookupCards(malIds, byMalId = true, failFast = false).cards
@@ -255,6 +291,9 @@ private fun AniLifeAppContent(
     val availableUpdate by updater.update.collectAsState()
     val scope = rememberCoroutineScope()
     val downloadScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Default) }
+    DisposableEffect(downloadScope) {
+        onDispose { downloadScope.cancel() }
+    }
     val turboDownloads = remember { me.enivzoy.anilife.app.data.TurboDownloadRunner() }
     LaunchedEffect(Unit) {
         downloadScope.launch { me.enivzoy.anilife.app.data.TurboDownloadEngine.ensureInitialized() }
@@ -262,7 +301,7 @@ private fun AniLifeAppContent(
     val downloadQueue = remember(repository) {
         DownloadQueueManager(repository, downloadScope, 2, runner = turboDownloads, onTerminalEvent = { event ->
             if (settingsStore.settings.value.downloadNotifications) {
-                NoticeStoreInstance.add(
+                stores.notices.add(
                     kind = "download",
                     title = event.title,
                     body = if (event.outcome == me.enivzoy.anilife.app.data.DownloadEventOutcome.Success)
@@ -272,10 +311,8 @@ private fun AniLifeAppContent(
             }
         })
     }
-    val caveDownloads = remember { me.enivzoy.anilife.app.data.CaveDownloads(downloadScope, download = turboDownloads) }
+    val caveDownloads = remember { me.enivzoy.anilife.app.data.CaveDownloads(downloadScope, stores.caveDownloads, turboDownloads) }
     val upscaleQueue = remember(repository) { UpscaleQueueManager(repository, scope) }
-    val downloadJobs by downloadQueue.jobs.collectAsState()
-    val caveDownloadJobs by caveDownloads.queue.jobs.collectAsState()
     val autoDetect = remember(repository) {
         AutoDetectService(library = repository.asAutoDetectLibrary(), scope = downloadScope)
     }
@@ -284,7 +321,7 @@ private fun AniLifeAppContent(
     val autoDetectStatus by autoDetect.status.collectAsState()
     val settings by settingsStore.settings.collectAsState()
     val discordState by discordPresence.state.collectAsState()
-    val notices by NoticeStoreInstance.notices.collectAsState()
+    val notices by stores.notices.notices.collectAsState()
     LaunchedEffect(settings.episodeNotifications, settings.backgroundEpisodeChecks, settings.episodeCheckIntervalMinutes, isSillyMode) {
         if (settings.episodeNotifications && settings.backgroundEpisodeChecks && !isSillyMode) {
             me.enivzoy.anilife.app.data.runEpisodeNotificationChecks(settings.episodeCheckIntervalMinutes, check = { releaseNotifier.check() })
@@ -303,7 +340,7 @@ private fun AniLifeAppContent(
             var pending = 0
             var firstTitle: String? = null
             var delivery: kotlinx.coroutines.Job? = null
-            NoticeStoreInstance.newNoticeEvents.collect { notice ->
+            stores.notices.newNoticeEvents.collect { notice ->
                 if (notice.kind == "airing" || notice.kind == "download") {
                     pending++
                     if (pending == 1) firstTitle = notice.title
@@ -328,11 +365,9 @@ private fun AniLifeAppContent(
     }
     var playerNavigationGeneration by remember { mutableStateOf(0L) }
     val playerLookupLanguages = remember { mutableMapOf<String, Pair<String?, String?>>() }
-    val mergedAudioKeys = remember { mutableStateOf(emptySet<String>()) }
     var playerResolveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     LaunchedEffect(screen is Screen.Player) {
         if (screen !is Screen.Player) {
-            mergedAudioKeys.value = emptySet()
             playerLookupLanguages.clear()
             playerResolveJob?.cancel()
             playerResolveJob = null
@@ -340,7 +375,7 @@ private fun AniLifeAppContent(
     }
     var homeLoaded by remember { mutableStateOf(false) }
     var playerFullscreen by remember { mutableStateOf(false) }
-    var isPipMode by remember { mutableStateOf(false) }
+    var isPipMode by playerWindow.pipMode
     val playerResolveGeneration = remember { java.util.concurrent.atomic.AtomicLong() }
     val clipboard = LocalClipboardManager.current
     var updateCheckStatus by remember { mutableStateOf<UpdateCheckStatus?>(null) }
@@ -377,36 +412,36 @@ private fun AniLifeAppContent(
     }
 
     fun shareUpdateLogs() {
-        val text = if (me.enivzoy.anilife.app.data.DiagnosticLogging.suppressedForSession) {
-            "Diagnostic logging is paused for this session after using Cave incognito. Restart the app to resume it."
-        } else if (!settings.effectiveDiagnosticsEnabled) {
-            "Diagnostic logging is off. Enable it in Settings > Diagnostics and reproduce the issue. Existing logs may be from an earlier session."
-        } else runCatching {
-            val bytes = Files.readAllBytes(Updater.logFile())
-            val tail = if (bytes.size > UPDATE_LOG_TAIL_BYTES) {
-                bytes.copyOfRange(bytes.size - UPDATE_LOG_TAIL_BYTES, bytes.size)
-            } else {
-                bytes
-            }
-            String(tail, StandardCharsets.UTF_8)
-        }.getOrElse { failure ->
-            updaterLogger.warn {
-                "update logs not read ${failure::class.java.simpleName}: " +
-                    redactForLog(failure.message.orEmpty())
-            }
-            "updater.log is missing."
-        }
-        clipboard.setText(AnnotatedString(text))
-        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-            runCatching { Desktop.getDesktop().open(DiagnosticsPaths.logs.toFile()) }
-                .onFailure { failure ->
+        scope.launch {
+            val text = if (me.enivzoy.anilife.app.data.DiagnosticLogging.suppressedForSession) {
+                "Diagnostic logging is paused for this session after using Cave incognito. Restart the app to resume it."
+            } else if (!settings.effectiveDiagnosticsEnabled) {
+                "Diagnostic logging is off. Enable it in Settings > Diagnostics and reproduce the issue. Existing logs may be from an earlier session."
+            } else withContext(Dispatchers.IO) {
+                runCatching {
+                    updateLogTail(Updater.logFile())
+                }.getOrElse { failure ->
                     updaterLogger.warn {
-                        "update logs folder not opened ${failure::class.java.simpleName}: " +
+                        "update logs not read ${failure::class.java.simpleName}: " +
                             redactForLog(failure.message.orEmpty())
                     }
+                    "updater.log is missing."
                 }
+            }
+            clipboard.setText(AnnotatedString(text))
+            withContext(Dispatchers.IO) {
+                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                    runCatching { Desktop.getDesktop().open(DiagnosticsPaths.logs.toFile()) }
+                        .onFailure { failure ->
+                            updaterLogger.warn {
+                                "update logs folder not opened ${failure::class.java.simpleName}: " +
+                                    redactForLog(failure.message.orEmpty())
+                            }
+                        }
+                }
+            }
+            shareNotice = true
         }
-        shareNotice = true
     }
 
     fun installUpdate(update: Update) {
@@ -447,11 +482,13 @@ private fun AniLifeAppContent(
     }
 
     LaunchedEffect(Unit) {
-        Updater.reportPreviousInstall()
-        AniListSync.restore()
-        MyAnimeListSync.configure()
-        MyAnimeListSync.restore()
-        DiscordOAuth.restore()
+        withContext(Dispatchers.IO) {
+            Updater.reportPreviousInstall()
+            AniListSync.restore()
+            MyAnimeListSync.configure()
+            MyAnimeListSync.restore()
+            DiscordOAuth.restore()
+        }
     }
     LaunchedEffect(settings.trackingProvider) {
         TrackingAccount.setPreferred(trackingProviderFromSetting(settings.trackingProvider))
@@ -485,9 +522,9 @@ private fun AniLifeAppContent(
     var mpvBootstrapDone by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         try {
-            val path = MpvBootstrap.ensure { status -> NoticeStoreInstance.add(kind = "mpv", title = "mpv", body = status) }
-            if (path == null) {
-                NoticeStoreInstance.add(kind = "mpv", title = "mpv", body = "libmpv not found. Install mpv manually.")
+            var failure: String? = null
+            if (MpvBootstrap.ensure { failure = it } == null) {
+                stores.notices.reportMpvFailure(failure)
             }
         } finally {
             // Always release menu ambience's wait, even if the bootstrap throws or is cancelled.
@@ -570,7 +607,6 @@ private fun AniLifeAppContent(
         if (screen !is Screen.Player) isPipMode = false
     }
     LaunchedEffect(playerFullscreen) { onPlayerFullscreen(playerFullscreen) }
-    LaunchedEffect(isPipMode) { onPlayerPip(isPipMode) }
 
     fun navigateTo(next: Screen) {
         if (next == screen) return
@@ -631,6 +667,19 @@ private fun AniLifeAppContent(
         )
     }
 
+    // A second click or navigation cancels the outstanding file/provider lookup.
+    fun openPlayback(from: Screen, lookup: suspend () -> Screen?) {
+        if (screen != from) return
+        val mode = isSillyMode
+        playerResolveJob?.cancel()
+        playerResolveJob = scope.launch {
+            val next = lookup()
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (mode != isSillyMode || screen != from) return@launch
+            if (next != null) navigateTo(next) else showProviderPrompt = true
+        }
+    }
+
     suspend fun resolvePlayerEpisode(
         target: Screen.Player,
         episode: Double,
@@ -639,20 +688,17 @@ private fun AniLifeAppContent(
     ) {
         val modeAtStart = isSillyMode
         val anime = target.detail ?: return
-        val current = screen as? Screen.Player ?: return
-        if (current.detail?.id != anime.id || current.episode != episode) return
         if (generation != playerResolveGeneration.get()) return
         val label = formatPlayerEpisode(episode)
         val localEpisodes = if (isSillyMode) caveDownloads.episodes.value else repository.localEpisodes.value
-        val local = me.enivzoy.anilife.app.data.LocalPlayback.find(
-            entries = localEpisodes,
-            animeId = anime.id,
-            title = if (isSillyMode) null else anime.title,
-            episode = episode,
-            audio = playbackAudio(audio, settings.audio),
-        )
+        val localAudio = playbackAudio(audio, settings.audio)
+        val local = withContext(Dispatchers.IO) {
+            LocalPlayback.find(localEpisodes, anime.id, if (modeAtStart) null else anime.title, episode, localAudio)
+        }
+        if (generation != playerResolveGeneration.get() || modeAtStart != isSillyMode) return
+        val current = screen as? Screen.Player ?: return
+        if (current.detail?.id != anime.id || current.episode != episode) return
         if (local != null) {
-            if (generation != playerResolveGeneration.get()) return
             val quality = if (local.isUpscaled()) "4K" else "Downloaded"
             logger.info { "local playback used episode=$episode audio=${local.audio}" }
             screen = current.copy(
@@ -686,13 +732,13 @@ private fun AniLifeAppContent(
             providerStatus = "Connecting to fastest server (attempt 1 of 4)…",
             audioError = null,
         )
-        val rows = animeVideoProviders.episodes(anime.id, anime.episodes, anime.malId)
         val resolved = animeVideoProviders.sources(
             anilistId = anime.id,
             malId = anime.malId,
             titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative) + anime.synonyms,
             episode = episode,
             dub = onlineAudio.equals("Dub", ignoreCase = true),
+            preferAdultProviders = isSillyMode || anime.isAdult,
             adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
             language = requestedLanguage,
             fallbackLanguage = fallbackLanguage,
@@ -779,7 +825,7 @@ private fun AniLifeAppContent(
             anime.id,
             if (isSillyMode) null else anime.title,
         )
-        val numbers = (rows.map { it.number } + localNumbers).distinct().sorted()
+        val numbers = (target.episodes + localNumbers + episode).distinct().sorted()
         val requestedCode = requestedLanguage?.let {
             me.enivzoy.anilife.app.data.AudioLanguages.parse(it)?.code
         }
@@ -802,17 +848,40 @@ private fun AniLifeAppContent(
             title = "${anime.title} · Episode $label · ${selected.provider} ${selected.quality ?: selected.format.uppercase()}",
             url = selected.url,
             headers = selected.headers,
-            alternatives = enabled,
+            alternatives = mergeEpisodeSources(enabled, now.alternatives, onlineAudio),
             audioTrack = onlineAudio,
-            audioResolving = false,
             audioError = languageNotice,
             providerStatus = null,
             playbackNotice = languageNotice,
             episode = episode,
-            episodeTitle = rows.firstOrNull { it.number == episode }?.title,
+            episodeTitle = target.episodeTitles[episode],
             episodes = numbers,
-            episodeTitles = rows.mapNotNull { row -> row.title?.takeIf(String::isNotBlank)?.let { row.number to it } }.toMap(),
-            episodeThumbnails = rows.mapNotNull { row -> row.thumbnail?.takeIf(String::isNotBlank)?.let { row.number to it } }.toMap(),
+        )
+        // The route usually already carries the catalog. Missing metadata must never delay
+        // first playback, and a late response must not replace a newer source or episode.
+        if (episode in target.episodeTitles) return
+        val rows = try {
+            animeVideoProviders.episodes(anime.id, anime.episodes, anime.malId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            logger.warn { "Episode metadata unavailable: ${failure.javaClass.simpleName}" }
+            return
+        }
+        val active = screen as? Screen.Player ?: return
+        if (generation != playerResolveGeneration.get() || modeAtStart != isSillyMode ||
+            active.detail?.id != anime.id || active.episode != episode || rows.isEmpty()
+        ) return
+        val titles = active.episodeTitles + rows.mapNotNull { row ->
+            row.title?.takeIf(String::isNotBlank)?.let { row.number to it }
+        }
+        screen = active.copy(
+            episodeTitle = titles[episode] ?: active.episodeTitle,
+            episodes = (active.episodes + rows.map { it.number }).distinct().sorted(),
+            episodeTitles = titles,
+            episodeThumbnails = active.episodeThumbnails + rows.mapNotNull { row ->
+                row.thumbnail?.takeIf(String::isNotBlank)?.let { row.number to it }
+            },
         )
     }
 
@@ -842,6 +911,7 @@ private fun AniLifeAppContent(
                     episode = episode,
                     dub = audio.equals("Dub", true),
                     refresh = true,
+                    preferAdultProviders = isSillyMode || anime.isAdult,
                     adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
                     mode = me.enivzoy.anilife.app.data.ProviderSelectionMode.PLAYBACK,
                     language = requestedLanguage,
@@ -973,7 +1043,7 @@ private fun AniLifeAppContent(
                             titles = titles,
                             episode = episode,
                             dub = onlineAudio.equals("Dub", ignoreCase = true),
-                            refresh = exclusions.urls.isNotEmpty(),
+                            downloadExclusions = exclusions,
                             adult = me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
                             mode = me.enivzoy.anilife.app.data.ProviderSelectionMode.DOWNLOAD,
                             language = requestedLanguage,
@@ -1061,12 +1131,14 @@ private fun AniLifeAppContent(
     ) {
     Row(Modifier.fillMaxSize()) {
         if (screen !is Screen.Player) {
+            val queue = if (isSillyMode) caveDownloads.queue else downloadQueue
+            val jobs by key(queue) { queue.jobs.collectAsState() }
             AppSidebar(
                 current = screen,
                 onNavigate = ::navigateTo,
                 onRandom = ::pickRandom,
                 onSearch = { paletteOpen = true },
-                downloadProgress = downloadQueueProgress(if (isSillyMode) caveDownloadJobs else downloadJobs),
+                downloadProgress = remember(jobs) { downloadQueueProgress(jobs) },
                 sillyMode = isSillyMode,
                 showDisco = settings.showDiscoButton,
                 hasUnreadNotifications = notices.any { !it.read },
@@ -1121,27 +1193,20 @@ private fun AniLifeAppContent(
                         onSettingsChange = ::updateSettings,
                         onOpen = { navigateTo(Screen.Detail(it)) },
                         onContinue = { entry ->
-                            val local = LocalPlayback.pick(
-                                if (isSillyMode) caveDownloads.episodes.value else repository.localEpisodes.value,
-                                entry.anime.id,
-                                if (isSillyMode) null else entry.anime.title,
-                                entry.progress.episode.toDouble(),
-                                settings.audio.lowercase(),
-                            )
-                            if (local != null) {
-                                navigateTo(localPlayerScreen(entry.anime.toDetail(), local))
-                            } else {
-                                val modeAtStart = isSillyMode
-                                scope.launch {
-                                    val detail = runCatching { repository.detail(entry.anime.id) }.getOrNull()
-                                    if (modeAtStart != isSillyMode || screen != Screen.Home) return@launch
-                                    if (detail != null) {
-                                        val nextEp = (entry.progress.episode).takeIf { it > 0.0 }
-                                        navigateTo(Screen.Watch(detail, nextEp))
-                                    } else {
-                                        navigateTo(Screen.Detail(entry.anime.id))
-                                    }
+                            openPlayback(Screen.Home) {
+                                val cave = isSillyMode
+                                val entries = if (cave) caveDownloads.episodes.value else repository.localEpisodes.value
+                                val audio = settings.audio.lowercase()
+                                val local = withContext(Dispatchers.IO) {
+                                    LocalPlayback.pick(
+                                        entries, entry.anime.id, if (cave) null else entry.anime.title,
+                                        entry.progress.episode.toDouble(), audio,
+                                    )
                                 }
+                                if (local != null) return@openPlayback localPlayerScreen(entry.anime.toDetail(), local)
+                                val detail = runCatching { repository.detail(entry.anime.id) }.getOrNull()
+                                    ?: return@openPlayback Screen.Detail(entry.anime.id)
+                                Screen.Watch(detail, entry.progress.episode.takeIf { it > 0.0 })
                             }
                         },
                         onContentReady = { homeLoaded = true },
@@ -1179,9 +1244,20 @@ private fun AniLifeAppContent(
                         onCheckForUpdates = { scope.launch { checkForUpdates(showUpToDate = true) } },
                         releaseNotifier = releaseNotifier,
                     )
-                    Screen.Providers -> ProvidersScreen(catalog = mediaProviders, settings = settings, onSettingsChange = ::updateSettings)
+                    Screen.Providers, Screen.MangaProviders -> ProvidersScreen(
+                        catalog = mediaProviders, settings = settings, onSettingsChange = ::updateSettings,
+                        startManga = target is Screen.MangaProviders,
+                    )
+                    is Screen.Manga -> MangaScreen(
+                        target.detail, settings, ::updateSettings, ::goBack,
+                        onProviders = { navigateTo(Screen.MangaProviders) },
+                        onReading = if (screen === target && !(isSillyMode && settings.caveIncognito)) {
+                            discordPresence::reportReading
+                        } else null,
+                    )
+                    Screen.Spotify -> SpotifyScreen()
                     Screen.Notifications -> NotificationsScreen(
-                        store = NoticeStoreInstance,
+                        store = stores.notices,
                         notifier = releaseNotifier,
                         onOpenAnime = { navigateTo(Screen.Detail(it)) },
                         pagePollingEnabled = !settings.backgroundEpisodeChecks && !isSillyMode,
@@ -1215,45 +1291,30 @@ private fun AniLifeAppContent(
                         upscaleQueue = upscaleQueue,
                     )
                     is Screen.Detail -> DetailScreen(
+                        onManga = { navigateTo(Screen.Manga(it)) },
                         repository = repository,
                         providers = animeVideoProviders,
                         id = target.id,
                         onBack = ::goBack,
                         onOpen = { navigateTo(Screen.Detail(it)) },
-onWatch = { detail, episode, serverSelectionEnabled ->
-    val continueEpisode = if (isSillyMode && settings.caveIncognito) null else continueStore.entries.value
-        .firstOrNull { it.anime.id == detail.id }
-        ?.progress?.episode?.toDouble()
-    val audio = settings.audio.lowercase()
-    val wanted = episode ?: continueEpisode
-    val localEpisodes = if (isSillyMode) caveDownloads.episodes.value else repository.localEpisodes.value
-    val local = when {
-        wanted != null -> LocalPlayback.find(
-            localEpisodes,
-            detail.id,
-            if (isSillyMode) null else detail.title,
-            wanted,
-            audio,
-        )
-        else -> LocalPlayback.find(
-            localEpisodes,
-            detail.id,
-            if (isSillyMode) null else detail.title,
-            1.0,
-            audio,
-        )
-    }
-    if (local != null) {
-        navigateTo(localPlayerScreen(detail, local))
-    } else {
-        scope.launch {
-            if (animeVideoProviders.hasProviders()) {
-                navigateTo(Screen.Watch(detail, wanted, serverSelectionEnabled = serverSelectionEnabled))
-            } else {
-                showProviderPrompt = true
-            }
-        }
-    }
+                        onWatch = { detail, episode, serverSelectionEnabled ->
+                            openPlayback(target) {
+                                val cave = isSillyMode
+                                val resume = if (cave && settings.caveIncognito) null else continueStore.entries.value
+                                    .firstOrNull { it.anime.id == detail.id }?.progress?.episode?.toDouble()
+                                val wanted = episode ?: resume
+                                val audio = settings.audio.lowercase()
+                                val entries = if (cave) caveDownloads.episodes.value else repository.localEpisodes.value
+                                val local = withContext(Dispatchers.IO) {
+                                    LocalPlayback.find(entries, detail.id, if (cave) null else detail.title, wanted ?: 1.0, audio)
+                                }
+                                when {
+                                    local != null -> localPlayerScreen(detail, local)
+                                    animeVideoProviders.hasProviders() ->
+                                        Screen.Watch(detail, wanted, serverSelectionEnabled = serverSelectionEnabled)
+                                    else -> null
+                                }
+                            }
                         },
                         onPlayRecap = { title, stream ->
                             navigateTo(
@@ -1323,14 +1384,13 @@ onWatch = { detail, episode, serverSelectionEnabled ->
                             val episodeNumber = target.episode ?: return@LaunchedEffect
                             // downloaded/local playback uses a filesystem path, so there is nothing to resolve
                             if (target.url?.startsWith("http", ignoreCase = true) != true) return@LaunchedEffect
-                            val key = "${anime.id}:$episodeNumber"
-                            if (key in mergedAudioKeys.value) return@LaunchedEffect
                             val current = screen as? Screen.Player ?: return@LaunchedEffect
+                            if (current.detail?.id != anime.id || current.episode != episodeNumber ||
+                                routeGeneration != playerNavigationGeneration) return@LaunchedEffect
                             val currentAudio = current.audioTrack
                             if (current.alternatives.any { it.audio.equals("Dub", true) } &&
                                 current.alternatives.any { it.audio.equals("Sub", true) }
                             ) {
-                                mergedAudioKeys.value = mergedAudioKeys.value + key
                                 return@LaunchedEffect
                             }
                             val fetchDub = !currentAudio.equals("Dub", true)
@@ -1345,10 +1405,11 @@ onWatch = { detail, episode, serverSelectionEnabled ->
                                     titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative) + anime.synonyms,
                                     episode = episodeNumber,
                                     dub = fetchDub,
+                                    mode = me.enivzoy.anilife.app.data.ProviderSelectionMode.ALTERNATE_AUDIO,
+                                    preferAdultProviders = isSillyMode || anime.isAdult,
                                     adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
                                 )
                             } catch (cancelled: CancellationException) {
-                                mergedAudioKeys.value = mergedAudioKeys.value - key
                                 throw cancelled
                             } catch (error: Throwable) {
                                 failure = true
@@ -1357,9 +1418,6 @@ onWatch = { detail, episode, serverSelectionEnabled ->
                             }
                             val now = screen as? Screen.Player ?: return@LaunchedEffect
                             if (routeGeneration != playerNavigationGeneration || now.detail?.id != anime.id || now.episode != episodeNumber) return@LaunchedEffect
-                            if (others.isNotEmpty()) {
-                                mergedAudioKeys.value = mergedAudioKeys.value + key
-                            }
                             screen = now.copy(
                                 alternatives = me.enivzoy.anilife.app.data.prioritizeServers(mergeVideoSources(now.alternatives + others), if (isSillyMode) settingsStore.settings.value.caveServerPriority else settingsStore.settings.value.serverPriority),
                                 audioResolving = false,
@@ -1400,6 +1458,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                                     titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative) + anime.synonyms,
                                     episode = episode,
                                     dub = onlineAudio.equals("Dub", true),
+                                    preferAdultProviders = isSillyMode || anime.isAdult,
                                     adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
                                     language = languages.first,
                                     fallbackLanguage = languages.second,
@@ -1440,9 +1499,15 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                             onSettingsChange = ::updateSettings,
                             isFullscreen = playerFullscreen,
                             isPipMode = isPipMode,
+                            windowKeys = playerWindow.keys.takeIf { screen is Screen.Player && !paletteOpen },
                             onTogglePip = { isPipMode = !isPipMode },
                             onClosePip = { isPipMode = false },
-                            onToggleFullscreen = { playerFullscreen = !playerFullscreen },
+                            onToggleFullscreen = {
+                                if (isPipMode) {
+                                    isPipMode = false
+                                    playerFullscreen = true
+                                } else playerFullscreen = !playerFullscreen
+                            },
                             onSourceSelect = sourceSelect@{ source ->
                                 val now = screen as? Screen.Player ?: return@sourceSelect
                                 if (routeGeneration != playerNavigationGeneration || now.detail?.id != target.detail?.id || now.episode != target.episode) return@sourceSelect
@@ -1527,7 +1592,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                                 if (privatePlayback) {
                                     Unit
                                 } else if (presence != null) {
-                                    discordPresence.show(presence)
+                                    if (screen is Screen.Player) discordPresence.show(presence)
                                 } else {
                                     // mpv reports an end-of-file and Compose disposes the old engine when
                                     // switching episodes. Don't flash idle unless we really left the player.

@@ -19,6 +19,7 @@ class FileResponseCache(
     private val directory: File = defaultDirectory(),
     private val maxEntries: Int = MAX_ENTRIES,
 ) : ResponseCache {
+    private var entryCount = -1
 
     override fun get(key: String): CachedResponse? {
         if (!isSafeKey(key)) return null
@@ -34,12 +35,15 @@ class FileResponseCache(
                 put("savedAt", System.currentTimeMillis())
                 put("data", data)
             }
+            val target = fileFor(key)
+            val existed = target.isFile
             // Concurrent requests for the same key must not share a temp filename.
             val temporary = File(directory, "$key.${UUID.randomUUID()}.tmp")
             try {
                 temporary.writeText(payload.toString())
-                moveIntoPlace(temporary, fileFor(key))
-                evict()
+                moveIntoPlace(temporary, target)
+                if (entryCount >= 0 && !existed) entryCount++
+                if (entryCount < 0 || entryCount > maxEntries) entryCount = trimEntries()
             } finally {
                 Files.deleteIfExists(temporary.toPath())
             }
@@ -67,12 +71,22 @@ class FileResponseCache(
         }
     }
 
-    private fun evict() {
-        val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return
-        if (files.size <= maxEntries) return
-        files.sortedBy { it.lastModified() }
-            .take(files.size - maxEntries)
-            .forEach { it.delete() }
+    private fun trimEntries(): Int {
+        val files = directory.listFiles { file ->
+            file.name.endsWith(".json") && isSafeKey(file.name.dropLast(5)) && file.isFile
+        } ?: return -1
+        val excess = files.size - maxEntries.coerceAtLeast(0)
+        if (excess <= 0) return files.size
+        // A full cache usually needs one slot. Read each timestamp once, never in a comparator.
+        if (excess == 1) {
+            val oldest = files.minBy(File::lastModified)
+            return if (oldest.delete()) files.size - 1 else files.size
+        }
+        val deleted = files.map { it to it.lastModified() }
+            .sortedBy { it.second }
+            .take(excess)
+            .count { it.first.delete() }
+        return files.size - deleted
     }
 
     private fun fileFor(key: String): File = File(directory, "$key.json")

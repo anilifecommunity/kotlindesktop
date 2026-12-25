@@ -17,9 +17,12 @@ sealed interface Screen {
     data object Home : Screen
     data object Browse : Screen
     data object Schedule : Screen
+    data object Spotify : Screen
     data object Library : Screen
     data object Downloads : Screen
     data object Providers : Screen
+    data object MangaProviders : Screen
+    data class Manga(val detail: me.enivzoy.anilife.core.model.AnimeDetail) : Screen
     data object Notifications : Screen
     data object Profile : Screen
     data object Settings : Screen

@@ -6,6 +6,15 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class PlaybackResolutionTest {
+    @Test
+    fun primaryResultReplacesEarlySourcesAndKeepsCompletedDubLookup() {
+        val secondary = source("480p", "dub").copy(audio = "dub")
+        val primary = source("1080p")
+        val merged = mergeEpisodeSources(listOf(primary), listOf(source("720p"), secondary), "Sub")
+        assertEquals(listOf(primary, secondary), merged)
+        assertEquals(merged, mergeEpisodeSources(listOf(secondary), merged, "Dub"))
+    }
+
     private fun source(quality: String, host: String = quality) = AnimeVideoSource(
         provider = "Provider",
         server = host,

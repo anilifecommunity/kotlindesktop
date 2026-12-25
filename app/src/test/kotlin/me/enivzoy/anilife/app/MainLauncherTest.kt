@@ -4,8 +4,23 @@ import java.util.Properties
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertFalse
+import kotlin.test.assertEquals
 
 class MainLauncherTest {
+	@Test
+	fun softwareRenderingIsOptInAndRespectsExplicitBackends() {
+		val props = Properties()
+		configureUiRenderer(false, props, null)
+		assertFalse(props.containsKey("skiko.renderApi"))
+		configureUiRenderer(true, props, "OPENGL")
+		assertFalse(props.containsKey("skiko.renderApi"))
+		configureUiRenderer(true, props, null)
+		assertContains(forwardedJvmProperties(props), "-Dskiko.renderApi=SOFTWARE_COMPAT")
+		props.setProperty("skiko.renderApi", "DIRECT3D")
+		configureUiRenderer(true, props, null)
+		assertEquals("DIRECT3D", props.getProperty("skiko.renderApi"))
+	}
+
 	@Test
 	fun forwardsSkikoNativeLibraryPathToSetupJre() {
 		val properties = Properties().apply {

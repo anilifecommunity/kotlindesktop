@@ -334,7 +334,7 @@ class CandidateUpdateTest {
     }
 
     @Test
-    fun networkFailureIsReportedAsAnUpdateFailure() = runBlocking {
+    fun networkFailureIsReportedAsAnUpdateFailure(): Unit = runBlocking {
         val updater = Updater(
             http = HttpClient.newHttpClient(),
             manifestUrl = "http://127.0.0.1:1/manifest",

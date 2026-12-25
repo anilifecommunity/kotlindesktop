@@ -271,7 +271,7 @@ private fun UpscaleArtwork(anime: AnimeCard, modifier: Modifier, small: Boolean 
         RemoteImage(anime.cover, uiText(UiText.UPSCALE_ARTWORK, anime.title), modifier, placeholderColor = tint)
     } else {
         Box(modifier.background(tint.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
-            val initials = anime.title.split(Regex("\\s+")).filter { it.firstOrNull()?.isLetterOrDigit() == true }
+            val initials = anime.title.split(remember { Regex("\\s+") }).filter { it.firstOrNull()?.isLetterOrDigit() == true }
                 .take(2).joinToString("") { it.first().uppercaseChar().toString() }
             Text(initials, color = AniLifeColors.Foreground.copy(alpha = 0.65f), fontSize = if (small) 12.sp else 30.sp, fontWeight = FontWeight.SemiBold)
         }

@@ -7,6 +7,7 @@ import me.enivzoy.anilife.core.model.SearchPage
 import me.enivzoy.anilife.core.net.AniListClient
 import me.enivzoy.anilife.core.net.AniListException
 import me.enivzoy.anilife.core.net.MAX_LOOKUP_BATCH
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.Dispatchers
@@ -21,15 +22,22 @@ import kotlinx.coroutines.sync.withLock
 /** Titles found by a bulk lookup, and how many batches could not be fetched at all. */
 data class CardLookup(val cards: List<AnimeCard>, val failedBatches: Int)
 
-class AniListRepository(
-    private val client: AniListClient = AniListClient(cache = FileResponseCache()),
-    titleLanguage: String = "english",
-    private val videoProviders: AnimeVideoProviders = AnimeVideoProviders(),
-    val library: LocalLibraryStore = LocalLibraryStore(),
+class AniListRepository internal constructor(
+    private val client: AniListClient,
+    titleLanguage: String,
+    private val videoProviders: AnimeVideoProviders,
+    val library: LocalLibraryStore,
+    private val homeSnapshot: HomeSnapshotStore,
+    private val downloads: LocalDownloadsStore,
 ) {
+    constructor(
+        client: AniListClient = AniListClient(cache = FileResponseCache()),
+        titleLanguage: String = "english",
+        videoProviders: AnimeVideoProviders = AnimeVideoProviders(),
+        library: LocalLibraryStore = LocalLibraryStore(),
+    ) : this(client, titleLanguage, videoProviders, library, HomeSnapshotStore(), LocalDownloadsStore())
+
     private val homeMutex = Mutex()
-    private val homeSnapshot = HomeSnapshotStore()
-    private val downloads = LocalDownloadsStore()
 
     val libraryEntries: StateFlow<List<AnimeCard>> = library.entries
     val localEpisodes: StateFlow<List<LocalEpisode>> = downloads.entries
@@ -59,17 +67,38 @@ class AniListRepository(
     fun setOnlyAdult(enabled: Boolean) = setContentFilter(enabled, strictRequested)
 
     @Volatile
-    private var homeCache: Home? = homeSnapshot.read()?.withTitlePreference(titleLanguage)
+    private var homeCache: Home? = null
+
+    private var snapshotLoaded = false
+
+    // Disk snapshots belong to normal mode only. Serialize reads with refreshes so a slow
+    // disk read cannot overwrite a newer network response.
+    internal suspend fun loadCachedHome(): Home? = homeCache ?: homeMutex.withLock {
+        homeCache?.let { return@withLock it }
+        val generation = synchronized(homeModeLock) {
+            if (snapshotLoaded || onlyAdult) return@withLock null
+            homeModeGeneration
+        }
+        val snapshot = withContext(Dispatchers.IO) { homeSnapshot.read() }
+        synchronized(homeModeLock) {
+            if (generation != homeModeGeneration) return@withLock null
+            snapshotLoaded = true
+            homeCache = snapshot?.withTitlePreference(titleLanguage, filterSnapshot = true)
+            homeCache
+        }
+    }
 
     init {
         client.titleLanguage = titleLanguage
     }
 
     fun setTitleLanguage(language: String) {
-        if (titleLanguage == language) return
-        titleLanguage = language
-        client.titleLanguage = language
-        homeCache = homeCache?.withTitlePreference(language)
+        synchronized(homeModeLock) {
+            if (titleLanguage == language) return
+            titleLanguage = language
+            client.titleLanguage = language
+            homeCache = homeCache?.withTitlePreference(language)
+        }
         library.setTitleLanguage(language)
         downloads.setTitleLanguage(language)
     }
@@ -79,16 +108,22 @@ class AniListRepository(
     fun cachedHome(): Home? = homeCache
 
     suspend fun home(force: Boolean = false): Home {
-        if (!force) homeCache?.let { return it }
+        if (!force) loadCachedHome()?.let { return it }
         return homeMutex.withLock {
-            if (!force) homeCache?.let { return@withLock it }
-            val (adult, generation) = synchronized(homeModeLock) { onlyAdult to homeModeGeneration }
-            client.home(showAdult = adult).also { result ->
-                synchronized(homeModeLock) {
-                    if (homeModeGeneration == generation) homeCache = result
-                }
-                if (!adult) withContext(Dispatchers.IO) { homeSnapshot.write(result) }
+            if (!force) {
+                homeCache?.let { return@withLock it }
             }
+            val (adult, generation, language) = synchronized(homeModeLock) {
+                Triple(onlyAdult, homeModeGeneration, titleLanguage)
+            }
+            val result = client.home(showAdult = adult)
+            synchronized(homeModeLock) {
+                if (homeModeGeneration != generation) throw CancellationException("Home content filter changed")
+                if (!adult) snapshotLoaded = true
+                homeCache = if (language == titleLanguage) result else result.withTitlePreference(titleLanguage)
+            }
+            if (!adult) withContext(Dispatchers.IO) { homeSnapshot.write(result) }
+            cachedHome() ?: throw CancellationException("Home content filter changed")
         }
     }
 
@@ -159,7 +194,8 @@ class AniListRepository(
     }
 
     suspend fun episodeTitles(anime: AnimeCard, episodes: Collection<Double>): Map<Double, String> {
-        val wholeNumbers = episodes.filter { it > 0 && it % 1.0 == 0.0 }.map(Double::toInt)
+        val wholeNumbers = episodes.asSequence().filter { it > 0 && it <= MAX_CATALOG_EPISODES && it % 1.0 == 0.0 }
+            .map(Double::toInt).toSet()
         if (wholeNumbers.isEmpty()) return emptyMap()
         val titles = mutableMapOf<Int, String>()
         try {
@@ -170,7 +206,7 @@ class AniListRepository(
             System.err.println("AniList episode-title lookup failed; trying MyAnimeList: ${failure.message}")
         }
         val malId = anime.malId
-        val missing = wholeNumbers.filterNot(titles::containsKey)
+        val missing = wholeNumbers - titles.keys
         if (malId != null && missing.isNotEmpty()) {
             try {
                 titles += videoProviders.episodeTitles(malId, missing.max()).filterKeys { it in missing }
@@ -248,6 +284,7 @@ class AniListRepository(
         downloadRoot: java.nio.file.Path? = null,
         headers: Map<String, String> = emptyMap(),
         maxHeight: Int = Int.MAX_VALUE,
+        sourceFormat: String? = null,
         onProgress: ((Long, Long?, Float?) -> Unit)? = null,
     ): LocalEpisode {
         val matchedAnime = try {
@@ -271,6 +308,7 @@ class AniListRepository(
             episodeTitle = episodeTitle,
             headers = headers,
             maxHeight = maxHeight,
+            sourceFormat = sourceFormat,
             onProgress = onProgress,
         ).also { downloads.addAll(listOf(it)) }
     }
@@ -286,14 +324,15 @@ class AniListRepository(
             addLocalEpisodes(result.episodes)
         }
 
-    private fun Home.withTitlePreference(language: String) = copy(
-        trending = trending.map { it.withTitlePreference(language) },
-        seasonal = seasonal.map { it.withTitlePreference(language) },
-        popular = popular.map { it.withTitlePreference(language) },
-        topRated = topRated.map { it.withTitlePreference(language) },
-        upcoming = upcoming.map { it.withTitlePreference(language) },
-        newest = newest.map { it.withTitlePreference(language) },
-        movies = movies.map { it.withTitlePreference(language) },
-    )
+    private fun Home.withTitlePreference(language: String, filterSnapshot: Boolean = false): Home {
+        fun List<AnimeCard>.cards() = mapNotNull { card ->
+            if (filterSnapshot && (card.isAdult || (client.strictFilter && card.genres.any { it.equals("Ecchi", true) }))) null
+            else card.withTitlePreference(language)
+        }
+        return copy(
+            trending = trending.cards(), seasonal = seasonal.cards(), popular = popular.cards(),
+            topRated = topRated.cards(), upcoming = upcoming.cards(), newest = newest.cards(), movies = movies.cards(),
+        )
+    }
 }
 

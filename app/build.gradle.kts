@@ -80,6 +80,7 @@ dependencies {
     implementation("dev.turbodl:turbo-plugin-hls:0.6.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("com.google.protobuf:protobuf-javalite:4.35.0") // Manga extension indexes
     implementation("net.sf.sevenzipjbinding:sevenzipjbinding:26.06-2.3")
     if (isWindows) {
         runtimeOnly("net.sf.sevenzipjbinding:sevenzipjbinding-windows-amd64:26.06-2.3")
@@ -90,6 +91,7 @@ dependencies {
     implementation(files(wasmtimeJniSlim.flatMap { it.archiveFile }))
     implementation("ai.tegmentum:wasmtime4j-native:$wasmtimeVersion:$wasmtimeClassifier")
     testImplementation(kotlin("test"))
+    testImplementation("org.jetbrains.compose.ui:ui-test-desktop:1.9.3")
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
 }
 
@@ -184,10 +186,19 @@ if (isWindows) {
     val installerIcon = layout.projectDirectory.file("src/main/resources/anilife.ico")
     val wixDirectory = rootProject.layout.buildDirectory.dir("wix311")
     val launcher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    val verifyTurboDl = tasks.register<Exec>("verifyTurboDl") {
+        dependsOn("createDistributable")
+        val resources = appImage.get().dir("app/resources").asFile
+        val probe = rootProject.file("scripts/VerifyTurboDl.java")
+        // Test the image in a separate JVM without developer-installed FFmpeg on PATH.
+        workingDir(resources)
+        environment("PATH", resources.absolutePath)
+        commandLine(launcher.get().executablePath.asFile, probe)
+    }
     listOf("Msi", "Exe").forEach { format ->
         val destination = layout.buildDirectory.dir("compose/binaries/main/${format.lowercase()}")
         val installer = tasks.register<Exec>("packagePerUser$format") {
-            dependsOn("createDistributable", rootProject.tasks.named("unzipWix"))
+            dependsOn(verifyTurboDl, rootProject.tasks.named("unzipWix"))
             inputs.dir(windowsResources)
             inputs.dir(appImage)
             inputs.file(installerIcon)
@@ -278,6 +289,16 @@ abstract class StageTurboDlNative : DefaultTask() {
                     File(output, File(name).name).outputStream().use { input.copyTo(it) }
                 }
             }
+            // Preserve the component directories because several notices share the same filename.
+            val licenses = output.resolve("licenses/turbodl")
+            val prefix = "shared-core/licenses/"
+            zip.entries().asSequence().filter { !it.isDirectory && it.name.startsWith(prefix) }.forEach { entry ->
+                val target = licenses.resolve(entry.name.removePrefix(prefix)).normalize()
+                check(target.startsWith(licenses)) { "Invalid TurboDL notice path" }
+                target.parentFile.mkdirs()
+                zip.getInputStream(entry).use { input -> target.outputStream().use { input.copyTo(it) } }
+            }
+            check(licenses.resolve("TurboDL.txt").isFile) { "Missing TurboDL license" }
         }
         archive.delete()
     }
@@ -287,7 +308,11 @@ val turboDlNativeDir = layout.buildDirectory.dir("turboDl/native")
 val stageTurboDlNative = tasks.register<StageTurboDlNative>("stageTurboDlNative") {
     archiveUrl.set("https://github.com/jiayuxuan123/TurboDL/releases/download/v0.6.0/TurboDL-v0.6.0-polyglot-local.zip")
     archiveSha256.set("745096988437c81ffc4a4eb77ed247762127bb645e7c657dcccb4edc4e2b419a")
-    archiveEntries.set(listOf("platforms/windows-x86_64/turbodl_engine.dll", "platforms/windows-x86_64/libcurl-x64.dll"))
+    // Windows resolves all imports when loading the engine, even for HTTP-only downloads.
+    archiveEntries.set(listOf(
+        "turbodl_engine.dll", "libcurl-x64.dll", "libtorrent-rasterbar.dll",
+        "avformat-63.dll", "avcodec-63.dll", "avutil-61.dll",
+    ).map { "platforms/windows-x86_64/$it" })
     outputDirectory.set(turboDlNativeDir)
 }
 
@@ -305,5 +330,10 @@ val stageAppResources = tasks.register<Sync>("stageAppResources") {
 
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     dependsOn(stageAppResources)
+}
+
+// Compose can otherwise reuse a stale app image after a resources-only change.
+tasks.matching { it.name == "createDistributable" }.configureEach {
+    inputs.files(stageAppResources).withPropertyName("stagedAppResources")
 }
 

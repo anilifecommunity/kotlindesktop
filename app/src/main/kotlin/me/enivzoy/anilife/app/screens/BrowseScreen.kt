@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
@@ -42,6 +44,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -59,6 +62,9 @@ import androidx.compose.ui.unit.sp
 import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.AppSettings
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.glassSurface
+import me.enivzoy.anilife.app.ui.isGlassTheme
+import me.enivzoy.anilife.app.ui.isLiquidGlass
 import me.enivzoy.anilife.app.ui.AnimePosterCard
 import me.enivzoy.anilife.app.ui.EmptyPanel
 import me.enivzoy.anilife.app.ui.ErrorPanel
@@ -84,17 +90,31 @@ internal fun appendSearchPage(current: SearchPage, incoming: SearchPage): Search
         hasNext = incoming.hasNext,
     )
 
+internal data class SearchCursor(val query: String, val genre: String?, val page: Int = 1) {
+    fun next(input: String, selectedGenre: String?): SearchCursor? =
+        if (input.trim() == query && selectedGenre == genre) copy(page = page + 1) else null
+}
+
 @Composable
 fun BrowseScreen(
     repository: AniListRepository,
     onOpen: (Long) -> Unit,
     settings: AppSettings = AppSettings(),
+) = BrowseContent(onOpen, settings, search = repository::search)
+
+@Composable
+internal fun BrowseContent(
+    onOpen: (Long) -> Unit,
+    settings: AppSettings,
+    debounceMillis: Long = if (settings.expDebouncedSearch) 350L else 300L,
+    search: suspend (String, String?, Int) -> SearchPage,
 ) {
     var query by remember { mutableStateOf("") }
     var genre by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<LoadState<SearchPage>>(LoadState.Loading) }
-    var loadedPage by remember { mutableIntStateOf(1) }
+    var cursor by remember { mutableStateOf<SearchCursor?>(null) }
+    var displayedSearch by remember { mutableStateOf<SearchCursor?>(null) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var asyncRefreshing by remember { mutableStateOf(false) }
@@ -105,15 +125,18 @@ fun BrowseScreen(
 
     LaunchedEffect(query, genre, reload) {
         val generation = ++searchGeneration
+        // Old cards can remain visible during debounce or a failed refresh. Never page them
+        // with the new query until its first page has actually arrived.
+        cursor = null
+        val first = SearchCursor(query.trim(), genre)
         loadMoreJob?.cancel()
         loadMoreJob = null
         loadingMore = false
         loadMoreError = null
         asyncRefreshError = null
         // every change waits at least 300 ms, so a burst of keystrokes collapses into one request.
-        delay(if (settings.expDebouncedSearch) 350 else 300)
+        delay(debounceMillis)
         if (generation != searchGeneration) return@LaunchedEffect
-        loadedPage = 1
         val previous = (state as? LoadState.Ready)?.value
         if (!settings.expAsyncFetching || previous == null) {
             state = LoadState.Loading
@@ -121,7 +144,7 @@ fun BrowseScreen(
         } else {
             asyncRefreshing = true
         }
-        val result = loadState { repository.search(query = query.trim(), genre = genre) }
+        val result = loadState { search(first.query, first.genre, first.page) }
         if (generation != searchGeneration) return@LaunchedEffect
         asyncRefreshing = false
         if (settings.expAsyncFetching && result is LoadState.Failed && previous != null) {
@@ -130,6 +153,10 @@ fun BrowseScreen(
         } else {
             asyncRefreshError = null
             state = result
+            if (result is LoadState.Ready) {
+                displayedSearch = first
+                cursor = first
+            }
         }
     }
 
@@ -138,21 +165,19 @@ fun BrowseScreen(
         val current = state as? LoadState.Ready ?: return
         if (!current.value.hasNext) return
         val generation = searchGeneration
-        val targetQuery = query.trim()
-        val targetGenre = genre
-        val nextPage = loadedPage + 1
+        val next = cursor?.next(query, genre) ?: return
         loadingMore = true
         loadMoreError = null
         loadMoreJob = scope.launch {
             try {
-                val result = loadState { repository.search(targetQuery, targetGenre, nextPage) }
-                if (generation != searchGeneration || targetQuery != query.trim() || targetGenre != genre) return@launch
+                val result = loadState { search(next.query, next.genre, next.page) }
+                if (generation != searchGeneration || next.query != query.trim() || next.genre != genre) return@launch
                 when (result) {
                     is LoadState.Ready -> {
                         val shown = (state as? LoadState.Ready)?.value
                         if (shown != null) {
                             state = LoadState.Ready(appendSearchPage(shown, result.value))
-                            loadedPage = nextPage
+                            cursor = next
                             loadMoreError = null
                         }
                     }
@@ -176,17 +201,26 @@ fun BrowseScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(start = 32.dp, end = 32.dp, top = 30.dp)) {
-            Text(uiText(UiText.BROWSE), color = AniLifeColors.Foreground, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = uiText(UiText.BROWSE_DESCRIPTION),
-                color = AniLifeColors.MutedForeground,
-                fontSize = 14.sp,
-            )
-            Spacer(Modifier.height(20.dp))
-            SearchField(value = query, onValueChange = { query = it })
-            Spacer(Modifier.height(16.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 32.dp)) {
+            val compact = maxHeight < 560.dp
+            Column(Modifier.padding(top = if (compact) 14.dp else 30.dp)) {
+                if (!compact) {
+                    Text(uiText(UiText.BROWSE), color = AniLifeColors.Foreground, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(uiText(UiText.BROWSE_DESCRIPTION), color = AniLifeColors.MutedForeground, fontSize = 14.sp)
+                    Spacer(Modifier.height(20.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (compact) {
+                        Text(uiText(UiText.BROWSE), color = AniLifeColors.Foreground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(16.dp))
+                    }
+                    SearchField(value = query, onValueChange = { query = it })
+                }
+                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
+            }
+        }
+        Box(Modifier.padding(horizontal = 32.dp)) {
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -204,7 +238,8 @@ fun BrowseScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, color = AniLifeColors.MutedForeground, fontSize = 13.sp)
+            Text(label, modifier = Modifier.weight(1f, fill = false), color = AniLifeColors.MutedForeground,
+                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val count = (state as? LoadState.Ready)?.value?.results?.size
             if (count != null) {
                 Spacer(Modifier.width(8.dp))
@@ -247,12 +282,14 @@ fun BrowseScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (val current = state) {
                 LoadState.Loading -> BrowseSkeleton(useKeys = settings.expHardwareScrolling)
-                is LoadState.Failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                is LoadState.Failed -> Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
                     ErrorPanel(current.message, onRetry = { reload++ })
                 }
                 is LoadState.Ready -> {
-                    if (current.value.results.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    // Local filtering can empty a page even when more results exist.
+                    val canPage = settings.expPagination && current.value.hasNext && cursor != null
+                    if (current.value.results.isEmpty() && !canPage) {
+                        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
                             EmptyPanel(
                                 icon = Icons.Rounded.SearchOff,
                                 title = uiText(UiText.NO_TITLES),
@@ -260,14 +297,18 @@ fun BrowseScreen(
                             )
                         }
                     } else {
-                        ResultsGrid(
-                            page = current.value,
-                            onOpen = onOpen,
-                            onLoadMore = if (settings.expPagination && current.value.hasNext) ::loadMore else null,
-                            loadingMore = loadingMore,
-                            loadMoreError = loadMoreError,
-                            useKeys = settings.expHardwareScrolling,
-                        )
+                        // Preserve scroll during a refresh. Reset when another query or genre
+                        // actually replaces the visible grid, never on page append.
+                        key(displayedSearch) {
+                            ResultsGrid(
+                                page = current.value,
+                                onOpen = onOpen,
+                                onLoadMore = if (canPage) ::loadMore else null,
+                                loadingMore = loadingMore,
+                                loadMoreError = loadMoreError,
+                                useKeys = settings.expHardwareScrolling,
+                            )
+                        }
                     }
                 }
             }
@@ -292,16 +333,16 @@ private fun ResultsGrid(
     val hasError by rememberUpdatedState(loadMoreError != null)
 
     LaunchedEffect(gridState) {
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+        snapshotFlow { if (canLoadMore) gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index else null }
             .distinctUntilChanged()
             .collect { last ->
-                if (canLoadMore && hasNext && !hasError && last >= itemCount - 5) loadMore?.invoke()
+                if (last != null && hasNext && !hasError && last >= itemCount - 5) loadMore?.invoke()
             }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 168.dp),
+            columns = GridCells.Adaptive(minSize = if (maxHeight < 360.dp) 136.dp else 168.dp),
             state = gridState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 4.dp, bottom = 40.dp),
@@ -331,10 +372,15 @@ private fun ResultsGrid(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(loadMoreError, color = AniLifeColors.MutedForeground, fontSize = 12.sp)
+                                Text(loadMoreError, Modifier.weight(1f, fill = false), color = AniLifeColors.MutedForeground, fontSize = 12.sp)
                                 TextButton(onClick = { onLoadMore() }) {
                                     Text(uiText(UiText.ERROR_TRY_AGAIN), fontSize = 12.sp)
                                 }
+                            }
+                            // Duplicate-only pages don't advance the visible index. Allow explicit
+                            // continuation without starting an unbounded chain of requests.
+                            else -> TextButton(onClick = onLoadMore) {
+                                Text(uiText(UiText.BROWSE_LOAD_MORE))
                             }
                         }
                     }
@@ -358,9 +404,9 @@ private fun PosterItem(anime: AnimeCard, onOpen: (Long) -> Unit) {
 @Composable
 private fun BrowseSkeleton(useKeys: Boolean = true) {
     val gridState = rememberLazyGridState()
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 168.dp),
+            columns = GridCells.Adaptive(minSize = if (maxHeight < 360.dp) 136.dp else 168.dp),
             state = gridState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 4.dp, bottom = 40.dp),
@@ -383,7 +429,7 @@ private fun BrowseSkeleton(useKeys: Boolean = true) {
 
 @Composable
 private fun SearchField(value: String, onValueChange: (String) -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = if (isLiquidGlass) CircleShape else RoundedCornerShape(12.dp)
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -394,8 +440,10 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit) {
             .fillMaxWidth()
             .height(46.dp)
             .clip(shape)
-            .background(AniLifeColors.Card)
-            .border(1.dp, AniLifeColors.Border, shape),
+            .then(
+                if (isGlassTheme) Modifier.glassSurface(shape = shape)
+                else Modifier.background(AniLifeColors.Card).border(1.dp, AniLifeColors.Border, shape),
+            ),
         decorationBox = { innerTextField ->
             Row(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
@@ -417,7 +465,7 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit) {
                 if (value.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .clickable { onValueChange("") }
                             .pointerHoverIcon(PointerIcon.Hand),

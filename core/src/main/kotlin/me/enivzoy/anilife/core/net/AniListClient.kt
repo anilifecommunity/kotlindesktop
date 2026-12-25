@@ -32,6 +32,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.security.MessageDigest
 import java.time.Duration
+import java.util.HexFormat
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 
@@ -43,6 +44,7 @@ private const val USER_AGENT = "AniLife/1.0 (+https://github.com/sAniLife)"
  
 private const val NEWEST_AIRED_BUFFER_SECONDS = 15 * 60L
 private const val HOME_BUCKET_SECONDS = 15 * 60L
+private val EPISODE_TITLE_PATTERN = Regex("""(?:episode|ep\.?)\s*#?\s*(\d+)\s*[:\--.]?\s*(.*)""", RegexOption.IGNORE_CASE)
 
 /** AniList caps a page at 50 items, which is also the most a by-id lookup can carry. */
 const val MAX_LOOKUP_BATCH = 50
@@ -285,7 +287,7 @@ class AniListClient(
                 endDate { year month day }
                 trailer { site id }
                 tags { name rank isMediaSpoiler }
-                relations { edges { relationType(version: 2) node { type $CARD_FIELDS } } }
+                relations { edges { relationType(version: 2) node { type synonyms $CARD_FIELDS } } }
                 recommendations(perPage: 12, sort: RATING_DESC) { nodes { mediaRecommendation { type $CARD_FIELDS } } }
                 characters(perPage: 14, sort: [ROLE, RELEVANCE]) {
                   edges {
@@ -309,12 +311,19 @@ class AniListClient(
             ?.mapNotNull { (it as? JsonObject)?.string("name") }
             .orEmpty()
 
+        val manga = mutableListOf<AnimeCard>()
         val relations = (media["relations"] as? JsonObject)
             ?.get("edges")
             .asArray()
             ?.mapNotNull { element ->
                 val edge = element as? JsonObject ?: return@mapNotNull null
                 val node = edge["node"] as? JsonObject ?: return@mapNotNull null
+                if (node.string("type") == "MANGA" && node.string("format") in setOf("MANGA", "ONE_SHOT")) {
+                    val book = parseCard(node, titleLanguage) ?: return@mapNotNull null
+                    val kind = edge.string("relationType")
+                    // A related spin-off or side story must never become the automatic reader match.
+                    if (book.isAdult == card.isAdult && (kind == "ADAPTATION" || kind == "SOURCE")) manga += book
+                }
                 if (node.string("type") != "ANIME") return@mapNotNull null
                 val anime = parseCard(node, titleLanguage) ?: return@mapNotNull null
                 AnimeDetail.Relation(edge.string("relationType") ?: "RELATED", anime)
@@ -376,6 +385,10 @@ class AniListClient(
             endDate = fuzzyDate(media["endDate"] as? JsonObject),
             trailer = trailer,
             relations = relations,
+            mangaAdaptations = manga,
+            mangaTitles = manga.flatMap { book ->
+                listOfNotNull(book.title, book.titleEnglish, book.titleRomaji, book.titleNative) + book.aliases
+            }.filter { it.isNotBlank() && it != "Untitled" }.distinct(),
             recommendations = recommendations,
             characters = characters,
             tags = tags,
@@ -408,7 +421,7 @@ class AniListClient(
         """.trimIndent()
         val media = execute(query, buildJsonObject { put("id", id) }, maxAgeSeconds = 1_800)["Media"] as? JsonObject
             ?: return emptyMap()
-        val episodeTitlePattern = Regex("""(?:episode|ep\.?)\s*#?\s*(\d+)\s*[:\-–.]?\s*(.*)""", RegexOption.IGNORE_CASE)
+        val episodeTitlePattern = EPISODE_TITLE_PATTERN
         return media["streamingEpisodes"].asArray()?.mapNotNull { item ->
             val title = (item as? JsonObject)?.string("title")?.trim().orEmpty()
             val match = episodeTitlePattern.matchEntire(title) ?: return@mapNotNull null
@@ -580,12 +593,13 @@ class AniListClient(
         query: String,
         variables: JsonObject = buildJsonObject { },
         maxAgeSeconds: Long = 0,
-    ): JsonObject {
+    ): JsonObject = withContext(Dispatchers.IO) {
+        // Bypass cache reads and key generation entirely for live-only requests.
+        if (cache == null || maxAgeSeconds <= 0) return@withContext fetch(query, variables)
         val key = cacheKey(query, variables)
-        // Cache files and eviction must never run on the caller's (usually UI) dispatcher.
-        val cached = withContext(Dispatchers.IO) { cache?.get(key) }
-        if (cached != null && maxAgeSeconds > 0 && clock() - cached.savedAtMillis <= maxAgeSeconds * 1_000L) {
-            return cached.data
+        val cached = cache.get(key)
+        if (cached != null && clock() - cached.savedAtMillis <= maxAgeSeconds * 1_000L) {
+            return@withContext cached.data
         }
 
         val data = try {
@@ -595,23 +609,19 @@ class AniListClient(
             // Stale data is a network/API fallback, not a blanket catch for programming errors.
             if (cached != null && (failure is java.io.IOException || failure is AniListException)) {
                 logger.warn { "anilist request failed; serving stale cache: ${failure.message}" }
-                return cached.data
+                return@withContext cached.data
             }
             throw failure
         }
 
-        // maxAge 0 means "never serve this fresh"; storing it would only create dead keys that
-        // evict useful home/search/detail entries.
-        if (maxAgeSeconds > 0) {
-            withContext(Dispatchers.IO) { cache?.put(key, data) }
-        }
-        return data
+        cache.put(key, data)
+        data
     }
 
     private fun cacheKey(query: String, variables: JsonObject): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("$endpoint$query$variables".toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        return HexFormat.of().formatHex(digest)
     }
 
     private suspend fun fetch(query: String, variables: JsonObject): JsonObject {
@@ -628,9 +638,7 @@ class AniListClient(
             .POST(HttpRequest.BodyPublishers.ofString(payload))
             .build()
 
-        val response = withContext(Dispatchers.IO) {
-            http.send(request, HttpResponse.BodyHandlers.ofString())
-        }
+        val response = http.sendCancellable(request, HttpResponse.BodyHandlers.ofString())
 
         if (response.statusCode() == 429) {
             throw AniListException("AniList rate limit reached — try again in a minute.")

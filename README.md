@@ -98,7 +98,7 @@ Change bindings under **Settings > Player**. Bindings use single keys; Escape ca
 | `mpv` | A JNA binding to the libmpv client and render API |
 | `app` | The Compose UI, providers, downloads, MAL sync and Discord presence |
 
-AniLife ships without bundled provider modules. Imported providers implement one WIT interface and run as WASI Preview 2 components; see **Settings > Providers**.
+AniLife ships without bundled provider modules. Anime providers use WASI Preview 2 components, imported as `.wasm` files or AniLife `.json` exports. The [experimental manga reader](docs/user-guide.md#experimental-manga-reader) opens local books and connects to a separate Suwayomi Server for manga extensions.
 
 ## How playback works
 

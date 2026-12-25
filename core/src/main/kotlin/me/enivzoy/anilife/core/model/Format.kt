@@ -62,17 +62,21 @@ fun countdown(airingAt: Long, now: Long = System.currentTimeMillis() / 1000): St
 }
 
  
+private val BR_TAG = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+private val HTML_TAG = Regex("<[^>]+>")
+private val EXTRA_NEWLINES = Regex("\n{3,}")
+
 fun plainDescription(text: String?, limit: Int? = null): String {
     if (text.isNullOrBlank()) return ""
     val plain = text
-        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), "")
+        .replace(BR_TAG, "\n")
+        .replace(HTML_TAG, "")
         .replace("&quot;", "\"")
         .replace("&#039;", "'")
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
-        .replace(Regex("\n{3,}"), "\n\n")
+        .replace(EXTRA_NEWLINES, "\n\n")
         .trim()
     if (limit != null && plain.length > limit) return plain.take(limit).trimEnd() + "…"
     return plain

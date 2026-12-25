@@ -147,7 +147,7 @@ class SeriesProviderPerformanceStore(private val file: File = defaultFile()) {
             .distinctBy { it.lowercase() }
             .filter { provider ->
                 val row = rows[seriesProviderKey(seriesId, provider)]
-                row != null && row.cooldownUntil <= now
+                row != null && row.successfulRequests > 0 && row.cooldownUntil <= now
             }
             .sortedWith(comparator(seriesId, forDownload))
             .take(limit)
@@ -162,10 +162,7 @@ class SeriesProviderPerformanceStore(private val file: File = defaultFile()) {
     }
 
     private fun comparator(seriesId: String, forDownload: Boolean): Comparator<String> =
-        compareBy<String> { provider ->
-            val row = rows[seriesProviderKey(seriesId, provider)]
-            if (row != null && row.failedRequests > 0 && row.successfulRequests == 0) 1 else 0
-        }.thenByDescending { provider ->
+        compareByDescending<String> { provider ->
             val row = rows[seriesProviderKey(seriesId, provider)]
             if (forDownload) row?.averageDownloadSpeedBps ?: 0L else 0L
         }.thenBy { provider ->

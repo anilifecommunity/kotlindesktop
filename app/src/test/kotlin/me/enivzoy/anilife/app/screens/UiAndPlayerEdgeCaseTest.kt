@@ -123,7 +123,7 @@ class UiAndPlayerEdgeCaseTest {
     }
 
     @Test
-    fun commonUiHelpersFormatMetaParseColorsAndPreserveCancellation() = runBlocking {
+    fun commonUiHelpersFormatMetaParseColorsAndPreserveCancellation(): Unit = runBlocking {
         val fallback = Color(0xFF123456)
         assertEquals(fallback, parseAnimeColor(null, fallback))
         assertEquals(fallback, parseAnimeColor("", fallback))

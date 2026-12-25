@@ -1,6 +1,7 @@
 package me.enivzoy.anilife.app.data
 
 import java.time.Duration
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -10,6 +11,36 @@ import kotlin.test.assertTrue
 import xyz.orbitary.perigee.activity.ActivityType
 
 class DiscordPresenceTest {
+    @Test
+    fun readingShowsMangaChapterAndPageWithoutAnEpisodeCountdown() {
+        val start = Instant.ofEpochSecond(1_700_000_000)
+        val book = DiscordReading("Series", 10.5, 4, 24, 99, "https://s4.anilist.co/book.jpg")
+        val activity = book.activity(start)
+        assertEquals(ActivityType.PLAYING, activity.type())
+        assertEquals("Reading manga · Series", activity.details())
+        assertEquals("Chapter 10.5 · Page 4/24", activity.state())
+        assertEquals("https://s4.anilist.co/book.jpg", activity.assets().largeImage())
+        assertEquals("https://anilist.co/manga/99", activity.buttons().first().url())
+        val timestamps = assertNotNull(activity.timestamps())
+        assertEquals(start, timestamps.start())
+        assertNull(timestamps.end())
+        val next = book.copy(page = 5).activity(start)
+        assertEquals(start, assertNotNull(next.timestamps()).start())
+        assertEquals("Chapter 10.5 · Page 5/24", next.state())
+        val payload = xyz.orbitary.perigee.protocol.ActivityPayload.toMap(next)
+        assertEquals("Reading manga · Series", payload["details"])
+        assertEquals("Chapter 10.5 · Page 5/24", payload["state"])
+    }
+
+    @Test
+    fun localReadingHasNoFilenameOrAnimeLink() {
+        val activity = DiscordReading(null, null, 1, 7).activity(Instant.now())
+        assertEquals("Reading manga", activity.details())
+        assertEquals("Page 1/7", activity.state())
+        assertEquals(ANILIFE_ICON_URL, activity.assets().largeImage())
+        assertEquals(ANILIFE_REPO_URL, activity.buttons().single().url())
+    }
+
     private fun playing(
         position: Double = 120.0,
         duration: Double = 1_440.0,

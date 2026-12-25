@@ -7,6 +7,17 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -16,10 +27,56 @@ import me.enivzoy.anilife.app.data.AppSettings
 import me.enivzoy.anilife.app.ui.AniLifeTheme
 import me.enivzoy.anilife.app.ui.LocalUiLanguage
 import me.enivzoy.anilife.app.ui.UiLanguage
+import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.core.model.AnimeCard
 
 @OptIn(ExperimentalComposeUiApi::class)
 class CommandPaletteLanguageTest {
+	@OptIn(ExperimentalTestApi::class)
+	@Test
+	fun keyboardReachesTheLastPageInAShortWindow() = runDesktopComposeUiTest(470, 230) {
+		var navigated: Screen? = null
+		setContent {
+			AniLifeTheme(AppSettings()) {
+				PaletteContent(false, {}, { navigated = it }) { emptyList() }
+			}
+		}
+		val field = onNode(hasSetTextAction()).assertIsFocused()
+		field.performKeyInput { pressKey(Key.DirectionUp) }
+		onNodeWithText(UiText.SETTINGS.english).assertIsDisplayed()
+		field.performKeyInput { pressKey(Key.Enter) }
+		runOnIdle { assertEquals(Screen.Settings, navigated) }
+	}
+
+	@OptIn(ExperimentalTestApi::class)
+	@Test
+	fun retryReplacesPreviousTitlesAndKeyboardOpensTheSelectedResult() = runDesktopComposeUiTest(480, 310) {
+		var attempts = 0
+		val opened = mutableListOf<Long>()
+		setContent {
+			AniLifeTheme(AppSettings()) {
+				PaletteContent(false, { opened += it }, {}, debounceMillis = 0L) { query ->
+					if (query == "old") listOf(AnimeCard(1, "Previous"))
+					else if (++attempts == 1) error("Offline")
+					else listOf(AnimeCard(3, "First"), AnimeCard(3, "Duplicate"), AnimeCard(4, "Second"))
+				}
+			}
+		}
+		val field = onNode(hasSetTextAction())
+		field.performTextReplacement("old")
+		onNodeWithText("Previous").assertIsDisplayed()
+		field.performTextReplacement("new")
+		onNodeWithText("Previous").assertDoesNotExist()
+		onNodeWithText(UiText.ERROR_TRY_AGAIN.english).performClick()
+		onNodeWithText("Second").assertIsDisplayed()
+		field.assertIsFocused().performKeyInput {
+			pressKey(Key.DirectionDown)
+			pressKey(Key.DirectionDown)
+			pressKey(Key.Enter)
+		}
+		runOnIdle { assertEquals(listOf(4L), opened) }
+	}
+
 	@Test
 	fun pagesRecomposeAndKeepNavigationInBothAreas() {
 		for (cave in listOf(false, true)) {

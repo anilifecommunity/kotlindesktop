@@ -87,7 +87,7 @@ fun PaletteStrip(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ThemeCss.tokens.forEach { token ->
-            val argb = colors[token.name] ?: ThemeCss.colorOf(token.default) ?: 0xFF000000L
+            val argb = ThemeCss.resolved(colors, token.name) ?: ThemeCss.colorOf(token.default) ?: 0xFF000000L
             val color = ThemeCss.color(argb)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,

@@ -17,7 +17,7 @@ class MpvBootstrapTest {
         val previous = System.getProperty("AniLife.mpv.library")
         System.setProperty("AniLife.mpv.library", library.toString())
         try {
-            val resolved = MpvBootstrap.ensure()
+            val resolved = MpvBootstrap.ensure { error("Successful bootstrap should be silent: $it") }
             assertEquals(library.toString(), resolved)
             assertEquals(library.toString(), System.getProperty("AniLife.mpv.library"))
         } finally {

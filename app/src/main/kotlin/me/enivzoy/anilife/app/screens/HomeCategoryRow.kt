@@ -25,6 +25,8 @@ import me.enivzoy.anilife.app.ui.AnimePosterCard
 import me.enivzoy.anilife.app.ui.HOME_PAGE_LIMIT
 import me.enivzoy.anilife.app.ui.HOME_PAGE_SIZE
 import me.enivzoy.anilife.app.ui.HomeCarousel
+import me.enivzoy.anilife.app.ui.UiText
+import me.enivzoy.anilife.app.ui.uiText
 import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.HomeCategory
 
@@ -46,7 +48,7 @@ internal fun HomeCategoryRow(
 	var nextPage by remember(category, repository, initial, seedId) { mutableIntStateOf(1) }
 	var hasMore by remember(category, repository, initial, seedId) { mutableStateOf(true) }
 	var loading by remember(category, repository, initial, seedId) { mutableStateOf(false) }
-	var failure by remember(category, repository, initial, seedId) { mutableStateOf<String?>(null) }
+	var failure by remember(category, repository, initial, seedId) { mutableStateOf<UiText?>(null) }
 	var desiredCount by remember(category, repository, initial, seedId) { mutableIntStateOf(HOME_PAGE_SIZE) }
 	var page by remember(category, repository, initial, seedId) { mutableIntStateOf(1) }
 	val cutoff = remember(category, repository, initial, seedId) { (System.currentTimeMillis() / 1000 - 900).let { it - it % 900 } }
@@ -77,11 +79,11 @@ internal fun HomeCategoryRow(
 					break
 				}
 			}
-			if (hasMore && cards.size < desiredCount) failure = "More results are available. Retry to continue loading."
+			if (hasMore && cards.size < desiredCount) failure = UiText.BROWSE_LOAD_MORE
 		} catch (cancelled: CancellationException) {
 			throw cancelled
-		} catch (error: Exception) {
-			failure = "Couldn't load more titles: ${error.message ?: "unknown error"}"
+		} catch (_: Exception) {
+			failure = UiText.HOME_LOAD_RETRY
 		} finally {
 			loading = false
 		}
@@ -115,9 +117,9 @@ internal fun HomeCategoryRow(
 		) { anime ->
 			AnimePosterCard(anime = anime, onClick = { onOpen(anime.id) }, upscaled = anime.id in upscaledIds)
 		}
-		if (loading) Text("Loading more titles…", modifier = Modifier.padding(start = 32.dp, top = 4.dp))
+		if (loading) Text(uiText(UiText.HOME_LOADING_TITLES), modifier = Modifier.padding(start = 32.dp, top = 4.dp))
 		failure?.let { message ->
-			TextButton(onClick = { failure = null }, modifier = Modifier.padding(start = 24.dp)) { Text("$message Retry") }
+			TextButton(onClick = { failure = null }, modifier = Modifier.padding(start = 24.dp)) { Text(uiText(message)) }
 		}
 	}
 }

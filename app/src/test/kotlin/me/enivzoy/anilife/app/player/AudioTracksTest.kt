@@ -10,6 +10,14 @@ import me.enivzoy.anilife.app.data.AudioLanguage
 import me.enivzoy.anilife.app.data.AudioLanguages
 
 class AudioTracksTest {
+    @Test
+    fun malformedTrackFieldsDoNotDiscardOtherTracks() {
+        val tracks = trackListElements(
+            """[{"type":"audio","id":{}},{"type":"audio","id":1,"title":[]},{"type":"sub","id":2,"lang":{}}]""",
+        )
+        assertEquals(1, parseAudioTracks(tracks).single().id)
+        assertEquals(2, parseSubtitleTracks(tracks).single().id)
+    }
 
     private val trackList = """
         [

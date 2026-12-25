@@ -2,6 +2,7 @@ package me.enivzoy.anilife.app.data
 
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
+import me.enivzoy.anilife.core.model.AnimeCard
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetSocketAddress
 import java.nio.file.Files
@@ -15,6 +16,34 @@ import kotlin.test.assertTrue
 class DirectMediaDownloaderTest {
     @TempDir
     lateinit var tempDirectory: Path
+
+    @Test
+    fun libraryRetainsSimilarIdsAndHighestEpisodeWhenTransfersFinishOutOfOrder() {
+        val library = tempDirectory.resolve("saved.lib")
+        Files.writeString(library, """[
+            {"id":123,"title":"Other","episodes":1},
+            {"id":12,"title":"Old title","episodes":2}
+        ]""")
+        val anime = AnimeCard(id = 12L, title = "Special \"A\" \\ B")
+        for (episode in listOf(12.5, 5.0)) {
+            val file = Files.createFile(tempDirectory.resolve("$episode.mp4")).toFile()
+            DirectMediaDownloader.finalizeDownload(file, tempDirectory, anime.title, episode, "sub", anime, null)
+        }
+        assertEquals(
+            listOf(SavedLibHint(123L, "Other", 1.0), SavedLibHint(12L, anime.title, 12.5)),
+            AutoDetectMatcher.readSavedLib(tempDirectory),
+        )
+    }
+
+    @Test
+    fun unreadableLibraryIsPreservedWhenADownloadCompletes() {
+        val library = tempDirectory.resolve("saved.lib")
+        val broken = """[{"id":123,"title":"unfinished"""
+        Files.writeString(library, broken)
+        val file = Files.createFile(tempDirectory.resolve("1.mp4")).toFile()
+        DirectMediaDownloader.finalizeDownload(file, tempDirectory, "Test", 1.0, "sub", null, null)
+        assertEquals(broken, Files.readString(library))
+    }
 
     @Test
     fun createsTheRequestedDownloadFolderAndParents() {
@@ -65,6 +94,11 @@ class DirectMediaDownloaderTest {
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun directVideoUrlsUseUrlPathRulesEvenOnWindows() {
+        assertTrue(DirectMediaDownloader.isDirectMediaUrl("https://cdn.example/signed:episode/clip.mp4?token=test"))
     }
 
     @Test

@@ -56,7 +56,7 @@ class DataLayerEdgeCaseTest {
     }
 
     @Test
-    fun wasmProviderFileStoreValidatesHeadersDeduplicatesHashesAndRoundTripsJson() = runBlocking {
+    fun wasmProviderFileStoreValidatesHeadersDeduplicatesHashesAndRoundTripsJson(): Unit = runBlocking {
         val root = Files.createTempDirectory("AniLife-wasm-store")
         try {
             val storeDir = root.resolve("providers")
@@ -169,7 +169,7 @@ class DataLayerEdgeCaseTest {
     }
 
     @Test
-    fun directMediaDownloaderRejectsInvalidArgumentsAndEmptyResponses() = runBlocking {
+    fun directMediaDownloaderRejectsInvalidArgumentsAndEmptyResponses(): Unit = runBlocking {
         val root = Files.createTempDirectory("AniLife-downloader-edge")
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/empty.mp4") { exchange ->
@@ -192,9 +192,12 @@ class DataLayerEdgeCaseTest {
             assertFailsWith<IllegalArgumentException> {
                 DirectMediaDownloader.download("ftp://example.com/video.mp4", "Show", 1.0, "sub", root)
             }
-            assertFailsWith<IllegalArgumentException> {
-                DirectMediaDownloader.download("https://example.com/playlist.m3u8", "Show", 1.0, "sub", root)
+            // HLS is supported. A missing playlist is a source failure, not a malformed URL.
+            val missing = assertFailsWith<SourceException> {
+                DirectMediaDownloader.download("$baseUrl/missing.m3u8", "Show", 1.0, "sub", root)
             }
+            assertEquals(SourceFailure.NotFound, missing.reason)
+            assertEquals(404, missing.status)
             assertFailsWith<IllegalArgumentException> {
                 DirectMediaDownloader.download("$baseUrl/empty.mp4", "Show", 1.0, "sub", root)
             }

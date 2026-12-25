@@ -8,6 +8,9 @@ import java.nio.file.Path
 
 const val UPSCALED_AUDIO = "4k"
 
+// Shared with the catalog query. Never expand untrusted file metadata to an arbitrary range.
+internal const val MAX_CATALOG_EPISODES = 10_000
+
 fun isUpscaledAudio(audio: String): Boolean =
     audio.equals(UPSCALED_AUDIO, ignoreCase = true) || audio.equals("4k-fast", ignoreCase = true)
 
@@ -42,22 +45,36 @@ fun AnimeCard.toDetail(): AnimeDetail = AnimeDetail(
 fun LocalEpisode.matchesAnime(animeId: Long, title: String?): Boolean {
     if (animeId > 0 && anime.id == animeId) return true
     val wanted = title?.let(::normalizedTitle)?.takeIf(String::isNotBlank) ?: return false
-    val candidates = listOfNotNull(anime.title, anime.titleRomaji, anime.titleEnglish, anime.titleNative) + anime.aliases
-    return candidates.any { normalizedTitle(it) == wanted }
+    return anime.matchesTitle(wanted)
 }
 
-fun normalizedTitle(value: String): String = value.lowercase()
-    .map { if (it.isLetterOrDigit()) it else ' ' }
-    .joinToString("")
-    .trim()
-    .replace(Regex("\\s+"), " ")
+private fun AnimeCard.matchesTitle(wanted: String): Boolean =
+    normalizedTitle(title) == wanted || titleRomaji?.let(::normalizedTitle) == wanted ||
+        titleEnglish?.let(::normalizedTitle) == wanted || titleNative?.let(::normalizedTitle) == wanted ||
+        aliases.any { normalizedTitle(it) == wanted }
+
+fun normalizedTitle(value: String): String = buildString(value.length) {
+    var separator = false
+    for (char in value.lowercase()) {
+        if (char.isLetterOrDigit()) {
+            if (separator) append(' ')
+            append(char)
+            separator = false
+        } else if (isNotEmpty()) separator = true
+    }
+}
 
 object LocalPlayback {
     fun entriesFor(
         entries: List<LocalEpisode>,
         animeId: Long,
         title: String?,
-    ): List<LocalEpisode> = entries.filter { it.matchesAnime(animeId, title) }
+    ): List<LocalEpisode> {
+        val wanted = title?.let(::normalizedTitle)?.takeIf(String::isNotBlank)
+        return entries.filter {
+            (animeId > 0 && it.anime.id == animeId) || (wanted != null && it.anime.matchesTitle(wanted))
+        }
+    }
 
     fun hasUpscaled(
         entries: List<LocalEpisode>,
@@ -115,13 +132,13 @@ object LocalPlayback {
         totalEpisodes: Int?,
     ): List<Double> {
         val local = availableEpisodes(entries, animeId, title)
-        val listed = if (totalEpisodes != null && totalEpisodes > 0) {
+        val listed = if (totalEpisodes != null && totalEpisodes in 1..MAX_CATALOG_EPISODES) {
             (1..totalEpisodes).map { it.toDouble() }
         } else {
             emptyList()
         }
         val beyond = if (listed.isEmpty()) {
-            val highest = local.maxOrNull()?.toInt()?.takeIf { it > 0 }
+            val highest = local.lastOrNull { it <= MAX_CATALOG_EPISODES }?.toInt()?.takeIf { it > 0 }
             if (highest != null) (1..highest).map { it.toDouble() } + (highest + 1.0) else emptyList()
         } else {
             emptyList()

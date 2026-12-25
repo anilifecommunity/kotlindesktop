@@ -1,9 +1,7 @@
 package me.enivzoy.anilife.app.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,10 +43,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -78,6 +71,7 @@ import me.enivzoy.anilife.app.data.ScreenshotSaver
 import me.enivzoy.anilife.app.data.AniListSync
 import me.enivzoy.anilife.app.data.MyAnimeListSync
 import me.enivzoy.anilife.app.player.MpvPlaybackEngine
+import me.enivzoy.anilife.app.player.VideoCanvas
 import me.enivzoy.anilife.app.player.PlayerAudioChoice
 import me.enivzoy.anilife.app.player.WakeLock
 import me.enivzoy.anilife.app.player.buildAudioChoices
@@ -144,6 +138,7 @@ fun PlayerScreen(
     onSettingsChange: ((AppSettings) -> AppSettings) -> Unit = {},
     isFullscreen: Boolean = true,
     isPipMode: Boolean = false,
+    windowKeys: PlayerWindowKeys? = null,
     onTogglePip: () -> Unit = {},
     onClosePip: () -> Unit = {},
     onToggleFullscreen: () -> Unit = {},
@@ -388,9 +383,8 @@ fun PlayerScreen(
     }
     LaunchedEffect(engine) {
         if (engine != null) {
-            // Let the window paint once before libmpv starts decoding; the player chrome should
-            // never wait on native player initialisation.
-            withFrameNanos { }
+            // A hidden main window may not deliver frames during a PiP episode change.
+            if (!isPipMode) withFrameNanos { }
             engine.start()
         }
     }
@@ -403,7 +397,7 @@ fun PlayerScreen(
                 delay(200)
                 val player = engine ?: break
                 if (player.hasEnded || player.error != null) break
-                if (player.isLoading && player.videoFrame == null &&
+                if (player.isLoading && !player.frames.hasFrame &&
                     (System.nanoTime() - started) / 1_000_000L > 20_000L) break
             }
         } finally {
@@ -594,8 +588,8 @@ fun PlayerScreen(
         (settings.showSkipButton || autoSkipEnabled) &&
         (controlsVisible || (skipPopupSince != null && positionSeconds - skipPopupSince!! <= 10.0) || autoSkipCountdown != null)
     var playbackSpeed by remember(title, episode) { mutableFloatStateOf(1f) }
-    val episodeRows = remember(episodes, episodeTitles, episodeThumbnails) {
-        episodes.distinct().sorted().map { AnimeEpisode(it, episodeTitles[it], episodeThumbnails[it]) }
+    val episodeRows = remember(orderedEpisodes, episodeTitles, episodeThumbnails) {
+        orderedEpisodes.map { AnimeEpisode(it, episodeTitles[it], episodeThumbnails[it]) }
     }
 
     LaunchedEffect(engine, engine?.hasEnded, settings.autoplayNextEpisode, prankActive) {
@@ -742,18 +736,6 @@ fun PlayerScreen(
         pausedLongEnough = true
     }
 
-    val focusRequester = remember { FocusRequester() }
-    var playerSurfaceFocused by remember { mutableStateOf(true) }
-    var playerHasFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(focusRequester) {
-        withFrameNanos { }
-        focusRequester.requestFocus()
-    }
-    LaunchedEffect(controlsVisible, isPipMode) {
-        if (!isPipMode && !controlsVisible && playerHasFocus && !playerSurfaceFocused) {
-            focusRequester.requestFocus()
-        }
-    }
     val bindingsState = rememberUpdatedState(settings.keyBindings)
     val shortcutState = rememberUpdatedState(
         PlayerShortcuts(
@@ -823,14 +805,7 @@ fun PlayerScreen(
     )
 
     val videoSurface: @Composable (Modifier) -> Unit = { surfaceModifier ->
-        engine?.videoFrame?.let { frame ->
-            Image(
-                bitmap = frame,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = surfaceModifier,
-            )
-        }
+        if (engine != null) VideoCanvas(engine.frames, surfaceModifier)
     }
 
     if (isPipMode && !prankActive) {
@@ -846,13 +821,22 @@ fun PlayerScreen(
         )
     }
 
+    // Keep the main focus target attached while hidden. Windows can deliver a key
+    // as soon as it shows the frame again, before a new focus effect would run.
     Box(
         Modifier.fillMaxSize().background(Color.Black)
             .pointerHoverIcon(if (controlsVisible && !prankActive) PointerIcon.Default else HiddenPlayerCursor)
-            .onPreviewKeyEvent { event ->
+            .playerInput(
+                windowKeys = windowKeys,
+                controlsVisible = controlsVisible,
+                revealControls = {
+                    controlsVisible = true
+                    pointerActivity++
+                },
+            ) { event, controlFocused ->
                 if (prankActive) {
                     true
-                } else if (handlePlayerShortcut(event, shortcutState.value, bindingsState.value, !playerSurfaceFocused)) {
+                } else if (handlePlayerShortcut(event, shortcutState.value, bindingsState.value, controlFocused)) {
                     controlsVisible = true
                     pointerActivity += 1
                     true
@@ -860,12 +844,6 @@ fun PlayerScreen(
                     false
                 }
             }
-            .focusRequester(focusRequester)
-            .onFocusChanged {
-                playerSurfaceFocused = it.isFocused
-                playerHasFocus = it.hasFocus
-            }
-            .focusable()
             // The mouse moving anywhere over the picture brings the chrome back. Desktop reports
             // movement as a Move event, which the pointer block below would otherwise miss.
             .onPointerEvent(PointerEventType.Move) {
@@ -890,7 +868,8 @@ fun PlayerScreen(
             }
         },
     ) {
-        if (!isPipMode) videoSurface(Modifier.fillMaxSize().clickable { focusRequester.requestFocus() })
+        if (isPipMode && !prankActive) return@Box
+        videoSurface(Modifier.fillMaxSize())
         var localPlaybackNotice by remember(playbackNotice) { mutableStateOf(playbackNotice) }
         LaunchedEffect(playbackNotice) {
             if (playbackNotice != null) {
@@ -903,7 +882,7 @@ fun PlayerScreen(
             ?: engine?.error
             ?: providerStatus
             ?: localPlaybackNotice
-            ?: engine?.takeIf { it.isLoading && it.videoFrame == null }?.let { "Buffering…" }
+            ?: engine?.takeIf { it.isLoading && !it.frames.hasFrame }?.let { "Buffering…" }
         if (notice != null && !prankActive) {
             Text(
                 notice,
@@ -1256,7 +1235,7 @@ internal fun PlayerPauseDetails(
             }
             if (!description.isNullOrBlank()) {
                 Text(
-                    description.replace(Regex("<[^>]*>"), "").trim(),
+                    description.replace(remember { Regex("<[^>]*>") }, "").trim(),
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 13.sp,
                     lineHeight = 19.sp,

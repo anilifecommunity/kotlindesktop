@@ -80,7 +80,7 @@ fun RecapSelectorDialog(
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Series synopsis", color = AniLifeColors.Foreground, fontWeight = FontWeight.SemiBold)
-                    Text(synopsis?.replace(Regex("<[^>]*>"), " ")?.replace(Regex("\\s+"), " ")?.trim()?.takeIf(String::isNotBlank) ?: "No synopsis available.", color = AniLifeColors.MutedForeground, fontSize = 13.sp)
+                    Text(synopsis?.replace(remember { Regex("<[^>]*>") }, " ")?.replace(remember { Regex("\\s+") }, " ")?.trim()?.takeIf(String::isNotBlank) ?: "No synopsis available.", color = AniLifeColors.MutedForeground, fontSize = 13.sp)
                     Text("YouTube recaps", color = AniLifeColors.Foreground, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
                     Text("Results are provided by YouTube and may not match this series. Select a video to play it.", color = AniLifeColors.MutedForeground, fontSize = 12.sp)
                     if (loading) {

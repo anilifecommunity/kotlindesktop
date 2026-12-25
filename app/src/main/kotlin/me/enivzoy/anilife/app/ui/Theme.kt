@@ -32,8 +32,9 @@ object AniLifeColors {
 
     fun update(settings: AppSettings) {
         if (appearance == settings) return
+        val cssChanged = appearance.themeCss != settings.themeCss
         appearance = settings
-        overrides = ThemeCss.parse(settings.themeCss).colors
+        if (cssChanged) overrides = ThemeCss.parse(settings.themeCss).colors
     }
 
     /** Looks up a raw token, used by surfaces that are not part of the Material scheme. */
@@ -63,8 +64,8 @@ object AniLifeColors {
     val PrimaryForeground get() = token("primary-foreground", 0xFF0A0F0A)
     val SurfaceVariant get() = themed("surface-variant", appearance.animeCardColor, 0xFF1A261A)
     val TextPrimary get() = Foreground
-    val Secondary get() = token("secondary", 0xFF1A261A)
-    val SecondaryForeground get() = token("secondary-foreground", 0xFFF8F8F8)
+    val Secondary get() = Color(ThemeCss.resolved(overrides, "secondary") ?: 0xFF1A261AL)
+    val SecondaryForeground get() = Color(ThemeCss.resolved(overrides, "secondary-foreground") ?: 0xFFF8F8F8L)
     val Accent get() = token("accent", 0xFF1A261A)
     val AccentForeground get() = token("accent-foreground", 0xFFF8F8F8)
     val Destructive get() = token("destructive", 0xFFF87171)

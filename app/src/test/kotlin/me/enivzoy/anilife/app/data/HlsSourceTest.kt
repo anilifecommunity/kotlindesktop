@@ -267,7 +267,7 @@ class HlsSourceTest {
     }
 
     @Test
-    fun resolvesAMediaPlaylistAndDownloadsSegmentsInOrder() = runBlocking {
+    fun resolvesAMediaPlaylistAndDownloadsSegmentsInOrder(): Unit = runBlocking {
         val source = HlsSource.validate("$base/media.m3u8", headers)
         assertEquals(SourceKind.HlsMedia, source.kind)
         assertEquals(2, source.playlist?.segments?.size)
@@ -341,7 +341,7 @@ class HlsSourceTest {
     }
 
     @Test
-    fun sendsProviderHeadersToPlaylistsAndSegments() = runBlocking {
+    fun sendsProviderHeadersToPlaylistsAndSegments(): Unit = runBlocking {
         val failure = assertFailsWith<SourceException> {
             HlsSource.validate("$base/media.m3u8", emptyMap())
         }
@@ -356,7 +356,7 @@ class HlsSourceTest {
     }
 
     @Test
-    fun decryptsAes128SegmentsWithTheSequenceIv() = runBlocking {
+    fun decryptsAes128SegmentsWithTheSequenceIv(): Unit = runBlocking {
         val source = HlsSource.validate("$base/encrypted.m3u8", headers)
         val playlist = assertNotNull(source.playlist)
         val output = Files.createTempFile("hls-aes", ".ts")

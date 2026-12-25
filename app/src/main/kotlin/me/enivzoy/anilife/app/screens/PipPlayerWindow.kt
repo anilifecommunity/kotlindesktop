@@ -4,8 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,9 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -44,6 +39,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import me.enivzoy.anilife.app.trayIcon
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.appTween
 
@@ -60,44 +56,36 @@ internal fun PipPlayerWindow(
     onPreviewKeyEvent: (KeyEvent, Boolean) -> Boolean,
 ) {
     var showControls by remember { mutableStateOf(false) }
-    var surfaceFocused by remember { mutableStateOf(true) }
-    var hasFocus by remember { mutableStateOf(false) }
-    val focusRequester = remember { FocusRequester() }
     val state = rememberWindowState(
         size = DpSize(400.dp, 225.dp),
         position = WindowPosition(Alignment.Center),
     )
+    val keys = remember { PlayerWindowKeys() }
     Window(
+        onPreviewKeyEvent = keys::preview,
         onCloseRequest = onClose,
         state = state,
+        title = "AniLife · Picture in picture",
+        icon = remember { trayIcon() },
         alwaysOnTop = true,
         undecorated = true,
         resizable = true,
         transparent = true,
-        onPreviewKeyEvent = { event -> onPreviewKeyEvent(event, !surfaceFocused) },
     ) {
         LaunchedEffect(Unit) {
             window.toFront()
-            focusRequester.requestFocus()
-        }
-        LaunchedEffect(showControls) {
-            if (!showControls && hasFocus && !surfaceFocused) focusRequester.requestFocus()
+            window.requestFocus()
         }
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = AniLifeColors.Background,
             modifier = Modifier.fillMaxSize()
-                .focusRequester(focusRequester)
-                .onFocusChanged {
-                    surfaceFocused = it.isFocused
-                    hasFocus = it.hasFocus
-                }
-                .focusable()
+                .playerInput(keys, showControls, { showControls = true }, onPreviewKeyEvent)
                 .onPointerEvent(PointerEventType.Enter) { showControls = true }
                 .onPointerEvent(PointerEventType.Exit) { showControls = false },
         ) {
             Box(Modifier.fillMaxSize()) {
-                videoSurface(Modifier.fillMaxSize().clickable { focusRequester.requestFocus() })
+                videoSurface(Modifier.fillMaxSize())
                 // invisible drag handle keeps the video unobstructed and mpv out of the move gesture
                 WindowDraggableArea(
                     modifier = Modifier.align(Alignment.TopCenter)

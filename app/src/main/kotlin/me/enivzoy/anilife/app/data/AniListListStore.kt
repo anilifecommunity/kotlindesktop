@@ -13,8 +13,11 @@ internal data class PendingAniListProgress(val anime: AnimeCard, val episode: In
 internal class AniListListStore(
     private val directory: File = appDataDirectory(),
 ) {
+    private val writer = CoalescingTaskWriter("anilist-list")
+
     fun read(userId: Long): List<AniListListEntry> {
         val file = listFile(userId)
+        writer.flush(file)
         if (!file.isFile) return emptyList()
         val properties = Properties().apply { file.inputStream().use(::load) }
         return properties.stringPropertyNames()
@@ -58,6 +61,16 @@ internal class AniListListStore(
     }
 
     fun write(userId: Long, entries: List<AniListListEntry>) {
+        val file = listFile(userId)
+        if (java.awt.EventQueue.isDispatchThread()) {
+            val snapshot = entries.toList()
+            writer.schedule(file) { writeEntries(file, snapshot) }
+        } else {
+            writer.writeNow(file) { writeEntries(file, entries) }
+        }
+    }
+
+    private fun writeEntries(file: File, entries: List<AniListListEntry>) {
         val properties = Properties()
         entries.forEach { entry ->
             val anime = entry.anime
@@ -87,7 +100,7 @@ internal class AniListListStore(
             put("score", entry.score)
             put("updatedAt", entry.updatedAt)
         }
-        writeProperties(listFile(userId), properties)
+        writeProperties(file, properties)
     }
 
     fun pendingProgress(userId: Long): Map<Long, PendingAniListProgress> {
