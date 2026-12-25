@@ -91,7 +91,8 @@ object ProxyRuntime {
             }
             is ProxyMode.Manual -> {
                 val proxy = newMode.proxy
-                Authenticator.setDefault(proxy.username?.let { user -> ProxyAuthenticator(user, proxy.password.orEmpty()) })
+                // SOCKS authentication happens in the bridge or the native download client.
+                Authenticator.setDefault(if (!proxy.isSocks && !proxy.username.isNullOrBlank()) ProxyAuthenticator else null)
                 if (proxy.isSocks) {
                     System.setProperty("socksProxyVersion", if (proxy.kind == ProxyKind.SOCKS4) "4" else "5")
                     socksBridgePort = SocksBridge.ensure(proxy) ?: 0
@@ -152,12 +153,13 @@ object ProxyRuntime {
     }
 }
 
-private class ProxyAuthenticator(
-    private val user: String,
-    private val password: String,
-) : Authenticator() {
+private object ProxyAuthenticator : Authenticator() {
     override fun getPasswordAuthentication(): PasswordAuthentication? {
-        if (requestorType != RequestorType.PROXY && requestorType != RequestorType.SERVER) return null
-        return PasswordAuthentication(user, password.toCharArray())
+        if (requestorType != RequestorType.PROXY) return null
+        val proxy = ProxyRuntime.rawProxy() ?: return null
+        if (proxy.kind != ProxyKind.HTTP || requestingPort != proxy.port ||
+            !proxy.host.equals(requestingHost, ignoreCase = true)
+        ) return null
+        return PasswordAuthentication(proxy.username ?: return null, proxy.password.orEmpty().toCharArray())
     }
 }
