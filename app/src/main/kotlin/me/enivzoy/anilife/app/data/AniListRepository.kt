@@ -284,6 +284,7 @@ class AniListRepository internal constructor(
         downloadRoot: java.nio.file.Path? = null,
         headers: Map<String, String> = emptyMap(),
         maxHeight: Int = Int.MAX_VALUE,
+        sourceFormat: String? = null,
         onProgress: ((Long, Long?, Float?) -> Unit)? = null,
     ): LocalEpisode {
         val matchedAnime = try {
@@ -307,6 +308,7 @@ class AniListRepository internal constructor(
             episodeTitle = episodeTitle,
             headers = headers,
             maxHeight = maxHeight,
+            sourceFormat = sourceFormat,
             onProgress = onProgress,
         ).also { downloads.addAll(listOf(it)) }
     }

@@ -13,6 +13,53 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WasmRuntimeRegressionTest {
+	@Test
+	fun simultaneousProviderCallbacksKeepTheirOwnCaches() {
+		val loader = WasmAnimeProviders()
+		val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+		val barrier = java.util.concurrent.CyclicBarrier(4)
+		val wat = """(component
+		  (import "anilili:provider/host@1.0.0" (instance ${'$'}host
+		    (export "cache-set" (func (param "key" string) (param "value" string) (param "ttl" u32)))))
+		  (core module ${'$'}mem (memory (export "memory") 1) (data (i32.const 0) "abcdefgh"))
+		  (core instance ${'$'}m (instantiate ${'$'}mem))
+		  (core func ${'$'}set (canon lower (func ${'$'}host "cache-set") (memory (core memory ${'$'}m "memory"))))
+		  (core module ${'$'}guest
+		    (import "" "set" (func ${'$'}set (param i32 i32 i32 i32 i32)))
+		    (func (export "write") (param i32)
+		      local.get 0 i32.const 1 i32.const 0 i32.const 1 i32.const 30 call ${'$'}set))
+		  (core instance ${'$'}i (instantiate ${'$'}guest (with "" (instance (export "set" (func ${'$'}set))))))
+		  (func (export "write") (param "index" u32) (canon lift (core func ${'$'}i "write")))
+		)"""
+		try {
+			ai.tegmentum.wasmtime4j.factory.WasmRuntimeFactory.create().createComponentEngine().use { engine ->
+				engine.compileComponent(wat.toByteArray(), "callback-test").use { component ->
+					val caches = List(4) { java.util.concurrent.ConcurrentHashMap<String, WasmAnimeProviders.CacheValue>() }
+					val firstClosed = java.util.concurrent.CountDownLatch(1)
+					val tasks = caches.mapIndexed { index, cache ->
+						workers.submit {
+							barrier.await(10, java.util.concurrent.TimeUnit.SECONDS)
+							loader.withInstance(component, emptySet(), cache) { instance ->
+								barrier.await(10, java.util.concurrent.TimeUnit.SECONDS)
+								instance.invoke("write", ai.tegmentum.wasmtime4j.wit.WitU32.ofUnsigned(index.toLong()))
+								barrier.await(10, java.util.concurrent.TimeUnit.SECONDS)
+								if (index != 0) {
+									check(firstClosed.await(10, java.util.concurrent.TimeUnit.SECONDS))
+									instance.invoke("write", ai.tegmentum.wasmtime4j.wit.WitU32.ofUnsigned(index + 4L))
+								}
+							}
+							if (index == 0) firstClosed.countDown()
+						}
+					}
+					tasks.forEach { it.get(40, java.util.concurrent.TimeUnit.SECONDS) }
+					assertEquals(listOf(setOf("a"), setOf("b", "f"), setOf("c", "g"), setOf("d", "h")), caches.map { it.keys.toSet() })
+				}
+			}
+		} finally {
+			workers.shutdownNow()
+		}
+	}
+
 	@BeforeTest
 	fun enableProviders() {
 		ExtensionIndexer.setProviderSystemEnabledForTests(true)

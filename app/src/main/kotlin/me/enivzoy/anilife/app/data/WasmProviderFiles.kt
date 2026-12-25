@@ -139,18 +139,27 @@ class WasmProviderFileStore(private val directory: Path = providerDirectory()) {
         Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), obj)
     }
 
-    private fun decodeProviderJson(source: Path): Path {
-        val text = Files.readString(source)
+    internal fun decodeProviderPayload(text: String): ByteArray {
         require(text.length <= MAX_PROVIDER_JSON_BYTES) { "Provider JSON must be at most 8 MiB." }
         val obj = Json.parseToJsonElement(text).jsonObject
         val data = obj["data"]?.jsonPrimitive?.content ?: error("Provider JSON is missing its data field.")
         require(data.length <= MAX_PROVIDER_BASE64_CHARS) { "Provider JSON data must decode to at most 4 MiB." }
         val bytes = runCatching { Base64.getDecoder().decode(data) }.getOrElse { error("Provider JSON data is not valid base64.") }
         require(bytes.size in WASM_HEADER_SIZE..MAX_PROVIDER_MODULE_BYTES) { "The decoded WebAssembly file must be between 8 bytes and 4 MiB." }
+        return bytes
+    }
+
+    private fun decodeProviderJson(source: Path): Path {
+        val bytes = decodeProviderPayload(Files.readString(source))
         val temp = Files.createTempFile("anilife-provider-", ".wasm")
-        Files.write(temp, bytes)
-        validateHeader(temp)
-        return temp
+        try {
+            Files.write(temp, bytes)
+            validateHeader(temp)
+            return temp
+        } catch (failure: Exception) {
+            Files.deleteIfExists(temp)
+            throw failure
+        }
     }
 
     suspend fun remove(module: ImportedWasmProvider) = withContext(Dispatchers.IO) {

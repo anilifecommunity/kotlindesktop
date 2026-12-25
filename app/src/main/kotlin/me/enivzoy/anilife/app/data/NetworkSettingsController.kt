@@ -1,6 +1,9 @@
 package me.enivzoy.anilife.app.data
 
 import com.sun.jna.platform.win32.Crypt32Util
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import me.enivzoy.anilife.core.net.DnsProvider
 import me.enivzoy.anilife.core.net.DnsRuntime
 import me.enivzoy.anilife.core.net.NetworkProxy
@@ -15,8 +18,24 @@ import java.nio.file.attribute.PosixFilePermission
 /** Proxy passwords are credentials, so they never go into settings.properties. */
 internal class ProxyCredentialStore(private val directory: File = portableUserDataDirectory()) {
     private val file = File(directory, "proxy-auth.bin")
+    private val writer = CoalescingTaskWriter("proxy-auth", delayMs = 400L)
+    private val edits = MutableStateFlow(0L)
+    val revision = edits.asStateFlow()
+
+    // The settings panel can disappear before its debounce expires. Let the app's
+    // file writer finish pending edits and signal the route observer without exposing the value.
+    fun savePassword(password: String) {
+        writer.schedule(file) { writePassword(password) }
+        edits.update { it + 1L }
+    }
 
     fun readPassword(): String {
+        writer.flush(file)
+        return readStoredPassword()
+    }
+
+    @Synchronized
+    private fun readStoredPassword(): String {
         if (!file.isFile) return ""
         return runCatching {
             val bytes = Files.readAllBytes(file.toPath())
@@ -25,7 +44,8 @@ internal class ProxyCredentialStore(private val directory: File = portableUserDa
         }.getOrDefault("")
     }
 
-    fun writePassword(password: String) {
+    @Synchronized
+    private fun writePassword(password: String) {
         if (password.isEmpty()) {
             clear()
             return
@@ -40,7 +60,7 @@ internal class ProxyCredentialStore(private val directory: File = portableUserDa
         }
     }
 
-    fun clear() {
+    private fun clear() {
         runCatching { file.delete() }
     }
 
@@ -94,7 +114,9 @@ internal object NetworkSettingsController {
         ProxyRuntime.apply(mode, fallbackOnly = settings.expProxyOnRateLimit)
     }
 
-    fun savePassword(password: String) = credentials.writePassword(password)
+    val passwordRevision = credentials.revision
+
+    fun savePassword(password: String) = credentials.savePassword(password)
 
     fun readPassword(): String = credentials.readPassword()
 

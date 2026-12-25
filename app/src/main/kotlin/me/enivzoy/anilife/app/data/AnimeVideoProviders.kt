@@ -330,19 +330,23 @@ class AnimeVideoProviders(
         onRemaining: (Int) -> Unit = {},
         onProviderFailures: (Int) -> Unit = {},
         preferAdultProviders: Boolean = adult,
+        downloadExclusions: DownloadSourceExclusions = DownloadSourceExclusions(),
     ): List<AnimeVideoSource> = withContext(Dispatchers.IO) {
+        val reload = refresh || (mode == ProviderSelectionMode.DOWNLOAD && downloadExclusions.needsRefresh)
         // Find More must continue from the providers already tried by autoplay.
         val cacheMode = if (mode == ProviderSelectionMode.DOWNLOAD) mode else ProviderSelectionMode.PLAYBACK
         val cacheKey = "$anilistId|$episode|$dub|$adult|$cacheMode|${language.orEmpty()}|${fallbackLanguage.orEmpty()}|${malId ?: 0}|${titles.distinct().joinToString("\u0001")}"
         val mutex = requestMutexes.computeIfAbsent("$anilistId|$episode|$dub|$adult|${malId ?: 0}") { Mutex() }
         mutex.withLock {
-            if (refresh) sourceCache.remove(cacheKey)
+            if (reload) sourceCache.remove(cacheKey)
             val cached = sourceCache[cacheKey]
             val fresh = cached?.takeIf { it.expiresAt > System.currentTimeMillis() }
             val cachedEnabled = fresh?.sources?.any { source ->
-                matchesRequestedAudio(source, dub) && serverPreferences().none { !it.enabled && it.matches(source) }
+                matchesRequestedAudio(source, dub) &&
+                    (mode != ProviderSelectionMode.DOWNLOAD || downloadExclusions.accepts(source)) &&
+                    serverPreferences().none { !it.enabled && it.matches(source) }
             } == true
-            if (!refresh && !findMore && fresh != null && cachedEnabled) return@withLock fresh.sources
+            if (!reload && !findMore && fresh != null && cachedEnabled) return@withLock fresh.sources
             val continueSearch = findMore || (fresh != null && !cachedEnabled)
             val attempted = if (continueSearch) cached?.attempted.orEmpty().toMutableSet() else mutableSetOf()
             val previousSources = if (continueSearch) fresh?.sources.orEmpty() else emptyList()
@@ -371,6 +375,7 @@ class AnimeVideoProviders(
                     onSource = onPlayable,
                     acceptSource = { source ->
                         isLikelyPlayableStream(source) && matchesRequestedAudio(source, dub) &&
+                            (mode != ProviderSelectionMode.DOWNLOAD || downloadExclusions.accepts(source)) &&
                             serverPreferences().none { !it.enabled && it.matches(source) }
                     },
                     onAttempt = { attempted += it.lowercase(); completed++ },
@@ -387,7 +392,7 @@ class AnimeVideoProviders(
                             title = title,
                             episode = episode,
                             dub = dub,
-                            refresh = refresh,
+                            refresh = reload,
                             language = language,
                             fallbackLanguage = fallbackLanguage,
                         )

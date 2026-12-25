@@ -389,6 +389,7 @@ private fun HomeContent(
             }
         }
         PageScrollbar(rememberScrollbarAdapter(listState), Modifier.align(Alignment.CenterEnd))
+        if (!caveMode) SpotifyShortcut(reader = false, modifier = Modifier.align(Alignment.TopEnd).padding(20.dp))
         val source = drag.source
         val target = drag.target
         if (source != null && target != null && source != target) {

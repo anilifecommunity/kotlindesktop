@@ -11,7 +11,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -31,12 +31,19 @@ internal fun isIndexStatusOk(body: String): Boolean = body.trim() == "OK"
 
 internal fun parseIndexAssets(body: String): List<IndexAsset> {
     val root = runCatching { Json.parseToJsonElement(body) as? JsonArray }.getOrNull() ?: return emptyList()
+    val allowedName = Regex("[A-Za-z0-9._-]+\\.(wasm|json|pb)")
     return root.mapNotNull { element ->
         val item = element as? JsonObject ?: return@mapNotNull null
-        val name = item["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-        if (!name.matches(Regex("[A-Za-z0-9._-]+\\.wasm"))) return@mapNotNull null
-        val url = item["download_url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("https://") }
+        val name = (item["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+        if (!allowedName.matches(name)) return@mapNotNull null
+        val url = (item["download_url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("https://") }
             ?: return@mapNotNull null
+        // A central catalog must come from this repository, even though manually supplied
+        // manga indexes can live on other HTTPS hosts.
+        if (name.endsWith(".pb") || name.endsWith(".json")) {
+            val rootUrl = "https://raw.githubusercontent.com/Enivzoy/extindex/"
+            if (url != "${rootUrl}main/data/$name" && url != "${rootUrl}refs/heads/main/data/$name") return@mapNotNull null
+        }
         IndexAsset(name, url)
     }
 }
@@ -65,6 +72,8 @@ object ExtensionIndexer {
     val enabled = mutableEnabled.asStateFlow()
     private val mutableChecked = MutableStateFlow(false)
     val checked = mutableChecked.asStateFlow()
+    private val mutableMangaIndexes = MutableStateFlow<List<IndexAsset>>(emptyList())
+    internal val mangaIndexes = mutableMangaIndexes.asStateFlow()
 
     @Volatile
     var isProviderSystemEnabled: Boolean = false
@@ -109,6 +118,7 @@ object ExtensionIndexer {
 
     private fun setEnabled(value: Boolean) {
         isProviderSystemEnabled = value
+        if (!value) mutableMangaIndexes.value = emptyList()
         mutableEnabled.value = value
     }
 
@@ -172,20 +182,26 @@ object ExtensionIndexer {
         if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) "java.exe" else "java"
 
     private fun downloadProviders() {
-        val assets = parseIndexAssets(getText(INDEX_URL, MAX_INDEX_BYTES))
+        val (indexes, assets) = parseIndexAssets(getText(INDEX_URL, MAX_INDEX_BYTES))
+            .partition { it.name.endsWith(".pb") }
+        // Publish metadata only. The opt-in reader loads a selected catalog on demand.
+        mutableMangaIndexes.value = indexes
         if (assets.isEmpty()) {
             ProviderLog.info("Extension index has no wasm assets")
             return
         }
-        val directory = WasmProviderFileStore().directory()
+        val store = WasmProviderFileStore()
+        val directory = store.directory()
         Files.createDirectories(directory)
         var downloaded = 0
         for (asset in assets) {
-            val target = directory.resolve(asset.name)
+            val json = asset.name.endsWith(".json")
+            val target = directory.resolve(if (json) asset.name.removeSuffix(".json") + ".wasm" else asset.name)
             if (Files.isRegularFile(target)) continue
             val temporary = Files.createTempFile(directory, ".${asset.name}-", ".part")
             try {
-                val bytes = getBytes(asset.url, MAX_PROVIDER_MODULE_BYTES)
+                val bytes = if (json) store.decodeProviderPayload(getText(asset.url, MAX_PROVIDER_JSON_BYTES))
+                    else getBytes(asset.url, MAX_PROVIDER_MODULE_BYTES)
                 require(bytes.size >= 8) { "Extension module is too short." }
                 require(isWasmModule(bytes)) { "Extension module has no WebAssembly header." }
                 Files.write(temporary, bytes)

@@ -99,7 +99,11 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.enivzoy.anilife.app.data.AccountService
 import me.enivzoy.anilife.app.data.AniListListStatus
 import me.enivzoy.anilife.app.data.AniListSync
@@ -188,8 +192,10 @@ fun ProfileScreen(
     val linked by TrackingAccount.linked.collectAsState()
     val entries by TrackingAccount.entries.collectAsState()
     val scope = rememberCoroutineScope()
-    var state by remember { mutableStateOf<ProfileState>(ProfileState.Loading) }
-    var error by remember { mutableStateOf<String?>(null) }
+    // Keep the dashboard through a failed refresh, but never across account changes.
+    var state by remember(identity?.provider, identity?.id) { mutableStateOf<ProfileState>(ProfileState.Loading) }
+    var error by remember(identity?.provider, identity?.id) { mutableStateOf<String?>(null) }
+    var refreshing by remember(identity?.provider, identity?.id) { mutableStateOf(false) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var tab by remember { mutableIntStateOf(0) }
     var tokenText by remember { mutableStateOf("") }
@@ -198,21 +204,37 @@ fun ProfileScreen(
 
     suspend fun loadProfile() {
         error = null
-        state = ProfileState.Loading
-        val current = TrackingAccount.identity.value
+        val current = identity
         if (current == null) {
             state = ProfileState.Unlinked
             return
         }
+        refreshing = state is ProfileState.Loaded
+        if (!refreshing) state = ProfileState.Loading
         try {
-            runCatching { TrackingAccount.refresh() }
-            state = ProfileState.Loaded(unifiedProfile(TrackingAccount.profile()))
+            try {
+                TrackingAccount.refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The profile endpoint can still succeed with the cached list.
+            }
+            currentCoroutineContext().ensureActive()
+            val profile = TrackingAccount.profile()
+            currentCoroutineContext().ensureActive()
+            check(profile.identity.provider == current.provider && profile.identity.id == current.id) {
+                "Account changed. Please retry."
+            }
+            state = ProfileState.Loaded(unifiedProfile(profile))
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Throwable) {
+        } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
             error = failure.message?.takeIf(String::isNotBlank)
                 ?: "Couldn't load your ${current.provider.label} profile."
-            state = ProfileState.Unlinked
+            if (state !is ProfileState.Loaded) state = ProfileState.Unlinked
+        } finally {
+            refreshing = false
         }
     }
 
@@ -235,11 +257,15 @@ fun ProfileScreen(
                 showTokenField = showTokenField,
                 connecting = connecting,
                 onAniList = {
-                    try {
-                        AniListSync.beginAuth()
-                        showTokenField = true
-                    } catch (failure: Throwable) {
-                        error = failure.message ?: "Couldn't open AniList sign-in."
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { AniListSync.beginAuth() }
+                            showTokenField = true
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "Couldn't open AniList sign-in."
+                        }
                     }
                 },
                 onAniListToken = {
@@ -291,6 +317,7 @@ fun ProfileScreen(
                 onOpenAnime = { anime ->
                     scope.launch {
                         val resolved = TrackingAccount.anilistIdFor(anime)
+                        currentCoroutineContext().ensureActive()
                         if (resolved != null) {
                             onOpenAnime(resolved)
                         } else {
@@ -298,16 +325,21 @@ fun ProfileScreen(
                         }
                     }
                 },
-                onRefresh = { reloadKey++ },
+                onRefresh = { if (!refreshing) reloadKey++ },
                 onOpenProfile = { url ->
-                    runCatching {
-                        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                            Desktop.getDesktop().browse(URI.create(url))
-                        } else {
-                            throw IllegalStateException("This system cannot open a browser.")
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                check(Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                                    "This system cannot open a browser."
+                                }
+                                Desktop.getDesktop().browse(URI.create(url))
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            error = failure.message ?: "Couldn't open the profile."
                         }
-                    }.onFailure { failure ->
-                        error = failure.message ?: "Couldn't open the profile."
                     }
                 },
                 onLogout = {
@@ -328,6 +360,9 @@ fun ProfileScreen(
                     }
                 },
             )
+        }
+        if (refreshing) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = AniLifeColors.Primary)
         }
     }
 }

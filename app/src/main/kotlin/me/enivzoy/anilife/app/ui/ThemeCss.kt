@@ -42,8 +42,8 @@ object ThemeCss {
         Token("input", "Input fields", "#FFFFFF26"),
         Token("primary", "Primary / buttons", "#87D66A"),
         Token("primary-foreground", "Text on primary", "#0A0F0A"),
-        Token("secondary", "Secondary", "#1A261A"),
-        Token("secondary-foreground", "Text on secondary", "#F8F8F8"),
+        Token("secondary", "Secondary buttons (Download and Recap)", "#1A261A"),
+        Token("secondary-foreground", "Text and icons on secondary buttons", "#F8F8F8"),
         Token("accent", "Accent", "#1A261A"),
         Token("accent-foreground", "Text on accent", "#F8F8F8"),
         Token("destructive", "Errors", "#F87171"),
@@ -64,6 +64,14 @@ object ThemeCss {
         Token("seekbar-top", "Seek bar top", "#333333"),
         Token("seekbar-bottom", "Seek bar bottom", "#111111"),
     )
+
+    // Older presets often define only the neutral palette. Use the same inheritance
+    // for runtime colors, the CSS preview and the color picker, without rewriting CSS.
+    internal fun resolved(colors: Map<String, Long>, name: String): Long? = colors[name] ?: when (name) {
+        "secondary" -> colors["muted"] ?: colors["card"]
+        "secondary-foreground" -> colors["foreground"]
+        else -> null
+    }
 
     @kotlinx.serialization.Serializable
     data class ColorPreset(val name: String, val description: String, val colors: Map<String, Long>)

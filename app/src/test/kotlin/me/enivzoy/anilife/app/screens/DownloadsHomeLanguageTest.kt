@@ -97,6 +97,28 @@ class DownloadsHomeLanguageTest {
 	}
 
 	@Test
+	@OptIn(ExperimentalTestApi::class)
+	fun emptyWatchedFilterHasFeedbackAndCanBeCleared() = runDesktopComposeUiTest(710, 420) {
+		val episode = LocalEpisode(AnimeCard(1, "Example"), 1.0, "sub", Path.of("example.mp4"), 100)
+		setContent {
+			AniLifeTheme(AppSettings()) {
+				DownloadsHome(
+					episodes = listOf(episode), downloadJobs = emptyList(), progressByAnime = emptyMap(),
+					downloadDirectory = null, localSeriesCovers = emptyMap(), onSettingsChange = {},
+					onPlaySeries = {}, onDeleteSeries = { _, _ -> }, onSelectAnime = {}, onAutoDetect = {},
+					onBrowse = {}, browseEnabled = true, onImportPortable = {}, onDirectDownload = {},
+					onUpscale = {}, upscaleEnabled = true, actionsEnabled = true, downloadsEnabled = true, audioTrack = "sub",
+					onAudioChange = {}, onClearFinishedDownloads = {},
+				)
+			}
+		}
+		onNodeWithText(UiText.DOWNLOAD_WATCHED.english).performMouseInput { click() }
+		onNodeWithText(String.format(Locale.ROOT, UiText.DOWNLOAD_NO_MATCHES.english, UiText.DOWNLOAD_WATCHED.english)).assertIsDisplayed()
+		onNodeWithText(UiText.ALL.english).performMouseInput { click() }
+		onNodeWithText("Example").assertIsDisplayed()
+	}
+
+	@Test
 	fun watchedFilterSurvivesLanguageChanges() {
 		val language = mutableStateOf(UiLanguage.ENGLISH)
 		var opened = 0

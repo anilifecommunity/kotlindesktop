@@ -1,10 +1,27 @@
 package me.enivzoy.anilife.app.data
 
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class NetworkSettingsControllerTest {
+    @Test
+    fun onlyEditsTriggerRefreshAndReopeningSeesPendingChanges(@TempDir root: Path) {
+        val store = ProxyCredentialStore(root.toFile())
+        assertEquals("", store.readPassword())
+        assertEquals(0L, store.revision.value)
+        store.savePassword("one")
+        store.savePassword("two")
+        assertEquals("two", ProxyCredentialStore(root.toFile()).readPassword())
+        assertEquals(2L, store.revision.value)
+        store.savePassword("")
+        assertEquals("", store.readPassword())
+        assertFalse(root.resolve("proxy-auth.bin").toFile().exists())
+    }
+
     @Test
     fun onlyRouteChangesTriggerNetworkReconfiguration() {
         val settings = AppSettings()

@@ -10,6 +10,20 @@ import kotlin.test.assertTrue
 
 class ThemeCssTest {
     @Test
+    fun secondaryActionsInheritThePresetUnlessExplicitlyOverridden() {
+        val mono = ThemeCss.colorPresets.single { it.name == "Mono" }
+        val css = ThemeCss.presetStylesheet(mono)
+        val colors = ThemeCss.parse(css).colors
+        assertEquals(colors["muted"], ThemeCss.resolved(colors, "secondary"))
+        assertEquals(colors["foreground"], ThemeCss.resolved(colors, "secondary-foreground"))
+        val custom = setToken(setToken(css, "secondary", "#764A97"), "secondary-foreground", "#FFFFDB")
+        val edited = ThemeCss.parse(custom).colors
+        assertEquals(0xFF764A97L, ThemeCss.resolved(edited, "secondary"))
+        assertEquals(0xFFFFFFDBL, ThemeCss.resolved(edited, "secondary-foreground"))
+        assertEquals(colors["primary"], edited["primary"])
+    }
+
+    @Test
     fun defaultStylesheetDefinesEveryToken() {
         val parsed = ThemeCss.parse(ThemeCss.defaultCss())
 
@@ -115,6 +129,13 @@ class ThemeCssTest {
 
         assertEquals("#FF0000", ThemeCss.parse(updated).colors["primary"]?.let { ThemeCss.toHex(it) })
         assertEquals(0xFF0A0F0AL, ThemeCss.parse(updated).colors["background"])
+    }
+
+    @Test
+    fun editingSecondaryPreservesAdjacentDeclarationsWithoutSemicolons() {
+        val css = "--secondary: #111111\n--secondary-foreground: #FAFAFA;\n--primary: #CC0088;"
+        val updated = setToken(css, "secondary", "#332211")
+        assertEquals(css.replace("#111111", "#332211;"), updated)
     }
 
     @Test

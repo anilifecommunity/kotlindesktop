@@ -5,6 +5,8 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,6 +71,7 @@ data class DownloadJob(
     val error: String? = null,
     val localEpisode: LocalEpisode? = null,
     val onDownloaded: ((DownloadJob, LocalEpisode) -> Unit)? = null,
+    val sourceFormat: String? = null,
 )
 
 internal fun downloadProgressFraction(downloaded: Long, total: Long?): Float =
@@ -122,7 +125,6 @@ class DownloadQueueManager(
 
     private val semaphore = Semaphore(concurrency.coerceAtLeast(1))
     private val handles = java.util.concurrent.ConcurrentHashMap<String, Job>()
-    private val transferDurations = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val retriesInFlight = mutableSetOf<String>()
     private val enqueueLock = Any()
 
@@ -142,8 +144,6 @@ class DownloadQueueManager(
         onDownloaded: ((DownloadJob, LocalEpisode) -> Unit)? = null,
     ): String {
         val effectiveRoot = downloadRoot ?: DirectMediaDownloader.defaultDownloadDirectory()
-        val rootKey = localDownloadPathKey(effectiveRoot)
-        val titleKey = title.trim().lowercase()
         val job = DownloadJob(
             title = title,
             episode = episode,
@@ -162,20 +162,26 @@ class DownloadQueueManager(
         synchronized(enqueueLock) {
             // Check and insert under the same lock: two callers must not both observe "no job"
             // and enqueue the same episode.
-            _jobs.value.firstOrNull { existing ->
-                (existing.status == DownloadStatus.Queued || existing.status == DownloadStatus.Running) &&
-                    existing.episode == episode &&
-                    existing.audio.equals(audio, ignoreCase = true) &&
-                    existing.title.trim().lowercase() == titleKey &&
-                    existing.downloadRoot?.let(::localDownloadPathKey) == rootKey
-            }?.let { return it.id }
+            activeDuplicate(job)?.let { return it.id }
             _jobs.update { it + job }
         }
         launchJob(job)
         return job.id
     }
 
-    private fun launchJob(job: DownloadJob) {
+    // Both enqueue and retry check the destination while holding enqueueLock.
+    private fun activeDuplicate(job: DownloadJob): DownloadJob? {
+        val root = job.downloadRoot?.let(::localDownloadPathKey)
+        val title = job.title.trim()
+        return _jobs.value.firstOrNull { other ->
+            other.id != job.id && (other.status == DownloadStatus.Queued || other.status == DownloadStatus.Running) &&
+                other.episode == job.episode && other.audio.equals(job.audio, ignoreCase = true) &&
+                other.title.trim().equals(title, ignoreCase = true) &&
+                other.downloadRoot?.let(::localDownloadPathKey) == root
+        }
+    }
+
+    private fun launchJob(job: DownloadJob, forceRefresh: Boolean = false) {
         val handle = scope.launch(start = CoroutineStart.LAZY) {
             semaphore.withPermit {
                 _jobs.update { list ->
@@ -187,17 +193,31 @@ class DownloadQueueManager(
                 }
                 if (_jobs.value.none { it.id == job.id && it.status == DownloadStatus.Running }) return@withPermit
                 val startedAt = System.nanoTime()
+                // Resolution can replace the initial provider before the very first byte.
+                var activeProvider: String? = null
                 try {
-                    val result = download(job)
+                    val (result, transferMs) = download(job, forceRefresh) { activeProvider = it }
+                    coroutineContext.ensureActive()
                     val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                    val transferMs = transferDurations.remove(job.id) ?: elapsedMs
-                    job.provider?.let { provider ->
+                    // downloadDirect already indexes its result. A custom runner only commits
+                    // the media file, so register it before exposing Done or notifying listeners.
+                    // Cave downloads have a separate store and pass a null repository.
+                    if (runner != null && repository != null) {
+                        try {
+                            withContext(Dispatchers.IO) { repository.addLocalEpisodes(listOf(result)) }
+                        } catch (failure: java.io.IOException) {
+                            // A folder scan can recover the entry. Do not re-download the file
+                            // or penalize the provider for a local index write failure.
+                            downloadLogger.warn(failure) { "Could not index completed download job=${job.id}" }
+                        }
+                    }
+                    activeProvider?.let { provider ->
                         job.anime?.let { anime ->
                             performance.recordDownload(
                                 seriesId = anime.id.toString(),
                                 providerId = provider,
                                 bytes = result.bytes,
-                                elapsedMs = transferMs,
+                                elapsedMs = transferMs ?: elapsedMs,
                                 isNsfw = adultProviderLookup(anime.isAdult, anime.genres),
                             )
                         }
@@ -230,7 +250,6 @@ class DownloadQueueManager(
                     }
                     throw e
                 } catch (t: Throwable) {
-                    transferDurations.remove(job.id)
                     if (!coroutineContext.isActive) {
                         _jobs.update { list ->
                             list.map {
@@ -239,7 +258,7 @@ class DownloadQueueManager(
                         }
                         coroutineContext.ensureActive()
                     }
-                    job.provider?.let { provider ->
+                    activeProvider?.let { provider ->
                         job.anime?.let { anime ->
                             performance.recordFailure(
                                 seriesId = anime.id.toString(),
@@ -296,9 +315,9 @@ class DownloadQueueManager(
     }
 
     // Sources are signed and expire, so every attempt resolves again instead of reusing the queued URL.
-    private suspend fun download(job: DownloadJob): LocalEpisode {
+    private suspend fun download(job: DownloadJob, forceRefresh: Boolean, onProvider: (String?) -> Unit): Pair<LocalEpisode, Long?> {
         val resolve = job.resolve
-        var exclusions = DownloadSourceExclusions()
+        var exclusions = DownloadSourceExclusions(forceRefresh = forceRefresh)
         var source = resolve?.invoke(exclusions)
         if (source == null && (resolve != null || job.url.isBlank())) {
             error("No enabled downloadable video source was found for this episode. Check Settings > Servers.")
@@ -308,6 +327,19 @@ class DownloadQueueManager(
             attempt++
             val url = source?.url ?: job.url
             val headers = source?.headers ?: job.headers
+            coroutineContext.ensureActive()
+            val provider = source?.provider ?: job.provider
+            val format = source?.format ?: job.sourceFormat
+            onProvider(provider)
+            if (source != null) {
+                _jobs.update { list ->
+                    list.map {
+                        if (it.id == job.id && it.status == DownloadStatus.Running) {
+                            it.copy(url = url, headers = headers, provider = provider, sourceFormat = format, downloaded = 0L, total = null, progressFraction = null)
+                        } else it
+                    }
+                }
+            }
             val reporter = DownloadProgressReporter { downloaded, total, fraction ->
                 _jobs.update { list ->
                     val index = list.indexOfFirst { it.id == job.id && it.status == DownloadStatus.Running }
@@ -323,7 +355,7 @@ class DownloadQueueManager(
             try {
                 val progress = reporter::report
                 val episode = if (runner != null) {
-                    runner.run(job, url, headers, progress)
+                    runner.run(job.copy(url = url, headers = headers, provider = provider, sourceFormat = format), url, headers, progress)
                 } else {
                     val downloader = requireNotNull(repository) { "No download runner is configured." }
                     downloader.downloadDirect(
@@ -334,11 +366,11 @@ class DownloadQueueManager(
                         downloadRoot = job.downloadRoot,
                         headers = headers,
                         maxHeight = job.maxHeight,
+                        sourceFormat = format,
                         onProgress = progress,
                     )
                 }
-                reporter.close()?.let { transferDurations[job.id] = it }
-                return episode
+                return episode to reporter.close()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 reporter.close()
                 throw cancelled
@@ -346,7 +378,7 @@ class DownloadQueueManager(
                 reporter.close()
                 val sourceFailure = failure.sourceException()
                 val retryable = sourceFailure?.reason?.retryWithFreshSource == true
-                if (source != null) ServerLog.warn("Download failed ${ServerLog.label(source)} attempt=$attempt reason=${sourceFailure?.reason ?: failure.javaClass.simpleName} http=${sourceFailure?.status ?: "n/a"} retryable=$retryable")
+                if (source != null) ServerLog.warn("Download failed ${ServerLog.label(source)} episode=${job.episode} attempt=$attempt reason=${sourceFailure?.reason ?: failure.javaClass.simpleName} http=${sourceFailure?.status ?: "n/a"} retryable=$retryable")
                 if (resolve == null || attempt >= MAX_SOURCE_ATTEMPTS || !retryable) throw failure
                 if (sourceFailure?.reason == SourceFailure.RateLimited) {
                     sourceFailure.retryAfterMillis?.takeIf { it > 0L }?.let { waitMillis ->
@@ -374,19 +406,6 @@ class DownloadQueueManager(
                     )
                 }
                 source = fresh
-                _jobs.update { list ->
-                    list.map {
-                        if (it.id == job.id) {
-                            it.copy(
-                                url = fresh.url,
-                                headers = fresh.headers,
-                                downloaded = 0L,
-                                total = null,
-                                progressFraction = null,
-                            )
-                        } else it
-                    }
-                }
             }
         }
     }
@@ -415,6 +434,7 @@ class DownloadQueueManager(
                 // attempts write the same destination and the last status wins arbitrarily.
                 handles[id]?.cancelAndJoin()
                 synchronized(enqueueLock) {
+                    if (activeDuplicate(job) != null) return@launch
                     handles.remove(id)
                     _jobs.update { list ->
                         list.map {
@@ -433,7 +453,7 @@ class DownloadQueueManager(
                     }
                 }
                 val fresh = _jobs.value.firstOrNull { it.id == id } ?: return@launch
-                launchJob(fresh)
+                launchJob(fresh, forceRefresh = true)
             } finally {
                 synchronized(enqueueLock) { retriesInFlight.remove(id) }
             }

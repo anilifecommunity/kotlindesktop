@@ -594,6 +594,7 @@ object DirectMediaDownloader {
         episodeTitle: String? = null,
         headers: Map<String, String> = emptyMap(),
         maxHeight: Int = Int.MAX_VALUE,
+        sourceFormat: String? = null,
         onProgress: ((Long, Long?, Float?) -> Unit)? = null,
     ): LocalEpisode =
         kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -607,12 +608,12 @@ object DirectMediaDownloader {
             require(!uri.host.isNullOrBlank()) { "The download URL must include a host name." }
             val extension = mediaExtension(trimmedUrl)
             if (extension.isNotEmpty() && extension !in videoExtensions) {
-                require(isStreamUrl(trimmedUrl)) {
+                require(isStreamUrl(trimmedUrl) || sourceFormat.equals("hls", true) || sourceFormat.equals("dash", true)) {
                     "The URL must point to a video file (.mp4, .mkv, .webm, .ts) or an HLS/DASH playlist."
                 }
             }
             if (extension.isEmpty() || extension !in videoExtensions) {
-                return@withContext downloadStream(trimmedUrl, headers, animeTitle, episode, audio, downloadRoot, anime, episodeTitle, maxHeight, onProgress)
+                return@withContext downloadStream(trimmedUrl, headers, animeTitle, episode, audio, downloadRoot, anime, episodeTitle, maxHeight, sourceFormat, onProgress)
             }
 
             val destination = directDestination(trimmedUrl, animeTitle, episode, episodeTitle, downloadRoot)
@@ -745,7 +746,8 @@ object DirectMediaDownloader {
     }
 
     private fun mediaExtension(url: String): String {
-        val remoteName = Path.of(runCatching { URI(url.trim()).path }.getOrNull().orEmpty()).fileName?.toString().orEmpty()
+        // Signed URL paths may contain characters that are illegal in a local Windows path.
+        val remoteName = runCatching { URI(url.trim()).path }.getOrNull().orEmpty().substringAfterLast('/')
         return remoteName.substringAfterLast('.', "")
             .takeIf { remoteName.contains('.') }
             ?.let { ".${it.lowercase()}" }
@@ -804,16 +806,16 @@ object DirectMediaDownloader {
         anime: AnimeCard?,
         episodeTitle: String?,
         maxHeight: Int,
+        sourceFormat: String?,
         onProgress: ((Long, Long?, Float?) -> Unit)?,
     ): LocalEpisode {
         // check the source before ffmpeg touches it, so an expired token is not reported as bad media
-        val validated = HlsSource.validate(url, headers, maxHeight)
+        val validated = HlsSource.validate(url, headers, maxHeight, sourceFormat)
         val destination = streamDestination(animeTitle, episode, episodeTitle, downloadRoot)
-        val temporary = File(destination.parentFile, "${destination.name}.${java.util.UUID.randomUUID()}.part")
-
         if (validated.kind == SourceKind.HlsMedia) {
-            return downloadHls(validated, headers, temporary, destination, downloadRoot, animeTitle, episode, audio, anime, episodeTitle, onProgress)
+            return downloadHls(validated, destination, downloadRoot, animeTitle, episode, audio, anime, episodeTitle, onProgress)
         }
+        val temporary = File(destination.parentFile, "${destination.name}.${java.util.UUID.randomUUID()}.part")
         val container = "matroska"
         val command = buildList {
             add(findFfmpeg() ?: error("FFmpeg wasn't found. Run setup or add ffmpeg to PATH."))
@@ -880,10 +882,8 @@ object DirectMediaDownloader {
     }
 
     // ffmpeg skips a failed hls segment and reports invalid data; fetching segments here keeps the episode whole
-    private suspend fun downloadHls(
+    internal suspend fun downloadHls(
         source: ValidatedSource,
-        headers: Map<String, String>,
-        temporary: File,
         destination: File,
         downloadRoot: Path,
         animeTitle: String,
@@ -894,6 +894,7 @@ object DirectMediaDownloader {
         onProgress: ((Long, Long?, Float?) -> Unit)?,
     ): LocalEpisode {
         val playlist = source.playlist ?: throw SourceException(SourceFailure.EmptyPlaylist)
+        val temporary = File(destination.parentFile, "${destination.name}.${java.util.UUID.randomUUID()}.part")
         val raw = File(
             destination.parentFile,
             "${destination.name}.${java.util.UUID.randomUUID()}.part." + if (playlist.isFragmented) "mp4" else "ts",
@@ -960,7 +961,7 @@ object DirectMediaDownloader {
     }
 
     internal fun isStreamUrl(url: String): Boolean =
-        listOf(".m3u8", ".mpd").any { url.contains(it, ignoreCase = true) }
+        HlsSource.looksLikePlaylist(url) || listOf(".m3u8", ".mpd").any { url.contains(it, ignoreCase = true) }
 
     private fun findFfmpeg(): String? = findTool(if (isWindows()) "ffmpeg.exe" else "ffmpeg")
 
@@ -1023,7 +1024,7 @@ object DirectMediaDownloader {
             append("  \"bannerUrl\": ${JsonPrimitive(anime?.banner ?: "")}\n")
             append("}\n")
         }
-        File(resourcesDir, "info.json").writeText(infoJson)
+        writeMetadata(resourcesDir.toPath().resolve("info.json"), infoJson)
         updateSavedLib(downloadRoot, anime ?: AnimeCard(id = stableId, title = animeTitle.trim()), episode)
         return LocalEpisode(
             anime = anime ?: AnimeCard(id = stableId, title = animeTitle.trim()),
@@ -1036,30 +1037,51 @@ object DirectMediaDownloader {
         )
     }
 
+    // Concurrent episodes share the root's index. Serialize the entire read/merge/write.
+    @Synchronized
     private fun updateSavedLib(root: Path, anime: AnimeCard, episode: Double) {
-        val libFile = root.resolve("saved.lib").toFile()
+        val file = root.resolve("saved.lib")
         try {
-            // Read existing entries
-            val existingEntries = if (libFile.exists()) {
-                val text = libFile.readText().trim()
-                if (text.startsWith("[") && text.endsWith("]")) {
-                    text.removePrefix("[").removeSuffix("]").split("},{")
-                        .map { it.trim().removePrefix("{").removeSuffix("}") }
-                        .filter { it.isNotBlank() }
-                        .map { "{\n  $it\n}" }
+            val text = if (Files.notExists(file)) "" else Files.readString(file).removePrefix("\uFEFF")
+            val entries = if (text.isBlank()) emptyList() else Json.parseToJsonElement(text).jsonArray
+            val merged = ArrayList<JsonElement>(entries.size + 1)
+            var previous: JsonObject? = null
+            var highestEpisode = episode
+            for (entry in entries) {
+                val obj = entry as? JsonObject
+                if (obj != null && (obj["id"] as? JsonPrimitive)?.content?.toLongOrNull() == anime.id) {
+                    previous = obj
+                    val saved = (obj["episodes"] as? JsonPrimitive)?.doubleOrNull
+                    if (saved != null && saved.isFinite()) highestEpisode = maxOf(highestEpisode, saved)
                 } else {
-                    emptyList()
+                    merged.add(entry)
                 }
-            } else {
-                emptyList()
             }
-            // Build entry for this anime
-            val entry = """{"id":${anime.id},"title":"${anime.title.replace("\"", "\\\\\"")}","cover":"${anime.cover ?: ""}","banner":"${anime.banner ?: ""}","episodes":$episode}"""
-            // Merge: update existing entry or add new
-            val merged = existingEntries.filterNot { it.contains("\"id\":${anime.id}") } + entry
-            libFile.writeText("[\n  ${merged.joinToString(",\n  ")}\n]")
-        } catch (_: Throwable) {
-            // Best effort
+            merged.add(JsonObject(previous.orEmpty() + mapOf(
+                "id" to JsonPrimitive(anime.id),
+                "title" to JsonPrimitive(anime.title),
+                "cover" to (anime.cover?.let { JsonPrimitive(it) } ?: previous?.get("cover") ?: JsonPrimitive("")),
+                "banner" to (anime.banner?.let { JsonPrimitive(it) } ?: previous?.get("banner") ?: JsonPrimitive("")),
+                "episodes" to JsonPrimitive(highestEpisode),
+            )))
+            writeMetadata(file, JsonArray(merged).toString())
+        } catch (failure: Exception) {
+            // Never discard an unreadable index or fail a completed transfer over an optional hint.
+            logger.warn { "Could not update saved.lib (${failure.javaClass.simpleName})." }
+        }
+    }
+
+    private fun writeMetadata(target: Path, text: String) {
+        val temp = Files.createTempFile(target.toAbsolutePath().parent, "anilife-", ".tmp")
+        try {
+            Files.writeString(temp, text)
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
         }
     }
 

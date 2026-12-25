@@ -127,9 +127,10 @@ internal object HlsSource {
         url: String,
         headers: Map<String, String>,
         maxHeight: Int = Int.MAX_VALUE,
+        sourceFormat: String? = null,
     ): ValidatedSource {
-        if (isDash(url)) return ValidatedSource(url, headers, SourceKind.Dash, "dash manifest")
-        if (looksLikePlaylist(url)) return validatePlaylist(URI(url), headers, maxHeight)
+        if (isDash(url) || sourceFormat.equals("dash", true)) return ValidatedSource(url, headers, SourceKind.Dash, "dash manifest")
+        if (looksLikePlaylist(url) || sourceFormat.equals("hls", true)) return validatePlaylist(URI(url), headers, maxHeight)
         val head = probeDirect(url, headers)
         // a tokenised cdn url often hides the manifest behind a path without .m3u8
         if (head.contains("#EXTM3U", ignoreCase = true)) {

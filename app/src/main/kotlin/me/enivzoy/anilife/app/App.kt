@@ -78,6 +78,13 @@ import me.enivzoy.anilife.app.screens.BrowseScreen
 import me.enivzoy.anilife.app.screens.AnimeWatchScreen
 import me.enivzoy.anilife.app.screens.CommandPalette
 import me.enivzoy.anilife.app.screens.DetailScreen
+import me.enivzoy.anilife.app.screens.MangaScreen
+import me.enivzoy.anilife.app.screens.LocalSuwayomi
+import me.enivzoy.anilife.app.screens.LocalSpotify
+import me.enivzoy.anilife.app.screens.SpotifyScreen
+import me.enivzoy.anilife.app.data.SpotifyController
+import me.enivzoy.anilife.app.screens.rememberSuwayomiRuntime
+import me.enivzoy.anilife.app.data.ExtensionIndexer
 import me.enivzoy.anilife.app.screens.DownloadsScreen
 import me.enivzoy.anilife.app.screens.HomeScreen
 import me.enivzoy.anilife.app.screens.LibraryScreen
@@ -193,7 +200,19 @@ fun AniLifeApp(
             delay(60_000)
         }
     }
-    CompositionLocalProvider(LocalUiLanguage provides effectiveUiLanguage(settings.uiLanguage)) {
+    val suwayomi = rememberSuwayomiRuntime()
+    val spotifyScope = rememberCoroutineScope()
+    val spotify = remember(spotifyScope) { SpotifyController(spotifyScope) }
+    val extensionsEnabled by ExtensionIndexer.enabled.collectAsState()
+    LaunchedEffect(settings.expManga, extensionsEnabled) {
+        if (!settings.expManga || !extensionsEnabled) suwayomi.stop()
+        else if (settings.mangaAutoStart) suwayomi.start(settings.mangaPort)
+    }
+    CompositionLocalProvider(
+        LocalUiLanguage provides effectiveUiLanguage(settings.uiLanguage),
+        LocalSuwayomi provides suwayomi,
+        LocalSpotify provides spotify,
+    ) {
         AniLifeAppContent(settingsStore, onPlayerFullscreen, playerWindow, onExitApplication)
     }
 }
@@ -1024,7 +1043,7 @@ private fun AniLifeAppContent(
                             titles = titles,
                             episode = episode,
                             dub = onlineAudio.equals("Dub", ignoreCase = true),
-                            refresh = exclusions.urls.isNotEmpty(),
+                            downloadExclusions = exclusions,
                             adult = me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
                             mode = me.enivzoy.anilife.app.data.ProviderSelectionMode.DOWNLOAD,
                             language = requestedLanguage,
@@ -1225,7 +1244,18 @@ private fun AniLifeAppContent(
                         onCheckForUpdates = { scope.launch { checkForUpdates(showUpToDate = true) } },
                         releaseNotifier = releaseNotifier,
                     )
-                    Screen.Providers -> ProvidersScreen(catalog = mediaProviders, settings = settings, onSettingsChange = ::updateSettings)
+                    Screen.Providers, Screen.MangaProviders -> ProvidersScreen(
+                        catalog = mediaProviders, settings = settings, onSettingsChange = ::updateSettings,
+                        startManga = target is Screen.MangaProviders,
+                    )
+                    is Screen.Manga -> MangaScreen(
+                        target.detail, settings, ::updateSettings, ::goBack,
+                        onProviders = { navigateTo(Screen.MangaProviders) },
+                        onReading = if (screen === target && !(isSillyMode && settings.caveIncognito)) {
+                            discordPresence::reportReading
+                        } else null,
+                    )
+                    Screen.Spotify -> SpotifyScreen()
                     Screen.Notifications -> NotificationsScreen(
                         store = stores.notices,
                         notifier = releaseNotifier,
@@ -1261,6 +1291,7 @@ private fun AniLifeAppContent(
                         upscaleQueue = upscaleQueue,
                     )
                     is Screen.Detail -> DetailScreen(
+                        onManga = { navigateTo(Screen.Manga(it)) },
                         repository = repository,
                         providers = animeVideoProviders,
                         id = target.id,
@@ -1561,7 +1592,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                                 if (privatePlayback) {
                                     Unit
                                 } else if (presence != null) {
-                                    discordPresence.show(presence)
+                                    if (screen is Screen.Player) discordPresence.show(presence)
                                 } else {
                                     // mpv reports an end-of-file and Compose disposes the old engine when
                                     // switching episodes. Don't flash idle unless we really left the player.

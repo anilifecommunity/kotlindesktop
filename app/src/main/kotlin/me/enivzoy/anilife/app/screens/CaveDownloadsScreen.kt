@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.sp
 import me.enivzoy.anilife.app.data.CaveDownloads
 import me.enivzoy.anilife.app.data.DownloadStatus
 import me.enivzoy.anilife.app.data.LocalEpisode
+import me.enivzoy.anilife.app.data.entryKey
 import me.enivzoy.anilife.app.ui.AniLifeColors
 
 @Composable
@@ -61,7 +62,7 @@ internal fun CaveDownloadsScreen(downloads: CaveDownloads, onPlay: (LocalEpisode
 			}
 		}
 		if (episodes.isNotEmpty()) item { Text("Saved episodes", color = AniLifeColors.Foreground, fontWeight = FontWeight.SemiBold) }
-		items(episodes, key = { "episode-${it.anime.id}-${it.episode}-${it.audio}" }) { episode ->
+		items(episodes, key = { "episode-${entryKey(it)}" }) { episode ->
 			Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
 				Column(Modifier.weight(1f)) {
 					Text(episode.anime.title, color = AniLifeColors.Foreground)

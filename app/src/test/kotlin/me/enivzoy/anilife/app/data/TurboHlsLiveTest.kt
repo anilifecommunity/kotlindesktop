@@ -3,6 +3,7 @@ package me.enivzoy.anilife.app.data
 import me.enivzoy.anilife.mpv.Event
 import me.enivzoy.anilife.mpv.Mpv
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -12,7 +13,7 @@ import kotlin.test.assertTrue
 class TurboHlsLiveTest {
     @Test
     fun downloadsHlsAndLoadsMergedFileInLibmpv() = runBlocking {
-        if (System.getenv("ANILIFE_LIVE_TEST") != "1") return@runBlocking
+        assumeTrue(System.getenv("ANILIFE_LIVE_TEST") == "1", "Opt in to HLS playback testing")
         val url = System.getenv("ANILIFE_HLS_TEST_URL")
             ?: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
         val root = Files.createTempDirectory("anilife-turbo-hls")
@@ -23,6 +24,7 @@ class TurboHlsLiveTest {
             audio = "sub",
             downloadRoot = root,
             maxHeight = 240,
+            sourceFormat = "hls",
         )
         val result = TurboDownloadRunner().run(job, url, emptyMap()) { _, _, _ -> }
         assertTrue(Files.isRegularFile(result.path), "expected a downloaded file at ${result.path}")
@@ -31,13 +33,10 @@ class TurboHlsLiveTest {
 
         val library = Mpv.defaultLibraryPath()
             ?: File(dependencyDirectory(), "mpv/libmpv-2.dll").takeIf(File::isFile)?.absolutePath
-        if (library == null || !File(library).isFile) {
-            println("libmpv not found; merged container not played")
-            return@runBlocking
-        }
+        assumeTrue(library != null && File(library).isFile, "libmpv is required to check playback")
         val events = CopyOnWriteArrayList<Event>()
         val mpv = Mpv(
-            libraryPath = library,
+            libraryPath = requireNotNull(library),
             initialOptions = listOf("vo" to "null", "ao" to "null", "pause" to "yes", "idle" to "yes"),
         )
         try {

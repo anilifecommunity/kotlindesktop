@@ -30,6 +30,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
@@ -237,6 +240,34 @@ fun parseAnimeColor(value: String?, fallback: Color = AniLifeColors.CardHover): 
             else -> fallback
         }
     }.getOrDefault(fallback)
+}
+
+// Bound each draw to an edge or a small corner. A full-size rounded stroke can
+// produce tiled pixels across a panel's interior on affected graphics backends.
+internal fun Modifier.edgeOutline(width: Dp, radius: Dp, color: Color, topOnly: Boolean = false) = drawWithCache {
+    val w = size.width
+    val h = size.height
+    val line = width.roundToPx().coerceAtLeast(1).toFloat()
+    val r = minOf(radius.toPx(), w / 2, h / 2)
+    val half = line / 2
+    val cornerSize = Size((2 * r - line).coerceAtLeast(0f), (2 * r - line).coerceAtLeast(0f))
+    val stroke = Stroke(line)
+    onDrawWithContent {
+        drawContent()
+        if (r <= half || color.alpha == 0f) return@onDrawWithContent
+        val bottom = if (topOnly) 0f else r
+        val sideHeight = (h - r - if (topOnly) line else r).coerceAtLeast(0f)
+        drawRect(color, Offset(r, 0f), Size(w - 2 * r, line))
+        drawRect(color, Offset(bottom, h - line), Size(w - 2 * bottom, line))
+        drawRect(color, Offset(0f, r), Size(line, sideHeight))
+        drawRect(color, Offset(w - line, r), Size(line, sideHeight))
+        drawArc(color, 180f, 90f, false, Offset(half, half), cornerSize, style = stroke)
+        drawArc(color, 270f, 90f, false, Offset(w - 2 * r + half, half), cornerSize, style = stroke)
+        if (!topOnly) {
+            drawArc(color, 90f, 90f, false, Offset(half, h - 2 * r + half), cornerSize, style = stroke)
+            drawArc(color, 0f, 90f, false, Offset(w - 2 * r + half, h - 2 * r + half), cornerSize, style = stroke)
+        }
+    }
 }
 
 @Composable

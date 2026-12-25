@@ -215,7 +215,10 @@ class AniListAndAniSkipEdgeCaseTest {
                       "relations": {
                         "edges": [
                           {"relationType": "SEQUEL", "node": {"id": 11, "type": "ANIME", "title": {"english": "Sequel"}}},
-                          {"relationType": "ADAPTATION", "node": {"id": 12, "type": "MANGA", "title": {"english": "Manga"}}}
+                          {"relationType": "SIDE_STORY", "node": {"id": 14, "type": "MANGA", "format": "ONE_SHOT", "title": {"english": "Extra"}}},
+                          {"relationType": "ADAPTATION", "node": {"id": 12, "type": "MANGA", "format": "MANGA", "synonyms":["Alias"], "title": {"english": "Manga", "romaji": "Original"}}},
+                          {"relationType": "ADAPTATION", "node": {"id": 15, "type": "MANGA", "format": "NOVEL", "title": {"english": "Novel"}}},
+                          {"relationType": "OTHER", "node": {"id": 16, "type": "MANGA", "format": "MANGA", "isAdult": true, "title": {"english": "Hidden"}}}
                         ]
                       },
                       "recommendations": {
@@ -248,6 +251,8 @@ class AniListAndAniSkipEdgeCaseTest {
             assertEquals("Line 1\nLine 2", detail.description)
             assertEquals(listOf("Madhouse"), detail.studios)
             assertEquals(listOf(11L), detail.relations.map { it.anime.id })
+            assertEquals(listOf("Manga", "Original", "Alias"), detail.mangaTitles)
+            assertEquals(listOf(12L), detail.mangaAdaptations.map { it.id })
             assertEquals(listOf(13L), detail.recommendations.map { it.id })
             assertEquals("Hero", detail.characters.single().name)
             assertEquals("VA Name", detail.characters.single().voiceActor)

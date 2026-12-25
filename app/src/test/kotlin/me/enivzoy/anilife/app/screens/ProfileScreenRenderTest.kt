@@ -93,8 +93,8 @@ class ProfileScreenRenderTest {
     fun heatmapSummariesPreserveCounts() {
         assertEquals("No streak yet · 0 active days", String.format(Locale.ROOT, UiText.PROFILE_NO_STREAK.english, 0))
         assertEquals("连续活动 2 天 · 活跃 12 天", String.format(Locale.ROOT, UiText.PROFILE_STREAK.chinese, 2, 12))
-        assertEquals("Mar 1, 2026 · 1 episode", String.format(Locale.ROOT, UiText.PROFILE_HEATMAP_ONE.english, "Mar 1, 2026", 1))
-        assertEquals("Mar 1, 2026 · 3 集", String.format(Locale.ROOT, UiText.PROFILE_HEATMAP_MANY.chinese, "Mar 1, 2026", 3))
+        assertEquals("Mar 1, 2026 · 1 title updated", String.format(Locale.ROOT, UiText.PROFILE_HEATMAP_ONE.english, "Mar 1, 2026", 1))
+        assertEquals("Mar 1, 2026 · 更新了 3 部作品", String.format(Locale.ROOT, UiText.PROFILE_HEATMAP_MANY.chinese, "Mar 1, 2026", 3))
     }
 
     @Test

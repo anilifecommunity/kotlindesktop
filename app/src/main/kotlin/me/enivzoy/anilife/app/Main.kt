@@ -79,6 +79,7 @@ import java.awt.Toolkit
 import java.awt.geom.AffineTransform
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.util.Properties
@@ -90,7 +91,7 @@ internal fun forwardedJvmProperties(properties: Properties): List<String> =
         .filter {
             it.startsWith("compose.") || it.startsWith("jpackage.") ||
                 it == "file.encoding" || it == "skiko.library.path" || it == "AniLife.mpv.library" ||
-                it == "anilife.ui.forceEnglish"
+                it == "anilife.ui.forceEnglish" || it == "skiko.renderApi"
         }
         .map { "-D$it=${properties.getProperty(it)}" }
 
@@ -103,6 +104,14 @@ private fun showcaseRequested(): Boolean =
 private fun skipSetup(): Boolean =
     System.getProperty("anilife.skipSetup") == "true" ||
         System.getenv("ANILIFE_SKIP_SETUP") == "1"
+
+// Skiko reads its renderer when the first Compose surface is created. Respect
+// explicit launch overrides and keep mpv's video decoding preference independent.
+internal fun configureUiRenderer(enabled: Boolean, properties: Properties, environmentApi: String?) {
+    if (enabled && environmentApi.isNullOrBlank() && properties.getProperty("skiko.renderApi").isNullOrBlank()) {
+        properties.setProperty("skiko.renderApi", "SOFTWARE_COMPAT")
+    }
+}
 
 fun main() {
     val instance = if (System.getenv("ANILIFE_ALLOW_MULTIPLE") == "1") {
@@ -137,6 +146,7 @@ fun main() {
     }
     val settingsStore = AppSettingsStore()
     val startupSettings = settingsStore.settings.value
+    configureUiRenderer(startupSettings.softwareUiRendering, System.getProperties(), System.getenv("SKIKO_RENDER_API"))
     NetworkSettingsController.prepare(startupSettings)
     DiagnosticLogging.syncWith(settingsStore.settings.value)
     DiagnosticLogging.logSessionContext(settingsStore.settings.value, Updater.currentVersion())
@@ -193,10 +203,13 @@ fun main() {
     }
     LaunchedEffect(settingsStore) {
         var first = true
-        settingsStore.settings.distinctUntilChanged(NetworkSettingsController::sameNetwork).collectLatest { current ->
+        combine(
+            settingsStore.settings.distinctUntilChanged(NetworkSettingsController::sameNetwork),
+            NetworkSettingsController.passwordRevision,
+        ) { settings, revision -> settings to revision }.collectLatest { (current, revision) ->
             val initial = first
             first = false
-            if (initial && NetworkSettingsController.sameNetwork(startupSettings, current)) return@collectLatest
+            if (initial && revision == 0L && NetworkSettingsController.sameNetwork(startupSettings, current)) return@collectLatest
             delay(400)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 NetworkSettingsController.apply(current)

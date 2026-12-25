@@ -19,6 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -213,13 +217,8 @@ fun ThemeEditor(
         Text(uiText(UiText.THEME_EDITOR_TOKENS), color = AniLifeColors.Foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         TokenGrid(parsed.colors) { token ->
             onEditStarted()
-            val current = draft.trimEnd()
-            val line = "  --${token.name}: ${token.default};"
-            draft = if (current.endsWith("}")) {
-                current.dropLast(1).trimEnd() + "\n$line\n}"
-            } else {
-                "$current\n$line"
-            }
+            val value = ThemeCss.resolved(parsed.colors, token.name)?.let(ThemeCss::toHex) ?: token.default
+            draft = setToken(draft, token.name, value)
             dirty = true
         }
 
@@ -330,7 +329,8 @@ fun ThemeEditor(
  * one and appending it otherwise.
  */
 internal fun setToken(css: String, name: String, value: String): String {
-    val pattern = Regex("(^\\s*)--${Regex.escape(name)}\\s*:\\s*[^;]*;", RegexOption.MULTILINE)
+    // The parser accepts lines without semicolons. Never consume the next declaration.
+    val pattern = Regex("(?im)^([ \\t]*)--${Regex.escape(name)}[ \\t]*:[ \\t]*[^;\\r\\n/]*;?")
     val trimmed = css.trimEnd()
     if (pattern.containsMatchIn(trimmed)) {
         return pattern.replace(trimmed) { match -> "${match.groupValues[1]}--$name: $value;" }
@@ -354,7 +354,7 @@ private fun TokenGrid(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         ThemeCss.tokens.forEach { token ->
-            val argb = overrides[token.name] ?: ThemeCss.colorOf(token.default) ?: 0xFF000000
+            val argb = ThemeCss.resolved(overrides, token.name) ?: ThemeCss.colorOf(token.default) ?: 0xFF000000
             Row(
                 Modifier.clip(RoundedCornerShape(8.dp))
                     .background(AniLifeColors.Muted)
@@ -370,10 +370,11 @@ private fun TokenGrid(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ThemePreview(parsed: ThemeCss.Parsed) {
+internal fun ThemePreview(parsed: ThemeCss.Parsed) {
     fun token(name: String, fallback: Long = 0xFF000000) =
-        ThemeCss.color(parsed.colors[name] ?: fallback)
+        ThemeCss.color(ThemeCss.resolved(parsed.colors, name) ?: fallback)
 
     Column(
         Modifier.fillMaxWidth()
@@ -422,6 +423,27 @@ private fun ThemePreview(parsed: ThemeCss.Parsed) {
                 )
             }
             Spacer(Modifier.width(2.dp))
+        }
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val ink = token("secondary-foreground", 0xFFF8F8F8)
+            for ((label, icon) in listOf(UiText.DOWNLOAD_ACTION to Icons.Rounded.Download, UiText.DETAIL_RECAP to Icons.Rounded.VideoLibrary)) {
+                Row(
+                    Modifier.clip(CircleShape).background(token("secondary", 0xFF1A261A))
+                        .border(1.dp, token("border", 0x1AFFFFFF), CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(icon, null, tint = ink, modifier = Modifier.size(15.dp))
+                    Text(uiText(label), color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Text("--secondary  /  --secondary-foreground", color = token("foreground", 0xFFF8F8F8),
+                fontSize = 11.sp, modifier = Modifier.padding(vertical = 7.dp))
         }
 
         Row(

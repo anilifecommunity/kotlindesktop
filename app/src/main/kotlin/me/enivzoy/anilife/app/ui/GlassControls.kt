@@ -178,6 +178,8 @@ fun GlassButton(
     leadingIcon: ImageVector? = null,
     compact: Boolean = false,
     shape: Shape = GlassShapes.control,
+    containerColor: Color? = null,
+    foregroundColor: Color? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -190,6 +192,7 @@ fun GlassButton(
     }
     val filled = isGlassTheme && accent && !danger
     val contentColor = when {
+        foregroundColor != null -> foregroundColor
         !enabled -> AniLifeColors.MutedForeground
         danger -> AniLifeColors.Destructive
         filled -> AniLifeColors.PrimaryForeground
@@ -206,7 +209,16 @@ fun GlassButton(
                 accent = glow,
                 interactionSource = interaction,
             )
-            .then(if (filled) Modifier.background(AniLifeColors.Primary.copy(alpha = 0.72f), shape) else Modifier)
+            .then(when {
+                containerColor != null -> {
+                    val opacity = if (!isGlassTheme) 1f else if (accent) 0.82f else 0.54f
+                    Modifier.background(containerColor.copy(alpha = containerColor.alpha * opacity), shape)
+                        .background(contentColor.copy(alpha = if (hovered && enabled) 0.08f else 0f), shape)
+                        .then(if (isGlassTheme) Modifier else Modifier.border(1.dp, AniLifeColors.Border, shape))
+                }
+                filled -> Modifier.background(AniLifeColors.Primary.copy(alpha = 0.72f), shape)
+                else -> Modifier
+            })
             .clickable(
                 interactionSource = interaction,
                 indication = null,

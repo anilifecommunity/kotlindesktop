@@ -24,7 +24,8 @@ class TurboDownloadRunnerTest {
         val payload = ByteArray(512 * 1024) { (it % 251).toByte() }
         val seen = mutableListOf<String>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.executor = Executors.newCachedThreadPool()
+        val executor = Executors.newCachedThreadPool()
+        server.executor = executor
         server.createContext("/episode.mp4") { exchange ->
             synchronized(seen) {
                 seen += exchange.requestHeaders.getFirst("Referer").orEmpty()
@@ -74,6 +75,7 @@ class TurboDownloadRunnerTest {
             assertTrue(lastFraction!! in 0f..1f)
         } finally {
             server.stop(0)
+            executor.shutdownNow()
         }
     }
 }

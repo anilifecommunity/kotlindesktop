@@ -82,13 +82,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
@@ -187,6 +187,7 @@ import me.enivzoy.anilife.app.ui.caveIcon
 import me.enivzoy.anilife.app.ui.englishOverrideEnabled
 import me.enivzoy.anilife.app.ui.fetchRemoteTheme
 import me.enivzoy.anilife.app.ui.glassSurface
+import me.enivzoy.anilife.app.ui.edgeOutline
 import me.enivzoy.anilife.app.ui.theme.LocalAppearance
 import me.enivzoy.anilife.app.ui.theme.ScrollAnimationDuration
 import me.enivzoy.anilife.app.ui.theme.ScrollbarVisibility
@@ -306,7 +307,7 @@ internal fun SettingsScreen(
                                     } else {
                                         val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
                                         Modifier.clip(shape).background(AniLifeColors.SettingsPanel)
-                                            .border(1.dp, AniLifeColors.SettingsBorder, shape)
+                                            .edgeOutline(1.dp, 18.dp, AniLifeColors.SettingsBorder, topOnly = true)
                                     },
                                 )
                                 .verticalScroll(settingsScrollState)
@@ -479,6 +480,7 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("DNS provider", SettingsPage.App, "network cloudflare google quad9 dns over https privacy", UiText.DNS_PROVIDER),
     SettingSearchEntry("Proxy", SettingsPage.App, "network socks4 socks5 http proxy rate limit", UiText.PROXY),
     SettingSearchEntry("Menu Ambience", SettingsPage.App, "experimental relaxing music background soundtrack", UiText.APP_AMBIENCE),
+    SettingSearchEntry("Manga", SettingsPage.App, "experimental reader suwayomi extensions web novels light novels webnovels lightnovels", UiText.MANGA),
     SettingSearchEntry("Interface language", SettingsPage.App, "experimental chinese english translation preview", UiText.INTERFACE_LANGUAGE),
     SettingSearchEntry("Playback version", SettingsPage.Player, "audio sub dubbed language track", UiText.SETTINGS_SEARCH_PLAYBACK),
     SettingSearchEntry("Resume where you left off", SettingsPage.Player, "continue progress resume", UiText.RECOMMENDED_RESUME),
@@ -492,6 +494,7 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("Player volume", SettingsPage.Player, "audio sound volume", UiText.SETTINGS_SEARCH_VOLUME),
     SettingSearchEntry("Keyboard shortcuts", SettingsPage.Player, "keys binding rebind shortcuts pause seek volume fullscreen", UiText.ABOUT_SHORTCUT_HEADING),
     SettingSearchEntry("GPU acceleration", SettingsPage.Player, "hardware decoding gpu graphics card cpu decoder performance", UiText.SETTING_GPU),
+    SettingSearchEntry("Software UI rendering", SettingsPage.Appearance, "graphics gpu checkerboard stripes artifacts glitches compatibility", UiText.APPEARANCE_SOFTWARE_UI),
     SettingSearchEntry("Extended mpv buffering", SettingsPage.Player, "stream cache reconnect memory buffering", UiText.SETTING_MPV_BUFFER),
     SettingSearchEntry("Screen fade transitions", SettingsPage.Appearance, "animation transitions cut instant gpu", UiText.APPEARANCE_FADE),
     SettingSearchEntry("Stable scroll keys", SettingsPage.Appearance, "list keys poster grid scrolling performance", UiText.APPEARANCE_SCROLL_KEYS),
@@ -2359,6 +2362,14 @@ internal fun AppearanceSettings(
             }
         }
         SettingsRow(
+            uiText(UiText.APPEARANCE_SOFTWARE_UI),
+            uiText(UiText.APPEARANCE_SOFTWARE_UI_HELP),
+        ) {
+            SettingsSwitch(settings.softwareUiRendering) { enabled ->
+                onSettingsChange { it.copy(softwareUiRendering = enabled) }
+            }
+        }
+        SettingsRow(
             uiText(UiText.APPEARANCE_SCROLL_KEYS),
             uiText(UiText.APPEARANCE_SCROLL_KEYS_HELP),
         ) {
@@ -2975,6 +2986,11 @@ private fun AppSettingsPage(
             )
         }
         if (englishOverrideEnabled()) SettingsNote(uiText(UiText.LANGUAGE_FORCED))
+        ExperimentalRow(uiText(UiText.MANGA), uiText(UiText.MANGA_HELP), settings.expManga) { enabled ->
+            onSettingsChange { it.copy(expManga = enabled) }
+        }
+        ExperimentalRow(uiText(UiText.WEB_NOVELS), uiText(UiText.NOVEL_PLANNED), false, enabled = false) {}
+        ExperimentalRow(uiText(UiText.LIGHT_NOVELS), uiText(UiText.NOVEL_PLANNED), false, enabled = false) {}
         ExperimentalRow(
             title = uiText(UiText.APP_AMBIENCE),
             description = uiText(UiText.APP_AMBIENCE_HELP),
@@ -3012,21 +3028,6 @@ private fun AppSettingsPage(
                 proxyPassword = withContext(Dispatchers.IO) { NetworkSettingsController.readPassword() }
                 proxyPasswordLoaded = true
             }
-            LaunchedEffect(
-                proxyPassword,
-                proxyPasswordLoaded,
-                settings.proxyKind,
-                settings.proxyHost,
-                settings.proxyPort,
-                settings.proxyUsername,
-            ) {
-                if (!proxyPasswordLoaded) return@LaunchedEffect
-                delay(400)
-                withContext(Dispatchers.IO) {
-                    NetworkSettingsController.savePassword(proxyPassword)
-                    NetworkSettingsController.apply(settings)
-                }
-            }
             SettingsRow(uiText(UiText.PROXY_TYPE)) {
                 SettingsDropdown(
                     choices = listOf("socks5" to "SOCKS5", "socks4" to "SOCKS4", "http" to "HTTP"),
@@ -3043,16 +3044,23 @@ private fun AppSettingsPage(
                 )
             }
             SettingsRow(uiText(UiText.PROXY_PORT)) {
+                var draft by remember(settings.proxyPort) { mutableStateOf(settings.proxyPort.toString()) }
                 OutlinedTextField(
-                    value = settings.proxyPort.toString(),
+                    value = draft,
                     onValueChange = { value ->
-                        value.filter(Char::isDigit).toIntOrNull()?.let { port ->
-                            onSettingsChange { it.copy(proxyPort = port.coerceIn(1, 65535)) }
+                        val digits = value.filter(Char::isDigit)
+                        val port = digits.toIntOrNull()
+                        if (digits.isEmpty()) draft = ""
+                        else if (port != null && port in 1..65535) {
+                            draft = digits
+                            onSettingsChange { it.copy(proxyPort = port) }
                         }
                     },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.width(120.dp),
+                    modifier = Modifier.width(120.dp).onFocusChanged {
+                        if (!it.isFocused) draft = settings.proxyPort.toString()
+                    },
                 )
             }
             SettingsRow(uiText(UiText.PROXY_USERNAME)) {
@@ -3066,7 +3074,13 @@ private fun AppSettingsPage(
             SettingsRow(uiText(UiText.PROXY_PASSWORD)) {
                 OutlinedTextField(
                     value = proxyPassword,
-                    onValueChange = { value -> proxyPassword = value },
+                    enabled = proxyPasswordLoaded,
+                    onValueChange = { value ->
+                        if (value != proxyPassword) {
+                            proxyPassword = value
+                            NetworkSettingsController.savePassword(value)
+                        }
+                    },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.width(240.dp),

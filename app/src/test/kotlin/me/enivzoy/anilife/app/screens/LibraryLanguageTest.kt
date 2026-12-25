@@ -77,16 +77,16 @@ class LibraryLanguageTest {
 	fun accountFilterSurvivesLanguageSwitch() {
 		val provider = AccountService.ANI_LIST
 		val identity = TrackingIdentity(provider, 1, "100% User", null, null, null, "", TrackingScoreScale(10.0, 1.0, "10"))
-		val entries = listOf(
+		val entries = mutableStateOf(listOf(
 			TrackingEntry(provider, 1, AnimeCard(123, "Watching title"), AniListListStatus.CURRENT, 0, 0.0, 0),
 			TrackingEntry(provider, 2, AnimeCard(456, "Planning title"), AniListListStatus.PLANNING, 0, 0.0, 0),
-		)
+		))
 		val language = mutableStateOf(UiLanguage.ENGLISH)
 		var opened: Long? = null
 		val scene = ImageComposeScene(900, 700, Density(1f)) {
 			CompositionLocalProvider(LocalUiLanguage provides language.value) {
 				AniLifeTheme(AppSettings()) {
-					AccountLibrary(entries, identity, null, false, emptySet(), { opened = it }, {})
+					AccountLibrary(entries.value, identity, null, false, emptySet(), { opened = it }, {})
 				}
 			}
 		}
@@ -105,6 +105,14 @@ class LibraryLanguageTest {
 			scene.sendPointerEvent(PointerEventType.Press, Offset(90f, 220f))
 			scene.sendPointerEvent(PointerEventType.Release, Offset(90f, 220f))
 			assertEquals(456L, opened)
+			// Editing the final Planning title removes its chip. All must become active.
+			opened = null
+			entries.value = entries.value.take(1)
+			Snapshot.sendApplyNotifications()
+			for (frame in 17..22) scene.render(frame * 50_000_000L)
+			scene.sendPointerEvent(PointerEventType.Press, Offset(90f, 220f))
+			scene.sendPointerEvent(PointerEventType.Release, Offset(90f, 220f))
+			assertEquals(123L, opened)
 		} finally {
 			scene.close()
 		}

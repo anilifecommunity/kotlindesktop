@@ -43,10 +43,10 @@ import androidx.compose.ui.unit.sp
 import me.enivzoy.anilife.app.data.BrowserGrid
 import me.enivzoy.anilife.app.data.ImportedProviderState
 import me.enivzoy.anilife.app.data.ImportedProviderStatus
+import me.enivzoy.anilife.app.data.ImportedWasmProvider
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.app.ui.uiText
-import java.nio.file.Path
 
 private fun providerStateText(state: ImportedProviderState): UiText = when (state) {
 	ImportedProviderState.Ready -> UiText.PROVIDER_READY
@@ -59,16 +59,22 @@ internal fun filterProviders(providers: List<ImportedProviderStatus>, query: Str
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ProviderBrowser(providers: List<ImportedProviderStatus>, gridDensity: String, onGridChange: (String) -> Unit, onRemove: (ImportedProviderStatus) -> Unit) {
+internal fun ProviderBrowser(
+	providers: List<ImportedProviderStatus>,
+	gridDensity: String,
+	onGridChange: (String) -> Unit,
+	onRemove: (ImportedProviderStatus) -> Unit,
+	removeEnabled: Boolean = true,
+) {
 	var query by remember { mutableStateOf("") }
 	var filter by remember { mutableStateOf("all") }
 	var page by remember { mutableIntStateOf(0) }
-	var selected by remember { mutableStateOf<Path?>(null) }
+	var selected by remember { mutableStateOf<ImportedWasmProvider?>(null) }
 	var confirming by remember { mutableStateOf(false) }
 	val state = ImportedProviderState.entries.firstOrNull { it.name == filter }
 	val filtered = remember(providers, query, state) { filterProviders(providers, query, state) }
 	val density = BrowserGrid.parse(gridDensity)
-	val selectedItem = providers.firstOrNull { it.module.path == selected }
+	val selectedItem = providers.firstOrNull { it.module == selected }
 
 	Text(uiText(UiText.PROVIDER_INSTALLED_COUNT, providers.size), color = AniLifeColors.Foreground, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
 	Text(uiText(UiText.PROVIDER_VALIDATION_HELP), color = AniLifeColors.MutedForeground, fontSize = 12.sp)
@@ -93,14 +99,15 @@ internal fun ProviderBrowser(providers: List<ImportedProviderStatus>, gridDensit
 			filtered.drop(currentPage * pageSize).take(pageSize).chunked(columns).forEach { row ->
 				Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
 					row.forEach { status ->
+						val inspectLabel = uiText(UiText.PROVIDER_INSPECT, status.module.name)
 						Column(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.SettingsControl)
 							.border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp))
+							.clickable(role = Role.Button, onClickLabel = inspectLabel) { selected = status.module; confirming = false }
 							.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
 							Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
 								Text(status.module.name, color = AniLifeColors.Foreground, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-								val inspectLabel = uiText(UiText.PROVIDER_INSPECT, status.module.name)
-								Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClickLabel = inspectLabel) { selected = status.module.path; confirming = false }, contentAlignment = Alignment.Center) {
-									Icon(Icons.Outlined.Info, contentDescription = inspectLabel, tint = AniLifeColors.MutedForeground, modifier = Modifier.size(16.dp))
+								Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+									Icon(Icons.Outlined.Info, contentDescription = null, tint = AniLifeColors.MutedForeground, modifier = Modifier.size(16.dp))
 								}
 							}
 							Text(uiText(UiText.PROVIDER_IMPORTED_SIZE, status.module.sizeBytes / 1024), color = AniLifeColors.MutedForeground, fontSize = 11.sp)
@@ -138,11 +145,11 @@ internal fun ProviderBrowser(providers: List<ImportedProviderStatus>, gridDensit
 				if (confirming) {
 					Text(uiText(UiText.PROVIDER_REMOVE_CONFIRM), color = AniLifeColors.Foreground, fontSize = 12.sp)
 					Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-						SettingsButton(uiText(UiText.PROVIDER_CONFIRM_REMOVE)) { onRemove(selectedItem); selected = null; confirming = false }
+						SettingsButton(uiText(UiText.PROVIDER_CONFIRM_REMOVE), enabled = removeEnabled) { onRemove(selectedItem); selected = null; confirming = false }
 						SettingsButton(uiText(UiText.CANCEL)) { confirming = false }
 					}
 				} else {
-					SettingsButton(uiText(UiText.PROVIDER_REMOVE)) { confirming = true }
+					SettingsButton(uiText(UiText.PROVIDER_REMOVE), enabled = removeEnabled) { confirming = true }
 				}
 			}
 		}

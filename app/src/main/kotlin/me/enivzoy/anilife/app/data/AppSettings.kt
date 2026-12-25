@@ -24,6 +24,8 @@ internal fun deviceAudioLanguage(): String? =
 const val DEFAULT_DISCORD_APPLICATION_ID = "1567301811604553728"
 val gpuAccelerationModes = setOf("auto", "off")
 
+enum class MangaLayout { PAGE, VERTICAL, HORIZONTAL }
+
 internal data class BrowserGrid(val columns: Int, val rows: Int) {
     override fun toString(): String = "${columns}x$rows"
 
@@ -179,6 +181,16 @@ data class AppSettings(
     val diagnosticsEnabled: Boolean = false,
     val expServerSelectionAvailability: Boolean = false,
     val expMenuAmbience: Boolean = false,
+    val expManga: Boolean = false,
+    val mangaAutoStart: Boolean = false,
+    val mangaPort: Int = 4567,
+    val mangaSource: String = "",
+    val mangaMatches: List<String> = emptyList(),
+    val mangaIndex: String = "",
+    val mangaRtl: Boolean = true,
+    val mangaLayout: MangaLayout = MangaLayout.PAGE,
+    val mangaFitWidth: Boolean = false,
+    val mangaZoom: Int = 100,
     val uiLanguage: UiLanguage = UiLanguage.ENGLISH,
     val holidayTheme: HolidayThemeSnapshot? = null,
     val expSmartDownloads: Boolean = false,
@@ -203,6 +215,7 @@ data class AppSettings(
     val currentStreak: Int = 0,
     val lastOpenedDate: String = "",
     val longestStreak: Int = 0,
+    val softwareUiRendering: Boolean = false,
 ) {
     val subtitleAppearance: SubtitleAppearance
         get() = SubtitleAppearance(
@@ -226,6 +239,7 @@ data class AppSettings(
             expInfiniteHome ||
             expServerSelectionAvailability ||
             expMenuAmbience ||
+            expManga ||
             uiLanguage != UiLanguage.ENGLISH ||
             expSmartDownloads ||
             (expSmartDownloads && expSmartDownloadsFast4K)
@@ -237,6 +251,7 @@ data class AppSettings(
             if (expInfiniteHome) add("infinite-home")
             if (expServerSelectionAvailability) add("server-selection")
             if (expMenuAmbience) add("menu-ambience")
+            if (expManga) add("manga")
             if (uiLanguage != UiLanguage.ENGLISH) add("interface-language")
             if (expSmartDownloads) add("smart-downloads")
             if (expSmartDownloads && expSmartDownloadsFast4K) add("smart-downloads-fast-4k")
@@ -365,6 +380,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             playbackBufferSize = properties.getProperty("playbackBufferSize", "auto"),
             gpuAcceleration = properties.getProperty("gpuAcceleration")
                 ?: if (properties.getProperty("hardwareDecoding") == "false") "off" else "auto",
+            softwareUiRendering = properties.getProperty("softwareUiRendering")?.toBooleanStrictOrNull() ?: false,
             contentScale = properties.getProperty("contentScale", "fit"),
             screenshotResolution = properties.getProperty("screenshotResolution", "native"),
             showSkipButton = properties.getProperty("showSkipButton", "true").toBooleanStrictOrNull() ?: true,
@@ -451,6 +467,16 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             longestStreak = properties.getProperty("longestStreak", "0").toIntOrNull()?.coerceAtLeast(0) ?: 0,
             expServerSelectionAvailability = properties.getProperty("expServerSelectionAvailability", "false").toBooleanStrictOrNull() ?: false,
             expMenuAmbience = properties.getProperty("expMenuAmbience", "false").toBooleanStrictOrNull() ?: false,
+            expManga = properties.getProperty("expManga").toBoolean(),
+            mangaAutoStart = properties.getProperty("mangaAutoStart").toBoolean(),
+            mangaPort = properties.getProperty("mangaPort")?.toIntOrNull() ?: 4567,
+            mangaSource = properties.getProperty("mangaSource").orEmpty(),
+            mangaMatches = properties.getProperty("mangaMatches").orEmpty().split(',').filter(String::isNotBlank),
+            mangaIndex = properties.getProperty("mangaIndex").orEmpty(),
+            mangaRtl = properties.getProperty("mangaRtl")?.toBooleanStrictOrNull() ?: true,
+            mangaLayout = MangaLayout.entries.firstOrNull { it.name == properties.getProperty("mangaLayout") } ?: MangaLayout.PAGE,
+            mangaFitWidth = properties.getProperty("mangaFitWidth").toBoolean(),
+            mangaZoom = properties.getProperty("mangaZoom")?.toIntOrNull() ?: 100,
             uiLanguage = UiLanguage.parse(properties.getProperty("uiLanguage")),
             holidayTheme = null,
             expSmartDownloads = properties.getProperty("expSmartDownloads", "false").toBooleanStrictOrNull() ?: false,
@@ -523,6 +549,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("fullscreenOnPlayback", settings.fullscreenOnPlayback.toString())
             setProperty("playbackBufferSize", settings.playbackBufferSize)
             setProperty("gpuAcceleration", settings.gpuAcceleration)
+            setProperty("softwareUiRendering", settings.softwareUiRendering.toString())
             setProperty("contentScale", settings.contentScale)
             setProperty("screenshotResolution", settings.screenshotResolution)
             setProperty("showSkipButton", settings.showSkipButton.toString())
@@ -606,6 +633,16 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("longestStreak", settings.longestStreak.toString())
             setProperty("expServerSelectionAvailability", settings.expServerSelectionAvailability.toString())
             setProperty("expMenuAmbience", settings.expMenuAmbience.toString())
+            setProperty("expManga", settings.expManga.toString())
+            setProperty("mangaAutoStart", settings.mangaAutoStart.toString())
+            setProperty("mangaPort", settings.mangaPort.toString())
+            setProperty("mangaSource", settings.mangaSource)
+            setProperty("mangaMatches", settings.mangaMatches.joinToString(","))
+            setProperty("mangaIndex", settings.mangaIndex)
+            setProperty("mangaRtl", settings.mangaRtl.toString())
+            setProperty("mangaLayout", settings.mangaLayout.name)
+            setProperty("mangaFitWidth", settings.mangaFitWidth.toString())
+            setProperty("mangaZoom", settings.mangaZoom.toString())
             setProperty("uiLanguage", settings.uiLanguage.name)
             settings.holidayTheme?.let { snapshot ->
                 setProperty("holidayEndDate", snapshot.endDate.toString())
@@ -654,6 +691,11 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
     }
 
     private fun AppSettings.validated(): AppSettings = copy(
+        mangaPort = mangaPort.takeIf { it in 1..65535 } ?: 4567,
+        mangaZoom = mangaZoom.coerceIn(50, 250),
+        mangaSource = mangaSource.trim().take(128),
+        mangaMatches = mangaMatches.filter { it.matches(Regex("""\d{1,5}:\d{1,19}:-?\d{1,19}:\d{1,10}""")) }.takeLast(100),
+        mangaIndex = mangaIndex.trim().take(2048),
         audio = if (audio == "dub") "dub" else "sub",
         preferredAudioLanguage = preferredAudioLanguage?.let { AudioLanguages.parse(it)?.code }
             ?: deviceAudioLanguage(),

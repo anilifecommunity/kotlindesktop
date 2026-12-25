@@ -287,7 +287,7 @@ class AniListClient(
                 endDate { year month day }
                 trailer { site id }
                 tags { name rank isMediaSpoiler }
-                relations { edges { relationType(version: 2) node { type $CARD_FIELDS } } }
+                relations { edges { relationType(version: 2) node { type synonyms $CARD_FIELDS } } }
                 recommendations(perPage: 12, sort: RATING_DESC) { nodes { mediaRecommendation { type $CARD_FIELDS } } }
                 characters(perPage: 14, sort: [ROLE, RELEVANCE]) {
                   edges {
@@ -311,12 +311,19 @@ class AniListClient(
             ?.mapNotNull { (it as? JsonObject)?.string("name") }
             .orEmpty()
 
+        val manga = mutableListOf<AnimeCard>()
         val relations = (media["relations"] as? JsonObject)
             ?.get("edges")
             .asArray()
             ?.mapNotNull { element ->
                 val edge = element as? JsonObject ?: return@mapNotNull null
                 val node = edge["node"] as? JsonObject ?: return@mapNotNull null
+                if (node.string("type") == "MANGA" && node.string("format") in setOf("MANGA", "ONE_SHOT")) {
+                    val book = parseCard(node, titleLanguage) ?: return@mapNotNull null
+                    val kind = edge.string("relationType")
+                    // A related spin-off or side story must never become the automatic reader match.
+                    if (book.isAdult == card.isAdult && (kind == "ADAPTATION" || kind == "SOURCE")) manga += book
+                }
                 if (node.string("type") != "ANIME") return@mapNotNull null
                 val anime = parseCard(node, titleLanguage) ?: return@mapNotNull null
                 AnimeDetail.Relation(edge.string("relationType") ?: "RELATED", anime)
@@ -378,6 +385,10 @@ class AniListClient(
             endDate = fuzzyDate(media["endDate"] as? JsonObject),
             trailer = trailer,
             relations = relations,
+            mangaAdaptations = manga,
+            mangaTitles = manga.flatMap { book ->
+                listOfNotNull(book.title, book.titleEnglish, book.titleRomaji, book.titleNative) + book.aliases
+            }.filter { it.isNotBlank() && it != "Untitled" }.distinct(),
             recommendations = recommendations,
             characters = characters,
             tags = tags,

@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,9 +43,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
-import androidx.compose.ui.draganddrop.DragData
 import androidx.compose.ui.draganddrop.awtTransferable
-import androidx.compose.ui.draganddrop.dragData
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,14 +54,14 @@ import me.enivzoy.anilife.app.data.ExtensionIndexer
 import me.enivzoy.anilife.app.data.ImportedProviderStatus
 import me.enivzoy.anilife.app.data.ProviderCatalog
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.GlassChoiceRow
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.app.ui.uiText
-import java.awt.datatransfer.DataFlavor
 import java.io.File
 
 /**
- * The video providers the viewer imported.
+ * Anime modules and optional manga repositories share the ExtIndex status gate.
  *
  * AniLife ships with none; a fresh install shows the empty state until a module is added.
  */
@@ -73,60 +72,65 @@ fun ProvidersScreen(
     settings: AppSettings,
     onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
     modifier: Modifier = Modifier,
+    startManga: Boolean = false,
 ) {
+    var mangaTab by remember(settings.expManga) { mutableStateOf(startManga && settings.expManga) }
+    var droppedIndex by remember { mutableStateOf<File?>(null) }
+    val mangaDisabled = uiText(UiText.MANGA_DISABLED)
+    val indexError = uiText(UiText.MANGA_INDEX_ERROR)
     var imported by remember { mutableStateOf<List<ImportedProviderStatus>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    var reload by remember { mutableIntStateOf(0) }
+    var importErrors by remember { mutableStateOf<List<String>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val indexSyncing by ExtensionIndexer.syncing.collectAsState()
     val indexEnabled by ExtensionIndexer.enabled.collectAsState()
     val indexChecked by ExtensionIndexer.checked.collectAsState()
 
-    fun refresh(importFailures: List<String> = emptyList()) {
+    fun importFiles(files: List<File>): Boolean {
+        if (files.isEmpty() || editing || !indexEnabled || indexSyncing || loading) return false
+        editing = true
+        importErrors = emptyList()
         scope.launch {
-            loading = true
-            error = null
             try {
-                imported = catalog.importedWithStatus()
-                error = importFailures.takeIf { it.isNotEmpty() }?.joinToString("\n")
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                error = (importFailures + (failure.message ?: "Couldn't read the providers.")).joinToString("\n")
+                val (indexes, modules) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    files.partition { it.extension.equals("pb", true) || it.isDirectory }
+                }
+                if (!ExtensionIndexer.isProviderSystemEnabled) return@launch
+                val errors = mutableListOf<String>()
+                if (indexes.isNotEmpty()) {
+                    when {
+                        !settings.expManga -> errors += mangaDisabled
+                        indexes.size > 1 -> errors += indexError
+                        else -> {
+                            droppedIndex = indexes.single()
+                            mangaTab = true
+                        }
+                    }
+                }
+                if (modules.isNotEmpty()) {
+                    errors += importProviderFiles(modules, catalog)
+                    reload++
+                }
+                importErrors = errors
             } finally {
-                loading = false
+                editing = false
             }
         }
+        return true
     }
 
     fun syncAndRefresh() {
-        scope.launch {
-            ExtensionIndexer.sync()
-            refresh()
-        }
+        importErrors = emptyList()
+        scope.launch { ExtensionIndexer.sync() }
     }
 
-    val dropTarget = remember {
+    val dropTarget = remember(catalog, settings.expManga, mangaDisabled, indexError) {
         object : DragAndDropTarget {
-            override fun onDrop(event: DragAndDropEvent): Boolean {
-                val files = try {
-                    (event.dragData() as? DragData.FilesList)?.readFiles()?.map { java.io.File(it) }
-                } catch (e: Exception) {
-                    null
-                } ?: run {
-                    val transferable = event.awtTransferable
-                    if (transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
-                        (transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<*>)?.filterIsInstance<File>()
-                    } else {
-                        emptyList()
-                    }
-                }
-                if (files.isNullOrEmpty()) return false
-                scope.launch {
-                    refresh(importProviderFiles(files, catalog))
-                }
-                return true
-            }
+            override fun onDrop(event: DragAndDropEvent): Boolean =
+                importFiles(droppedProviderFiles(event.awtTransferable))
         }
     }
 
@@ -134,16 +138,30 @@ fun ProvidersScreen(
         ExtensionIndexer.sync()
     }
 
-    LaunchedEffect(indexSyncing) {
-        if (!indexSyncing) refresh()
+    // A sync completion and a local edit each invalidate the same inventory. Keep one
+    // cancellable load instead of launching two independent validations on Refresh.
+    LaunchedEffect(catalog, indexSyncing, indexEnabled, reload) {
+        if (indexSyncing || ExtensionIndexer.syncing.value || !indexEnabled) return@LaunchedEffect
+        loading = true
+        error = null
+        try {
+            imported = catalog.importedWithStatus()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.message ?: "Couldn't read the providers."
+        } finally {
+            loading = false
+        }
     }
 
-    val scrollState = rememberScrollState()
+    val busy = loading || editing || indexSyncing
+    val scrollState = androidx.compose.runtime.key(mangaTab) { rememberScrollState() }
     Box(modifier.fillMaxSize()) {
     Column(
         Modifier
             .fillMaxSize()
-            .dragAndDropTarget(shouldStartDragAndDrop = { true }, target = dropTarget)
+            .dragAndDropTarget(shouldStartDragAndDrop = { indexEnabled && !busy }, target = dropTarget)
             .verticalScroll(scrollState)
             .padding(horizontal = 32.dp, vertical = 30.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -159,7 +177,7 @@ fun ProvidersScreen(
             Column {
                 Text(uiText(UiText.PROVIDERS), color = AniLifeColors.Foreground, fontSize = 29.sp, lineHeight = 35.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    uiText(UiText.PROVIDER_SCREEN_DESCRIPTION),
+                    uiText(if (settings.expManga) UiText.MANGA_EXT_INFO else UiText.PROVIDER_SCREEN_DESCRIPTION),
                     color = AniLifeColors.MutedForeground,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
@@ -167,6 +185,13 @@ fun ProvidersScreen(
             }
         }
 
+        if (settings.expManga) {
+            GlassChoiceRow(2, if (mangaTab) 1 else 0, 36.dp, { mangaTab = it == 1 },
+                Modifier.widthIn(max = 420.dp)) { index, selected ->
+                Text(uiText(if (index == 0) UiText.PROFILE_ANIME else UiText.MANGA),
+                    color = if (selected) AniLifeColors.Foreground else AniLifeColors.MutedForeground)
+            }
+        }
         if (indexChecked && !indexEnabled) {
             Column(
                 Modifier.fillMaxWidth()
@@ -198,7 +223,7 @@ fun ProvidersScreen(
             }
         }
 
-        if (loading) {
+        if (loading || editing) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(color = AniLifeColors.Foreground, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(12.dp))
@@ -206,11 +231,16 @@ fun ProvidersScreen(
             }
         }
 
+        if (importErrors.isNotEmpty()) {
+            Text(importErrors.joinToString("\n"), color = AniLifeColors.Destructive, fontSize = 13.sp, lineHeight = 18.sp)
+        }
         error?.let { message ->
             Text(message, color = AniLifeColors.Destructive, fontSize = 13.sp, lineHeight = 18.sp)
         }
 
-        if (!loading) {
+        if (indexEnabled && mangaTab) {
+            MangaProviders(settings, onSettingsChange, droppedIndex, onRefresh = ::syncAndRefresh)
+        } else if (indexChecked && (!busy || imported.isNotEmpty())) {
             if (indexChecked && !indexEnabled) {
                 Column(
                     Modifier.fillMaxWidth().padding(top = 28.dp),
@@ -231,7 +261,7 @@ fun ProvidersScreen(
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         modifier = Modifier.widthIn(max = 460.dp),
                     )
-                    OutlinedButton(onClick = { syncAndRefresh() }) {
+                    OutlinedButton(enabled = !busy, onClick = { syncAndRefresh() }) {
                         Text(uiText(UiText.PROVIDER_RECHECK), fontSize = 14.sp, lineHeight = 18.sp)
                     }
                 }
@@ -257,13 +287,8 @@ fun ProvidersScreen(
                         modifier = Modifier.widthIn(max = 460.dp),
                     )
                     Button(
-                        onClick = {
-                            val selected = chooseProviderFiles()
-                            if (selected.isNotEmpty()) {
-                                scope.launch { refresh(importProviderFiles(selected, catalog)) }
-                            }
-                        },
-                        enabled = indexEnabled,
+                        onClick = { importFiles(chooseProviderFiles(settings.expManga)) },
+                        enabled = indexEnabled && !busy,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AniLifeColors.Primary,
@@ -272,23 +297,33 @@ fun ProvidersScreen(
                     ) {
                         Text(uiText(UiText.PROVIDER_IMPORT), fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    OutlinedButton(onClick = { syncAndRefresh() }) {
+                    OutlinedButton(enabled = !busy, onClick = { syncAndRefresh() }) {
                         Text(uiText(UiText.REFRESH), fontSize = 14.sp, lineHeight = 18.sp)
                     }
                 }
             } else {
-                ProviderBrowser(imported, settings.providerGridDensity, { density -> onSettingsChange { it.copy(providerGridDensity = density) } }) { status ->
+                fun removeProvider(status: ImportedProviderStatus) {
+                    editing = true
+                    importErrors = emptyList()
                     scope.launch {
                         try {
                             catalog.remove(status.module)
-                            refresh()
+                            reload++
                         } catch (cancelled: kotlinx.coroutines.CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
                             error = failure.message ?: "Couldn't remove the provider."
+                        } finally {
+                            editing = false
                         }
                     }
                 }
+                ProviderBrowser(
+                    imported, settings.providerGridDensity,
+                    onGridChange = { density -> onSettingsChange { it.copy(providerGridDensity = density) } },
+                    onRemove = ::removeProvider,
+                    removeEnabled = !busy,
+                )
                 Text(
                     uiText(UiText.PROVIDER_LIMITS),
                     color = AniLifeColors.MutedForeground, fontSize = 12.sp, lineHeight = 17.sp,
@@ -296,13 +331,8 @@ fun ProvidersScreen(
 
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = {
-                            val selected = chooseProviderFiles()
-                            if (selected.isNotEmpty()) {
-                                scope.launch { refresh(importProviderFiles(selected, catalog)) }
-                            }
-                        },
-                        enabled = indexEnabled,
+                        onClick = { importFiles(chooseProviderFiles(settings.expManga)) },
+                        enabled = indexEnabled && !busy,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = AniLifeColors.Primary,
@@ -311,7 +341,7 @@ fun ProvidersScreen(
                     ) {
                         Text(uiText(UiText.PROVIDER_IMPORT), fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    OutlinedButton(onClick = { syncAndRefresh() }) {
+                    OutlinedButton(enabled = !busy, onClick = { syncAndRefresh() }) {
                         Text(uiText(UiText.REFRESH), fontSize = 14.sp, lineHeight = 18.sp)
                     }
                 }

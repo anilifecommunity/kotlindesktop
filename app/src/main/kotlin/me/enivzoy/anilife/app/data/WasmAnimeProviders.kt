@@ -102,9 +102,7 @@ internal class WasmAnimeProviders(
     private val maxSources: Int = Int.MAX_VALUE,
     private val maxLookupMillis: Long = Long.MAX_VALUE,
 ) {
-    private val runtime: WasmRuntime by lazy { WasmRuntimeFactory.create() }
     private val engine: ComponentEngine by lazy { runtime.createComponentEngine() }
-    private val storeEngine by lazy { runtime.createEngine(EngineConfig().consumeFuel(true).wasmComponentModel(true)) }
 
     internal fun providerNames(includeAdult: Boolean): List<String> = synchronized(COMPONENT_LOCK) {
         val priority = providerPriority().map { it.lowercase() }
@@ -334,7 +332,7 @@ internal class WasmAnimeProviders(
             name to hosts
         }
 
-    private fun <T> withInstance(
+    internal fun <T> withInstance(
         component: Component,
         hosts: Set<String>,
         cache: ConcurrentHashMap<String, CacheValue>,
@@ -347,21 +345,30 @@ internal class WasmAnimeProviders(
             Thread.currentThread().interrupt()
             throw IllegalStateException("Provider lookup was interrupted.", interrupted)
         }
+        val previous = CURRENT_CALL.get()
         try {
             probe?.ensureActive()
+            CURRENT_CALL.set(ProviderCall(this, hosts, cache, probe))
             return runtime.createStore(storeEngine, limits.fuel, limits.memoryBytes, limits.timeoutMillis / 1000).use { store ->
                 check(store.fuel == limits.fuel) { "Could not set provider fuel limit." }
-                runtime.createComponentLinker<Any>(storeEngine).use { linker ->
-                    configureLinker(linker, hosts, cache, probe)
-                    val instance = linker.instantiate(store, component)
+                val linker = acquireLinker()
+                try {
+                    val instance = synchronized(LINKER_LOCK) {
+                        probe?.ensureActive()
+                        linker.setComponentResourceLimits(limits.memoryBytes, limits.timeoutMillis)
+                        linker.instantiate(store, component)
+                    }
                     try {
                         block(instance)
                     } finally {
                         ProviderInstanceCleanup.close(instance)
                     }
+                } finally {
+                    releaseLinker(linker)
                 }
             }
         } finally {
+            if (previous == null) CURRENT_CALL.remove() else CURRENT_CALL.set(previous)
             PROVIDER_GATE.release()
         }
     }
@@ -416,20 +423,49 @@ internal class WasmAnimeProviders(
         }
     }
 
-    private data class CacheValue(val value: String, val expiresAt: Long)
+    internal data class CacheValue(val value: String, val expiresAt: Long)
 
-    private fun configureLinker(
-        linker: ComponentLinker<Any>,
-        hosts: Set<String>,
-        cache: ConcurrentHashMap<String, CacheValue>,
-        probe: Job?,
-    ) {
+    // Wasmtime4j can replay another live linker's callback for the same import name.
+    // Synchronous guest calls stay on their invoking thread, so always look up the
+    // active call there. Never grant the registering linker's hosts or cache.
+    private class ProviderCall(
+        val owner: WasmAnimeProviders,
+        val hosts: Set<String>,
+        val cache: ConcurrentHashMap<String, CacheValue>,
+        val probe: Job?,
+    )
+
+    // JNI registers host imports process-wide. Closing a linker while another guest
+    // uses its callbacks breaks that guest. Share one registration for overlapping
+    // calls, keeping each store independent and guest/network work outside the lock.
+    private fun acquireLinker(): ComponentLinker<Any> = synchronized(LINKER_LOCK) {
+        val linker = activeLinker ?: runtime.createComponentLinker<Any>(storeEngine).also {
+            try {
+                configureLinker(it)
+                activeLinker = it
+            } catch (failure: Throwable) {
+                it.close()
+                throw failure
+            }
+        }
+        linkerUsers++
+        linker
+    }
+
+    private fun releaseLinker(linker: ComponentLinker<Any>) = synchronized(LINKER_LOCK) {
+        if (--linkerUsers == 0) {
+            activeLinker = null
+            linker.close()
+        }
+    }
+
+    private fun configureLinker(linker: ComponentLinker<Any>) {
         linker.enableWasiPreview2(WasiPreview2Config.minimal())
-        linker.setComponentResourceLimits(limits.memoryBytes, limits.timeoutMillis)
         for (hostName in WIT_HOSTS) {
             linker.defineFunction("$hostName#http", ComponentHostFunction.create { args ->
                 val request = args[0].asRecord()
-                val response = providerRequest(request, hosts, probe)
+                val call = currentCall()
+                val response = call.owner.providerRequest(request, call.hosts, call.probe)
                 listOf(response.fold(
                     onSuccess = { ComponentVal.ok(responseValue(it)) },
                     onFailure = { ComponentVal.err(ComponentVal.string(it.message ?: "HTTP request failed")) },
@@ -437,7 +473,8 @@ internal class WasmAnimeProviders(
             })
             linker.defineFunction("$hostName#browser-fetch", ComponentHostFunction.create { args ->
                 val origin = args[0].asString()
-                listOf(providerRequest(args[1].asRecord(), hosts, probe, origin).fold(
+                val call = currentCall()
+                listOf(call.owner.providerRequest(args[1].asRecord(), call.hosts, call.probe, origin).fold(
                     onSuccess = { ComponentVal.ok(responseValue(it)) },
                     onFailure = { ComponentVal.err(ComponentVal.string("HTTP fallback for browser fetch failed: ${it.message}")) },
                 ))
@@ -447,10 +484,11 @@ internal class WasmAnimeProviders(
                 emptyList()
             })
             linker.defineFunction("$hostName#cache-get", ComponentHostFunction.create { args ->
-                val cached = cache[args[0].asString()]?.takeIf { it.expiresAt > System.currentTimeMillis() }
+                val cached = currentCall().cache[args[0].asString()]?.takeIf { it.expiresAt > System.currentTimeMillis() }
                 listOf(if (cached == null) ComponentVal.none() else ComponentVal.some(ComponentVal.string(cached.value)))
             })
             linker.defineFunction("$hostName#cache-set", ComponentHostFunction.create { args ->
+                val cache = currentCall().cache
                 val ttl = args[2].asU32().coerceAtMost(MAX_CACHE_TTL_SECONDS)
                 val key = args[0].asString()
                 val value = args[1].asString()
@@ -562,8 +600,14 @@ internal class WasmAnimeProviders(
     private val http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(10)).build()
 
     private companion object {
-        // Wasmtime4j replays a process-global callback registry into each bounded WASI instance.
+        val runtime: WasmRuntime by lazy { WasmRuntimeFactory.create() }
+        val storeEngine by lazy { runtime.createEngine(EngineConfig().consumeFuel(true).wasmComponentModel(true)) }
+        val LINKER_LOCK = Any()
+        var activeLinker: ComponentLinker<Any>? = null
+        var linkerUsers = 0
         val COMPONENT_LOCK = Any()
+        val CURRENT_CALL = ThreadLocal<ProviderCall>()
+        fun currentCall(): ProviderCall = checkNotNull(CURRENT_CALL.get()) { "No active provider call." }
         val PROVIDER_GATE = java.util.concurrent.Semaphore(4)
         val WIT_HOSTS = listOf("anilili:provider/host@1.0.0", "AniLife:provider/host@1.0.0")
         const val MAX_CACHE_TTL_SECONDS = 2_592_000L

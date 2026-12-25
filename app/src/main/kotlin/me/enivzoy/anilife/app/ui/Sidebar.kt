@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
@@ -105,7 +106,7 @@ fun AppSidebar(
                 )
             },
     ) {
-        val compact = maxHeight < if (style == GlassStyle.LIQUID) 620.dp else 560.dp
+        val compact = maxHeight < if (style == GlassStyle.LIQUID) 664.dp else 608.dp
         val iconSize = 40.dp
         val gap = 2.dp
         val scrollState = rememberScrollState()
@@ -148,8 +149,10 @@ fun AppSidebar(
             ) { onNavigate(Screen.Downloads) }
             Spacer(Modifier.height(gap))
             if (!sillyMode) {
-            NavIcon(Icons.Rounded.Extension, UiText.PROVIDERS, selected = current is Screen.Providers, size = iconSize) { onNavigate(Screen.Providers) }
-            Spacer(Modifier.height(gap))
+                NavIcon(Icons.Rounded.Extension, UiText.PROVIDERS, selected = current is Screen.Providers || current is Screen.MangaProviders, size = iconSize) { onNavigate(Screen.Providers) }
+                Spacer(Modifier.height(gap))
+                NavIcon(Icons.Rounded.MusicNote, UiText.SPOTIFY, selected = current is Screen.Spotify, size = iconSize) { onNavigate(Screen.Spotify) }
+                Spacer(Modifier.height(gap))
             }
             NavIcon(Icons.Rounded.Casino, UiText.RANDOM_PICK, selected = false, size = iconSize) { onRandom() }
 

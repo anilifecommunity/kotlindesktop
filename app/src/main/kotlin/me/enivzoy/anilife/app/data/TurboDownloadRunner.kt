@@ -118,7 +118,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         val cleanUrl = url.trim()
         when {
             DirectMediaDownloader.isDirectMediaUrl(cleanUrl) -> downloadDirect(job, cleanUrl, headers, onProgress)
-            HlsSource.looksLikePlaylist(cleanUrl) -> downloadHls(job, cleanUrl, headers, onProgress)
+            HlsSource.looksLikePlaylist(cleanUrl) || job.sourceFormat.equals("hls", true) -> downloadHls(job, cleanUrl, headers, onProgress)
             else -> legacy(job, cleanUrl, headers, onProgress)
         }
     }
@@ -165,10 +165,12 @@ internal class TurboDownloadRunner : DownloadRunner {
         onProgress: (Long, Long?, Float?) -> Unit,
     ): LocalEpisode {
         val validated = try {
-            HlsSource.validate(url, headers, job.maxHeight)
+            HlsSource.validate(url, headers, job.maxHeight, job.sourceFormat)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
+            // A confirmed error page cannot become a playlist by switching download engines.
+            if (failure is SourceException && failure.reason == SourceFailure.NotPlaylist) throw failure
             TurboDownloadEngine.noteHlsFallback(job.id, failure.message ?: "validation")
             return legacy(job, url, headers, onProgress)
         }
@@ -179,6 +181,13 @@ internal class TurboDownloadRunner : DownloadRunner {
         }
         val root = job.downloadRoot ?: DirectMediaDownloader.defaultDownloadDirectory()
         val destination = DirectMediaDownloader.streamDestination(job.title, job.episode, job.episodeTitle, root)
+        // TurboDL 0.6 routes other paths to its ordinary HTTP backend, which would
+        // save just the manifest. Reuse the validated segments without a second lookup.
+        if (!URI(validated.url).path.endsWith(".m3u8", ignoreCase = true)) {
+            return DirectMediaDownloader.downloadHls(
+                validated, destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle, onProgress,
+            )
+        }
         val extension = if (playlist.isFragmented) "mp4" else "ts"
         val raw = partialFile(destination, ".part.$extension")
         val identity = sourceIdentity(validated.url)
@@ -294,6 +303,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         episodeTitle = job.episodeTitle,
         headers = headers,
         maxHeight = job.maxHeight,
+        sourceFormat = job.sourceFormat,
         onProgress = onProgress,
     )
 

@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,15 +56,18 @@ import me.enivzoy.anilife.app.data.ReleaseNotifier
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.Chip
 import me.enivzoy.anilife.app.ui.EmptyPanel
+import me.enivzoy.anilife.app.ui.GlassIconButton
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.RemoteImage
 import me.enivzoy.anilife.app.ui.LocalUiLanguage
+import me.enivzoy.anilife.app.ui.UiLanguage
 import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.app.ui.uiText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -126,14 +129,17 @@ fun NotificationsScreen(
         }
     }
 
-    val shown = notices.filter { notice ->
-        when (tab) {
-            NoticeTab.All -> true
-            NoticeTab.Airing -> notice.kind == "airing" || notice.kind == "reminder"
-            NoticeTab.Downloads -> notice.kind == "download"
+    val shown = remember(notices, tab) { notices.filter { it.matches(tab) } }
+    val zone = ZoneId.systemDefault()
+    var today by remember(zone) { mutableStateOf(LocalDate.now(zone)) }
+    LaunchedEffect(zone) {
+        while (true) {
+            today = LocalDate.now(zone)
+            val midnight = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            delay((midnight - System.currentTimeMillis()).coerceAtLeast(1L))
         }
     }
-    val grouped = remember(shown) { groupByAge(shown) }
+    val grouped = remember(shown, today, zone) { groupByAge(shown, today, zone) }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -190,7 +196,7 @@ fun NotificationsScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             NoticeTab.entries.forEach { entry ->
-                val count = notices.count { it.unreadFor(entry) }
+                val count = notices.count { !it.read && it.matches(entry) }
                 val label = uiText(entry.label)
                 Chip(
                     text = if (count > 0) "$label · $count" else label,
@@ -211,7 +217,7 @@ fun NotificationsScreen(
                     )
                 }
             } else {
-                val listState = rememberLazyListState()
+                val listState = remember(tab) { LazyListState() }
                 Box(Modifier.fillMaxSize()) {
                     LazyColumn(
                         Modifier.fillMaxSize(),
@@ -280,10 +286,10 @@ fun NotificationsScreen(
     }
 }
 
-private fun Notice.unreadFor(tab: NoticeTab): Boolean = when (tab) {
-    NoticeTab.All -> !read
-    NoticeTab.Airing -> !read && (kind == "airing" || kind == "reminder")
-    NoticeTab.Downloads -> !read && kind == "download"
+private fun Notice.matches(tab: NoticeTab): Boolean = when (tab) {
+    NoticeTab.All -> true
+    NoticeTab.Airing -> kind == "airing" || kind == "reminder"
+    NoticeTab.Downloads -> kind == "download"
 }
 
 @Composable
@@ -351,7 +357,7 @@ private fun NoticeCard(
         Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                notice.createdAt.toDateLabel(),
+                noticeDateLabel(notice.createdAt, LocalUiLanguage.current, ZoneId.systemDefault()),
                 color = AniLifeColors.MutedForeground,
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -385,41 +391,33 @@ private fun IconAction(
     onClick: () -> Unit,
     buttonSize: androidx.compose.ui.unit.Dp = 38.dp,
 ) {
-    Box(
-        Modifier
-            .size(buttonSize)
-            .clip(CircleShape)
-            .background(AniLifeColors.Card)
-            .border(1.dp, AniLifeColors.Border, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            icon,
-            contentDescription = label,
-            tint = if (enabled) AniLifeColors.Foreground else AniLifeColors.MutedForeground.copy(alpha = 0.4f),
-            modifier = Modifier.size(17.dp),
-        )
-    }
+    GlassIconButton(
+        onClick, icon, label, enabled = enabled, size = buttonSize, iconSize = 17.dp,
+        shape = CircleShape, alwaysGlass = true,
+    )
 }
 
-private fun groupByAge(notices: List<Notice>): List<Pair<UiText, List<Notice>>> {
-    val now = System.currentTimeMillis() / 1000
-    val groups = linkedMapOf<UiText, MutableList<Notice>>()
-    notices.forEach { notice ->
-        val age = now - notice.createdAt / 1000
-        val name = when {
-            age < 7 * 86_400 -> UiText.NOTICE_THIS_WEEK
-            age < 30 * 86_400 -> UiText.NOTICE_LAST_30_DAYS
+internal fun groupByAge(notices: List<Notice>, today: LocalDate, zone: ZoneId): Map<UiText, List<Notice>> {
+    val yesterday = today.minusDays(1)
+    val monday = today.minusDays(today.dayOfWeek.value - 1L)
+    val monthStart = today.minusDays(29)
+    return notices.groupBy { notice ->
+        val date = Instant.ofEpochMilli(notice.createdAt).atZone(zone).toLocalDate()
+        when {
+            date >= today -> UiText.SCHEDULE_TODAY
+            date == yesterday -> UiText.SCHEDULE_YESTERDAY
+            date >= monday -> UiText.NOTICE_THIS_WEEK
+            date >= monthStart -> UiText.NOTICE_LAST_30_DAYS
             else -> UiText.NOTICE_OLDER
         }
-        groups.getOrPut(name) { mutableListOf() }.add(notice)
     }
-    return groups.map { (name, list) -> name to list }
 }
 
-private fun Long.toDateLabel(): String = Instant.ofEpochMilli(this)
-    .atZone(ZoneId.systemDefault())
-    .format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
+private val englishDate = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+private val chineseDate = DateTimeFormatter.ofPattern("M月d日", Locale.SIMPLIFIED_CHINESE)
+
+internal fun noticeDateLabel(timestamp: Long, language: UiLanguage, zone: ZoneId): String =
+    Instant.ofEpochMilli(timestamp).atZone(zone)
+        .format(if (language == UiLanguage.SIMPLIFIED_CHINESE) chineseDate else englishDate)
 
 private const val REFRESH_EVERY_MS = 15 * 60 * 1000L
