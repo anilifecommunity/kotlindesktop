@@ -67,6 +67,7 @@ object ProxyRuntime {
         private set
 
     private val installed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val originalSelector: ProxySelector? = runCatching { ProxySelector.getDefault() }.getOrNull()
     private var socksBridgePort: Int = 0
 
     val isActive: Boolean get() = effectiveProxy() != null
@@ -79,6 +80,7 @@ object ProxyRuntime {
     fun apply(newMode: ProxyMode, fallbackOnly: Boolean = false) {
         mode = newMode
         this.fallbackOnly = fallbackOnly
+        lastError = null
         if (newMode !is ProxyMode.Manual) escalatedUntil = 0L
         installSelector()
         when (newMode) {
@@ -117,11 +119,9 @@ object ProxyRuntime {
     /** The proxy java.net.http / OkHttp should use right now, or null for a direct connection. */
     fun effectiveProxy(): NetworkProxy? {
         val manual = rawProxy() ?: return null
-        return if (manual.isSocks && socksBridgePort != 0) {
-            NetworkProxy(ProxyKind.HTTP, "127.0.0.1", socksBridgePort)
-        } else {
-            manual
-        }
+        if (!manual.isSocks) return manual
+        if (socksBridgePort == 0) return null
+        return NetworkProxy(ProxyKind.HTTP, "127.0.0.1", socksBridgePort)
     }
 
     /** The user's actual proxy, without the SOCKS loopback bridge (for TurboDL/OkHttp). */
@@ -137,6 +137,9 @@ object ProxyRuntime {
             override fun select(uri: URI?): List<Proxy> {
                 val scheme = uri?.scheme?.lowercase()
                 if (scheme == null || scheme == "file" || scheme == "jar") return listOf(Proxy.NO_PROXY)
+                if (mode == ProxyMode.System) {
+                    return runCatching { originalSelector?.select(uri) }.getOrNull() ?: listOf(Proxy.NO_PROXY)
+                }
                 val proxy = effectiveProxy() ?: return listOf(Proxy.NO_PROXY)
                 // effectiveProxy() is already the HTTP bridge for SOCKS, so the type is always HTTP.
                 return listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(proxy.host, proxy.port)))

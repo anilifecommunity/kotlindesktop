@@ -1,12 +1,13 @@
 package me.enivzoy.anilife.core.net
 
 import io.github.oshai.kotlinlogging.KotlinLogging
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -17,8 +18,13 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
-import java.util.Base64
+import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 private val logger = KotlinLogging.logger("AniLife.net.dns")
 
@@ -48,7 +54,6 @@ enum class DnsProvider(
             entries.firstOrNull { it.id.equals(value?.trim(), ignoreCase = true) || it.name.equals(value?.trim(), ignoreCase = true) }
                 ?: SYSTEM
 
-        /** Only the providers a user can pick; [SYSTEM] keeps the platform resolver. */
         val selectable: List<DnsProvider> = entries.filter { it != SYSTEM }
     }
 }
@@ -57,7 +62,7 @@ internal object DnsAnswers {
     private const val MAX_CACHE_ENTRIES = 2048
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
-    private class CacheEntry(val addresses: List<InetAddress>, val expiresAt: Long, val negative: Boolean)
+    private class CacheEntry(val addresses: List<InetAddress>, val expiresAt: Long)
 
     fun get(key: String, now: Long = System.currentTimeMillis()): List<InetAddress>? {
         val entry = cache[key] ?: return null
@@ -65,77 +70,88 @@ internal object DnsAnswers {
             cache.remove(key, entry)
             return null
         }
-        return if (entry.negative) emptyList() else entry.addresses
+        return entry.addresses
     }
 
     fun put(key: String, addresses: List<InetAddress>, ttlSeconds: Long) {
         if (cache.size >= MAX_CACHE_ENTRIES) {
-            val oldest = cache.entries.minByOrNull { it.value.expiresAt }?.key
-            if (oldest != null) cache.remove(oldest)
+            cache.entries.minByOrNull { it.value.expiresAt }?.key?.let(cache::remove)
         }
         val ttl = ttlSeconds.coerceIn(30L, 86_400L)
-        cache[key] = CacheEntry(addresses, System.currentTimeMillis() + ttl * 1_000L, addresses.isEmpty())
+        cache[key] = CacheEntry(addresses, System.currentTimeMillis() + ttl * 1_000L)
     }
 
     fun clear() = cache.clear()
 }
 
 /**
- * Minimal DNS-over-HTTPS (RFC 8484) client. Queries are wire-format A and AAAA lookups sent with
- * `application/dns-message`, so a filtering provider's block list (0.0.0.0 answers) is honoured
- * and never rewritten into a "successful" connection.
+ * Minimal DNS-over-HTTPS (RFC 8484) client. A and AAAA lookups run in parallel, identical
+ * in-flight lookups share one exchange, and the HTTP future is cancelled when the caller's
+ * timeout fires so a stalled provider cannot pin a thread for the full connect timeout.
  */
 internal class DohResolver(
     private val provider: DnsProvider,
-    private val http: HttpClient = defaultDohClient(),
-    private val timeoutMillis: Long = 5_000L,
+    private val http: HttpClient = sharedHttp(),
+    private val timeoutMillis: Long = 4_000L,
     private val baseUrl: String = "https://${provider.host}${provider.path}",
 ) {
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<List<InetAddress>>>()
+
     init {
         require(provider != DnsProvider.SYSTEM) { "The system resolver has no DoH endpoint." }
     }
 
     suspend fun resolve(host: String): List<InetAddress> {
-        var succeeded = false
-        var firstFailure: Exception? = null
-        val addresses = ArrayList<InetAddress>(2)
+        val key = host.lowercase(Locale.ROOT).trimEnd('.')
+        val own = CompletableDeferred<List<InetAddress>>()
+        val existing = inFlight.putIfAbsent(key, own)
+        if (existing != null) return existing.await()
         try {
-            addresses += query(host, type = 1)
-            succeeded = true
-        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+            val result = queryBoth(host)
+            own.complete(result)
+            return result
+        } catch (cancelled: CancellationException) {
+            own.completeExceptionally(cancelled)
             throw cancelled
         } catch (failure: Exception) {
-            firstFailure = failure
+            own.completeExceptionally(failure)
+            throw failure
+        } finally {
+            inFlight.remove(key, own)
         }
-        try {
-            addresses += query(host, type = 28)
-            succeeded = true
-        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (firstFailure == null) firstFailure = failure
+    }
+
+    private suspend fun queryBoth(host: String): List<InetAddress> = coroutineScope {
+        val a = async { runCatching { query(host, type = 1) } }
+        val aaaa = async { runCatching { query(host, type = 28) } }
+        val v4 = a.await()
+        val v6 = aaaa.await()
+        if (v4.isFailure && v6.isFailure) {
+            val failure = v4.exceptionOrNull() ?: v6.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            throw (failure as? Exception) ?: IllegalStateException("DNS-over-HTTPS failed", failure)
         }
-        if (!succeeded) throw firstFailure ?: UnknownHostException(host)
-        return addresses.distinctBy { it.hostAddress }
+        val addresses = ArrayList<InetAddress>(4)
+        v4.getOrNull()?.let(addresses::addAll)
+        v6.getOrNull()?.let(addresses::addAll)
+        addresses.distinctBy { it.hostAddress }
     }
 
     private suspend fun query(host: String, type: Int): List<InetAddress> {
+        val key = host.lowercase(Locale.ROOT).trimEnd('.') + "/$type"
+        DnsAnswers.get(key)?.let { return it }
         val request = HttpRequest.newBuilder(URI.create(baseUrl))
             .timeout(Duration.ofMillis(timeoutMillis))
             .header("Content-Type", "application/dns-message")
             .header("Accept", "application/dns-message")
             .POST(HttpRequest.BodyPublishers.ofByteArray(buildQuery(host, type)))
             .build()
-        val response = http.send(request, HttpResponse.BodyHandlers.ofByteArray())
+        val response = withContext(Dispatchers.IO) {
+            http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray()).awaitCancellable()
+        }
         if (response.statusCode() != 200) throw UnknownHostException("$host: DNS-over-HTTPS returned HTTP ${response.statusCode()}")
         val (records, ttl) = parseResponse(response.body(), host)
-        if (records.isEmpty()) {
-            // A provider that filters by returning no records is not a transport failure; the
-            // caller falls back to the platform resolver instead of hanging.
-            DnsAnswers.put("$host/$type", emptyList(), ttl)
-        } else {
-            DnsAnswers.put("$host/$type", records, ttl)
-        }
+        DnsAnswers.put(key, records, ttl)
         return records
     }
 
@@ -171,10 +187,12 @@ internal class DohResolver(
         var ttl = 300L
         repeat(answers) {
             offset = skipName(body, offset)
+            if (offset + 10 > body.size) throw UnknownHostException("$host: DNS answer was truncated")
             val type = readU16(body, offset)
             val recordTtl = readU32(body, offset + 4)
             val length = readU16(body, offset + 8)
             val data = offset + 10
+            if (data + length > body.size) throw UnknownHostException("$host: DNS answer was truncated")
             if (type == 1 && length == 4) {
                 addresses += InetAddress.getByAddress(host, body.copyOfRange(data, data + 4))
                 ttl = minOf(ttl, recordTtl)
@@ -185,22 +203,27 @@ internal class DohResolver(
             offset = data + length
         }
         return addresses.filter { address ->
-            // 0.0.0.0 / :: are the block-page answers filtering resolvers use.
             !(address is Inet4Address && address.hostAddress == "0.0.0.0") &&
                 !(address is Inet6Address && address.hostAddress == "::")
         } to ttl
     }
 
-    private fun readU16(data: ByteArray, offset: Int): Int =
-        ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+    private fun readU16(data: ByteArray, offset: Int): Int {
+        if (offset + 2 > data.size) throw UnknownHostException("DNS response was truncated")
+        return ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
+    }
 
-    private fun readU32(data: ByteArray, offset: Int): Long =
-        ((data[offset].toLong() and 0xFF) shl 24) or ((data[offset + 1].toLong() and 0xFF) shl 16) or
+    private fun readU32(data: ByteArray, offset: Int): Long {
+        if (offset + 4 > data.size) throw UnknownHostException("DNS response was truncated")
+        return ((data[offset].toLong() and 0xFF) shl 24) or ((data[offset + 1].toLong() and 0xFF) shl 16) or
             ((data[offset + 2].toLong() and 0xFF) shl 8) or (data[offset + 3].toLong() and 0xFF)
+    }
 
     private fun skipName(data: ByteArray, start: Int): Int {
         var offset = start
+        var steps = 0
         while (true) {
+            if (offset >= data.size || steps++ > 128) throw UnknownHostException("DNS name was malformed")
             val length = data[offset].toInt() and 0xFF
             offset += when {
                 length == 0 -> 1
@@ -211,16 +234,34 @@ internal class DohResolver(
         }
     }
 
-    private companion object {
-        fun defaultDohClient(): HttpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5))
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .build()
+    companion object {
+        private val shared: HttpClient by lazy {
+            HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build()
+        }
+
+        fun sharedHttp(): HttpClient = shared
     }
+}
+
+private suspend fun <T> CompletableFuture<T>.awaitCancellable(): T = suspendCancellableCoroutine { continuation ->
+    whenComplete { value, error ->
+        if (error != null) {
+            continuation.resumeWithException((error.cause ?: error) as? Exception ?: error)
+        } else {
+            continuation.resume(value)
+        }
+    }
+    continuation.invokeOnCancellation { cancel(true) }
 }
 
 /** Runtime state of the process-wide resolver; the provider installed at launch cannot change. */
 object DnsRuntime {
+    private const val FAILURE_THRESHOLD = 3
+    private const val BYPASS_MILLIS = 30_000L
+
     @Volatile
     private var activeProvider: DnsProvider = DnsProvider.SYSTEM
 
@@ -231,7 +272,11 @@ object DnsRuntime {
     var lastError: String? = null
         private set
 
-    private val lookups = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile
+    private var bypassUntil: Long = 0L
+
+    private val consecutiveFailures = AtomicInteger(0)
+    private val lookups = AtomicLong(0)
 
     /** Number of lookups answered through DoH; lets a diagnostic prove the resolver is in use. */
     val resolverLookups: Long get() = lookups.get()
@@ -247,36 +292,49 @@ object DnsRuntime {
     /**
      * Resolves [host] through the active DoH provider, or returns null so callers can use the
      * platform resolver. Never throws for transport problems: a failing DNS provider must not
-     * make the app unusable.
+     * make the app unusable. After repeated transport failures the provider is bypassed briefly
+     * so every connection does not pay the full timeout.
      */
     suspend fun resolve(host: String): List<InetAddress>? {
         val active = resolver ?: return null
-        val ipv4 = DnsAnswers.get("$host/1")
-        val ipv6 = DnsAnswers.get("$host/28")
-        if (ipv4 != null || ipv6 != null) return ipv4.orEmpty() + ipv6.orEmpty()
+        if (System.currentTimeMillis() < bypassUntil) return null
+        val key = host.lowercase(Locale.ROOT).trimEnd('.')
+        val ipv4 = DnsAnswers.get("$key/1")
+        val ipv6 = DnsAnswers.get("$key/28")
+        if (ipv4 != null && ipv6 != null) return ipv4 + ipv6
         return try {
-            active.resolve(host)
-        } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+            val result = active.resolve(host)
+            consecutiveFailures.set(0)
+            result
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             lastError = failure.message
-            logger.warn(failure) { "dns lookup failed provider=${activeProvider.id}" }
+            if (consecutiveFailures.incrementAndGet() >= FAILURE_THRESHOLD) {
+                consecutiveFailures.set(0)
+                bypassUntil = System.currentTimeMillis() + BYPASS_MILLIS
+                logger.warn(failure) { "dns provider=${activeProvider.id} failing; using the system resolver for 30s" }
+            } else {
+                logger.warn(failure) { "dns lookup failed provider=${activeProvider.id}" }
+            }
             null
         }
     }
 
-    /** Installs the provider for this process. The JVM resolver provider reads this once. */
+    /** Installs the provider for this process. */
     @Synchronized
     fun install(provider: DnsProvider) {
+        if (provider == activeProvider && (provider == DnsProvider.SYSTEM || resolver != null)) return
+        bypassUntil = 0L
+        consecutiveFailures.set(0)
+        DnsAnswers.clear()
         if (provider == DnsProvider.SYSTEM) {
             activeProvider = DnsProvider.SYSTEM
             resolver = null
-            DnsAnswers.clear()
             return
         }
         activeProvider = provider
         resolver = DohResolver(provider)
-        DnsAnswers.clear()
         logger.info { "dns provider=${provider.id} filtering=${provider.isFiltering}" }
     }
 }

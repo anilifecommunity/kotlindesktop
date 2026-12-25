@@ -32,13 +32,14 @@ internal class AniLifeAddressResolver(
 ) : InetAddressResolver {
     override fun lookupByName(host: String, lookupPolicy: InetAddressResolver.LookupPolicy): Stream<InetAddress> {
         if (host.isNullOrBlank() || !DnsRuntime.isActive) return builtin.lookupByName(host, lookupPolicy)
+        // why: the resolver API is synchronous; never run DoH on the UI thread, just use the system resolver
+        if (java.awt.EventQueue.isDispatchThread()) return builtin.lookupByName(host, lookupPolicy)
         // The DoH endpoint's own name must resolve through the platform, or the query loops.
         if (host.equals(DnsRuntime.provider.host, ignoreCase = true)) return builtin.lookupByName(host, lookupPolicy)
         if (isLiteralAddress(host) || host.equals("localhost", ignoreCase = true)) {
             return builtin.lookupByName(host, lookupPolicy)
         }
         DnsRuntime.noteLookup()
-        // why: the resolver API is synchronous; the DoH call is bounded so a slow provider falls back quickly
         val resolved = runBlocking {
             withTimeoutOrNull(timeoutMillis) { DnsRuntime.resolve(host) }
         }
@@ -48,6 +49,7 @@ internal class AniLifeAddressResolver(
     }
 
     override fun lookupByAddress(addr: ByteArray): String {
+        if (!DnsRuntime.isActive || java.awt.EventQueue.isDispatchThread()) return builtin.lookupByAddress(addr)
         val active = runBlocking {
             withTimeoutOrNull(timeoutMillis) { DnsRuntime.resolve(reverseName(addr)) }
         }

@@ -184,6 +184,7 @@ fun main() {
         appSettings.proxyUsername,
         appSettings.expProxyOnRateLimit,
     ) {
+        delay(400)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             me.enivzoy.anilife.app.data.NetworkSettingsController.apply(appSettings)
         }

@@ -93,6 +93,7 @@ private class RunningBridge(private val proxy: NetworkProxy) {
 
     private fun handle(client: Socket) {
         client.use { incoming ->
+            incoming.soTimeout = 15_000
             val input = BufferedInputStream(incoming.getInputStream())
             val output = BufferedOutputStream(incoming.getOutputStream())
             val head = readHeaders(input) ?: return
@@ -119,7 +120,8 @@ private class RunningBridge(private val proxy: NetworkProxy) {
             output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
             output.flush()
             upstream.use { tunnel ->
-                incoming.soTimeout = 0
+                incoming.soTimeout = 300_000
+                tunnel.soTimeout = 300_000
                 val up = thread(name = "anilife-socks-up", isDaemon = true) {
                     copy(incoming.getInputStream(), tunnel.getOutputStream())
                 }
@@ -150,6 +152,7 @@ private class RunningBridge(private val proxy: NetworkProxy) {
             return
         }
         tunnel.use { upstream ->
+            upstream.soTimeout = 300_000
             val upOut = BufferedOutputStream(upstream.getOutputStream())
             val path = (uri.rawPath.takeIf(String::isNotBlank) ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
             upOut.write("$method $path HTTP/1.1\r\n".toByteArray())

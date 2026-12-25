@@ -1,6 +1,10 @@
 package me.enivzoy.anilife.core.net
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import java.io.Closeable
 import java.io.DataInputStream
@@ -13,10 +17,12 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class SocksBridgeTest {
     @Test
@@ -40,6 +46,46 @@ class SocksBridgeTest {
             val response = client.send(request, HttpResponse.BodyHandlers.ofString())
             assertEquals(200, response.statusCode())
             assertEquals("ok", response.body())
+        } finally {
+            ProxyRuntime.apply(ProxyMode.Direct)
+            socks.close()
+            target.stop(0)
+        }
+    }
+
+    @Test
+    fun handlesConcurrentTunnelsAndLargePayloads() = runBlocking {
+        val payload = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+        val target = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        target.executor = Executors.newCachedThreadPool()
+        target.createContext("/") { exchange ->
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        target.start()
+        val socks = FakeSocks5()
+        socks.start()
+        try {
+            ProxyRuntime.apply(ProxyMode.Manual(NetworkProxy(ProxyKind.SOCKS5, "127.0.0.1", socks.port)))
+            val client = HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(10)).build()
+            val url = URI.create("http://127.0.0.1:${target.address.port}/")
+
+            val started = System.nanoTime()
+            val results = coroutineScope {
+                (1..20).map {
+                    async(Dispatchers.IO) {
+                        client.send(HttpRequest.newBuilder(url).GET().build(), HttpResponse.BodyHandlers.ofByteArray())
+                    }
+                }.awaitAll()
+            }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            results.forEach { response ->
+                assertEquals(200, response.statusCode())
+                assertEquals(payload.size, response.body().size)
+            }
+            val mbPerSecond = (payload.size.toDouble() * results.size / (1024.0 * 1024.0)) / (elapsedMs / 1000.0)
+            assertTrue(elapsedMs < 30_000, "20 tunnels took ${elapsedMs}ms")
+            println("socks stress: 20x4MiB in ${elapsedMs}ms (${"%.1f".format(mbPerSecond)} MiB/s aggregate)")
         } finally {
             ProxyRuntime.apply(ProxyMode.Direct)
             socks.close()
