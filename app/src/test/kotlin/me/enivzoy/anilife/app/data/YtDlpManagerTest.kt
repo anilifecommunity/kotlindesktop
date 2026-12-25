@@ -144,6 +144,23 @@ class YtDlpManagerTest {
         } finally { server.stop(0) }
     }
 
+    @Test fun streamedDownloadClosesTheFileBeforeReturning() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val payload = ByteArray(128 * 1024) { (it % 251).toByte() }
+        server.createContext("/file") { exchange ->
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        try {
+            val file = dir.resolve("staging")
+            val url = URI.create("http://127.0.0.1:${server.address.port}/file")
+            HttpYtDlpTransport.download(url, file, payload.size.toLong())
+            assertContentEquals(payload, Files.readAllBytes(file))
+            Files.delete(file)
+        } finally { server.stop(0) }
+    }
+
     @Test fun httpCancellationDuringStreaming() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val started = CompletableDeferred<Unit>()

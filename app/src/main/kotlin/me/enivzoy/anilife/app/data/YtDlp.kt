@@ -224,7 +224,17 @@ internal object HttpYtDlpTransport : YtDlpTransport {
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).followRedirects(HttpClient.Redirect.NORMAL).build()
     private fun request(url: URI) = HttpRequest.newBuilder(url).timeout(Duration.ofMinutes(5)).header("User-Agent", "AniLife").GET().build()
     override suspend fun bytes(url: URI, limit: Long): ByteArray = send(url, limit, HttpResponse.BodyHandlers.ofByteArray())
-    override suspend fun download(url: URI, destination: Path, limit: Long) { send(url, limit, HttpResponse.BodyHandlers.ofFile(destination)) }
+    override suspend fun download(url: URI, destination: Path, limit: Long) {
+        // Cancelling sendAsync can race ofFile opening the staging path. Own the handle here
+        // so the installer can safely delete the file as soon as this coroutine exits.
+        withContext(Dispatchers.IO) {
+            Files.newOutputStream(destination).use { output ->
+                send(url, limit, HttpResponse.BodyHandlers.ofByteArrayConsumer { chunk ->
+                    chunk.ifPresent { output.write(it) }
+                })
+            }
+        }
+    }
 
     private suspend fun <T> send(url: URI, limit: Long, handler: HttpResponse.BodyHandler<T>): T {
         val bounded = HttpResponse.BodyHandler<T> { info ->
