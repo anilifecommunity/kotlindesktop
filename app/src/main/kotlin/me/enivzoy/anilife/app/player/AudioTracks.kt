@@ -4,7 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.JsonPrimitive
 import me.enivzoy.anilife.app.data.AnimeVideoSource
 import me.enivzoy.anilife.app.data.AudioLanguage
 import me.enivzoy.anilife.app.data.AudioLanguages
@@ -29,7 +29,10 @@ data class PlayerAudioChoice(
 }
 
 internal fun parseAudioTracks(trackListJson: String): List<PlayerAudioTrack> =
-    trackListElements(trackListJson).mapNotNull { track ->
+    parseAudioTracks(trackListElements(trackListJson))
+
+internal fun parseAudioTracks(elements: List<JsonObject>): List<PlayerAudioTrack> =
+    elements.mapNotNull { track ->
         if (track.string("type") != "audio") return@mapNotNull null
         val id = track.string("id")?.toIntOrNull() ?: return@mapNotNull null
         val title = track.string("title")?.takeIf(String::isNotBlank)
@@ -47,7 +50,10 @@ internal fun parseAudioTracks(trackListJson: String): List<PlayerAudioTrack> =
     }
 
 internal fun parseSubtitleTracks(trackListJson: String): List<PlayerSubtitleTrack> =
-    trackListElements(trackListJson).mapNotNull { track ->
+    parseSubtitleTracks(trackListElements(trackListJson))
+
+internal fun parseSubtitleTracks(elements: List<JsonObject>): List<PlayerSubtitleTrack> =
+    elements.mapNotNull { track ->
         if (track.string("type") != "sub") return@mapNotNull null
         val id = track.string("id")?.toIntOrNull() ?: return@mapNotNull null
         val code = track.string("lang")?.takeIf(String::isNotBlank)
@@ -171,8 +177,8 @@ internal data class PlaybackRestore(
 internal fun restorePosition(position: Double, duration: Double): Double =
     if (duration > 0.0) position.coerceIn(0.0, duration) else position.coerceAtLeast(0.0)
 
-private fun trackListElements(trackListJson: String): List<JsonObject> = runCatching {
+internal fun trackListElements(trackListJson: String): List<JsonObject> = runCatching {
     (Json.parseToJsonElement(trackListJson) as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 }.getOrDefault(emptyList())
 
-private fun JsonObject.string(name: String): String? = this[name]?.jsonPrimitive?.contentOrNull
+private fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull

@@ -8,6 +8,23 @@ import kotlin.test.assertTrue
 
 class CaveLibraryIsolationTest {
 	@Test
+	fun batchUpdatesKeepOneConsistentRecordPerId() {
+		val root = Files.createTempDirectory("library-replacements")
+		try {
+			val file = root.resolve("library.properties").toFile()
+			val library = LocalLibraryStore(file)
+			val retained = AnimeCard(1, "Another")
+			val latest = AnimeCard(2, "New title")
+			library.addAll(listOf(retained, AnimeCard(2, "Old")))
+			library.addAll(listOf(AnimeCard(2, "Intermediate", cover = "obsolete"), latest))
+			assertEquals(listOf(retained, latest), library.entries.value)
+			assertEquals(library.entries.value, LocalLibraryStore(file).entries.value)
+		} finally {
+			root.toFile().deleteRecursively()
+		}
+	}
+
+	@Test
 	fun caveAndMainLibrariesPersistIndependently() {
 		val root = Files.createTempDirectory("separate-libraries")
 		try {

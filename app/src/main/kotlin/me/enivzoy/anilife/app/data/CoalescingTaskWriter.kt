@@ -4,7 +4,6 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -13,12 +12,12 @@ import java.util.concurrent.TimeUnit
  * loads the same file, and a shutdown hook flushes whatever is still pending.
  */
 internal class CoalescingTaskWriter(private val name: String, private val delayMs: Long = 300L) {
+    private data class Key(val name: String, val file: File)
+
     companion object {
         private val logger = KotlinLogging.logger("AniLife.storage")
-        private val pending = ConcurrentHashMap<String, () -> Unit>()
-        private val scheduleLock = Any()
+        private val pending = ConcurrentHashMap<Key, () -> Unit>()
         private val writeLock = Any()
-        private var scheduled: ScheduledFuture<*>? = null
         private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "anilife-file-writer").apply { isDaemon = true }
         }
@@ -27,36 +26,44 @@ internal class CoalescingTaskWriter(private val name: String, private val delayM
             Runtime.getRuntime().addShutdownHook(Thread({ flushAll() }, "anilife-file-flush"))
         }
 
-        private fun key(name: String, file: File): String = "$name|${file.absoluteFile.normalize().path}"
-
-        fun flushAll() {
-            pending.keys.toList().forEach { key ->
-                val task = pending.remove(key) ?: return@forEach
-                synchronized(writeLock) {
-                    runCatching(task).onFailure { failure -> logger.warn(failure) { "Could not persist $key" } }
-                }
+        private fun write(key: Key, task: () -> Unit) {
+            try {
+                task()
+            } catch (failure: Exception) {
+                logger.warn { "Could not persist ${key.name} (${failure.javaClass.simpleName})" }
             }
         }
-    }
 
-    fun schedule(file: File, task: () -> Unit) {
-        pending[key(name, file)] = task
-        synchronized(scheduleLock) {
-            scheduled?.cancel(false)
-            scheduled = scheduler.schedule({ flushAll() }, delayMs, TimeUnit.MILLISECONDS)
+        // Claim and run each write under the same lock. Readers must also wait for a write
+        // already claimed by the timer, even if there is no longer a pending entry.
+        private fun flushKey(key: Key) = synchronized(writeLock) {
+            pending.remove(key)?.let { write(key, it) }
+        }
+
+        fun flushAll() = synchronized(writeLock) {
+            pending.keys.forEach { flushKey(it) }
         }
     }
 
-    fun writeNow(task: () -> Unit) {
+    private fun key(file: File) = Key(name, file.absoluteFile.normalize())
+
+    fun schedule(file: File, task: () -> Unit) {
+        val key = key(file)
+        // One timer per pending file. Continuous slider events cannot starve other stores.
+        if (pending.put(key, task) == null) {
+            scheduler.schedule({ flushKey(key) }, delayMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    fun writeNow(file: File, task: () -> Unit) {
+        val key = key(file)
         synchronized(writeLock) {
-            runCatching(task).onFailure { failure -> logger.warn(failure) { "Could not persist $name" } }
+            pending.remove(key)
+            write(key, task)
         }
     }
 
     fun flush(file: File) {
-        val task = pending.remove(key(name, file)) ?: return
-        synchronized(writeLock) {
-            runCatching(task).onFailure { failure -> logger.warn(failure) { "Could not persist ${file.name}" } }
-        }
+        flushKey(key(file))
     }
 }

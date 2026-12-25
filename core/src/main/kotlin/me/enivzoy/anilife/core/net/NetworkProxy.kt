@@ -68,6 +68,7 @@ object ProxyRuntime {
 
     private val installed = java.util.concurrent.atomic.AtomicBoolean(false)
     private val originalSelector: ProxySelector? = runCatching { ProxySelector.getDefault() }.getOrNull()
+    @Volatile
     private var socksBridgePort: Int = 0
 
     val isActive: Boolean get() = effectiveProxy() != null
@@ -78,10 +79,10 @@ object ProxyRuntime {
 
     @Synchronized
     fun apply(newMode: ProxyMode, fallbackOnly: Boolean = false) {
+        if (newMode != mode || this.fallbackOnly != fallbackOnly) escalatedUntil = 0L
         mode = newMode
         this.fallbackOnly = fallbackOnly
         lastError = null
-        if (newMode !is ProxyMode.Manual) escalatedUntil = 0L
         installSelector()
         when (newMode) {
             ProxyMode.Direct, ProxyMode.System -> {
@@ -98,6 +99,7 @@ object ProxyRuntime {
                     socksBridgePort = SocksBridge.ensure(proxy) ?: 0
                     if (socksBridgePort == 0) lastError = "The SOCKS bridge could not start."
                 } else {
+                    SocksBridge.stop()
                     socksBridgePort = 0
                 }
                 proxyLogger.info { "proxy kind=${proxy.kind} host=${proxy.host} port=${proxy.port} auth=${!proxy.username.isNullOrBlank()}" }
@@ -109,6 +111,7 @@ object ProxyRuntime {
      * A provider hit a rate limit. When the proxy is configured as a fallback, provider traffic
      * (and downloads sharing the same route) moves to it for a short window instead of failing.
      */
+    @Synchronized
     fun escalateForRateLimit(): Boolean {
         val manual = mode as? ProxyMode.Manual ?: return false
         if (!fallbackOnly) return false

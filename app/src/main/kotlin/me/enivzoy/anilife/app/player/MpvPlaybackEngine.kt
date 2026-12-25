@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import me.enivzoy.anilife.mpv.EndReason
 import me.enivzoy.anilife.mpv.Event
 import me.enivzoy.anilife.mpv.Format
@@ -19,10 +18,6 @@ import me.enivzoy.anilife.app.data.PlayerAction
 import me.enivzoy.anilife.app.data.Presence
 import me.enivzoy.anilife.app.data.SillyMode
 import me.enivzoy.anilife.app.data.SubtitleAppearance
-import org.jetbrains.skia.ColorAlphaType
-import org.jetbrains.skia.ColorType
-import org.jetbrains.skia.Image as SkiaImage
-import org.jetbrains.skia.ImageInfo
 import java.io.File
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
@@ -123,8 +118,7 @@ internal fun bufferedPlayerOptions(experimental: Boolean, bufferSize: String = "
 /**
  * Drives libmpv for the player screen.
  *
- * mpv decodes into a software render target (see [Mpv.SoftwareVideoSurface]); every decoded
- * frame is turned into an [ImageBitmap] so Compose can draw it under the controls. Transport
+ * mpv renders directly into two alternating Skia bitmaps under the controls. Transport
  * state comes back through mpv property observation, so the seek bar, play/pause icon and end
  * time follow the real playback instead of a simulated clock.
  */
@@ -141,7 +135,7 @@ class MpvPlaybackEngine(
     private val renderWidth: Int = 1280,
     private val renderHeight: Int = 720,
     private val renderFormat: String = "bgra",
-private val playbackBufferSize: String = "auto",
+    private val playbackBufferSize: String = "auto",
     private val gpuAcceleration: String = "off",
     private val experimentalBuffering: Boolean = true,
     private val preferredAudioLanguage: AudioLanguage? = null,
@@ -160,8 +154,9 @@ private val playbackBufferSize: String = "auto",
         private set
     var isPlaying by mutableStateOf(true)
         private set
-    var videoFrame by mutableStateOf<ImageBitmap?>(null)
-        private set
+    internal val frames = VideoFrames(renderWidth.coerceAtLeast(16), renderHeight.coerceAtLeast(16))
+    /** A detached snapshot for callers that need to keep a frame beyond the draw pass. */
+    val videoFrame: ImageBitmap? get() = frames.snapshot()
     var isLoading by mutableStateOf(true)
         private set
     var hasEnded by mutableStateOf(false)
@@ -217,10 +212,10 @@ private val playbackBufferSize: String = "auto",
     )
     @Volatile private var activeSubtitleAppearance = subtitleAppearance
     @Volatile private var lastPresenceReportAt = 0L
-    @Volatile private var lastFrameAt = 0L
     @Volatile private var state = "idle"
     private val positionClock = PositionClock()
 
+    @Synchronized
     fun start() {
         if (worker != null || closed.get()) return
         SillyMode.pause()
@@ -239,6 +234,7 @@ private val playbackBufferSize: String = "auto",
             val hwdec = hwdecFor(gpuAcceleration)
             val mpv = createMpvWithFallback(sourceHeaders, hwdec)
             player = mpv
+            if (closed.get()) return
             applySubtitleAppearanceTo(mpv, activeSubtitleAppearance)
             mpv.observeDouble("time-pos")
             mpv.observeDouble("duration")
@@ -250,28 +246,24 @@ private val playbackBufferSize: String = "auto",
             mpv.startEvents(::onEvent)
             val target = mpv.createSoftwareVideoSurface(renderWidth, renderHeight, renderFormat)
             surface = target
+            if (closed.get()) return
             mpv.loadfile(sourceUrl)
 
+            var nextFrameAt = System.nanoTime()
             while (!closed.get()) {
                 if (target.needsRender()) {
-                    // Limit frame rate to ~30fps to reduce memory pressure from ImageBitmap allocation.
-                    val now = System.currentTimeMillis()
-                    if (now - lastFrameAt < 33L) {
-                        Thread.sleep(33L - (now - lastFrameAt))
-                        continue
-                    }
-                    lastFrameAt = now
-                    val bytes = target.render() ?: continue
-                    videoFrame = SkiaImage.makeRaster(
-                        ImageInfo(renderWidth, renderHeight, ColorType.BGRA_8888, ColorAlphaType.OPAQUE),
-                        bytes,
-                        renderWidth * 4,
-                    ).toComposeImageBitmap()
+                    // update() consumes the pending frame flag. Render it even if we had to wait.
+                    val waitNanos = nextFrameAt - System.nanoTime()
+                    if (waitNanos > 0) java.util.concurrent.TimeUnit.NANOSECONDS.sleep(waitNanos)
+                    if (closed.get()) break
+                    nextFrameAt = System.nanoTime() + 1_000_000_000L / 30
+                    frames.render(target::renderInto)
                 } else {
                     Thread.sleep(8L)
                 }
             }
         } catch (failure: Throwable) {
+            if (closed.get()) return
             error = failure.message?.takeIf(String::isNotBlank)
                 ?: failure::class.simpleName
                 ?: "Playback failed"
@@ -286,6 +278,7 @@ private val playbackBufferSize: String = "auto",
     }
 
     private fun onEvent(event: Event) {
+        if (closed.get()) return
         when (event) {
             is Event.PropertyChange -> when (event.name) {
                 "time-pos" -> (event.value as? PropertyValue.DoubleValue)?.value?.let {
@@ -399,6 +392,7 @@ private val playbackBufferSize: String = "auto",
 
     /** Feeds the Discord worker a playback-state snapshot; caller throttles position-only drift. */
     private fun reportPresence(force: Boolean = false) {
+        if (closed.get()) return
         val info = presenceInfo ?: return
         val now = System.currentTimeMillis()
         if (!force && now - lastPresenceReportAt < 1_000L) return
@@ -752,8 +746,9 @@ private val playbackBufferSize: String = "auto",
 
     private fun refreshTracks() {
         val text = runCatching { player?.getStringProperty("track-list") }.getOrNull() ?: return
-        subtitleTracks = parseSubtitleTracks(text)
-        audioTracks = parseAudioTracks(text)
+        val tracks = trackListElements(text)
+        subtitleTracks = parseSubtitleTracks(tracks)
+        audioTracks = parseAudioTracks(tracks)
     }
 
     override fun close() {
@@ -761,13 +756,17 @@ private val playbackBufferSize: String = "auto",
         audioSwitchGeneration.incrementAndGet()
         audioSwitchPending = false
         onPresence(null)
-        worker?.let { runCatching { it.join(3_000L) } }
-        release()
+        // The worker owns teardown in finally, including a close during startup. Never block
+        // the Compose event thread or free a native handle still in use by the worker.
+        if (!java.awt.EventQueue.isDispatchThread() && Thread.currentThread() !== worker) {
+            worker?.join(3_000L)
+        }
     }
 
     @Synchronized
     private fun release() {
         transition("idle")
+        frames.close()
         surface?.let { runCatching { it.close() } }
         surface = null
         player?.let { runCatching { it.shutdown() } }

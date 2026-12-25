@@ -6,25 +6,23 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
-import java.net.Inet4Address
-import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
 import java.net.UnknownHostException
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.net.http.HttpTimeoutException
 import java.time.Duration
 import java.util.Locale
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 private val logger = KotlinLogging.logger("AniLife.net.dns")
 
@@ -58,12 +56,12 @@ enum class DnsProvider(
     }
 }
 
-internal object DnsAnswers {
-    private const val MAX_CACHE_ENTRIES = 2048
-    private val cache = ConcurrentHashMap<String, CacheEntry>()
+private class DnsAnswers {
+    private val cache = LinkedHashMap<String, CacheEntry>(128, 0.75f, true)
 
     private class CacheEntry(val addresses: List<InetAddress>, val expiresAt: Long)
 
+    @Synchronized
     fun get(key: String, now: Long = System.currentTimeMillis()): List<InetAddress>? {
         val entry = cache[key] ?: return null
         if (entry.expiresAt <= now) {
@@ -73,15 +71,12 @@ internal object DnsAnswers {
         return entry.addresses
     }
 
+    @Synchronized
     fun put(key: String, addresses: List<InetAddress>, ttlSeconds: Long) {
-        if (cache.size >= MAX_CACHE_ENTRIES) {
-            cache.entries.minByOrNull { it.value.expiresAt }?.key?.let(cache::remove)
-        }
         val ttl = ttlSeconds.coerceIn(30L, 86_400L)
         cache[key] = CacheEntry(addresses, System.currentTimeMillis() + ttl * 1_000L)
+        if (cache.size > 2048) cache.remove(cache.keys.first())
     }
-
-    fun clear() = cache.clear()
 }
 
 /**
@@ -90,11 +85,13 @@ internal object DnsAnswers {
  * timeout fires so a stalled provider cannot pin a thread for the full connect timeout.
  */
 internal class DohResolver(
-    private val provider: DnsProvider,
+    val provider: DnsProvider,
     private val http: HttpClient = sharedHttp(),
     private val timeoutMillis: Long = 4_000L,
     private val baseUrl: String = "https://${provider.host}${provider.path}",
 ) {
+    // In-flight answers from a previous provider must never populate the new provider's cache.
+    private val answers = DnsAnswers()
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<List<InetAddress>>>()
 
     init {
@@ -103,9 +100,20 @@ internal class DohResolver(
 
     suspend fun resolve(host: String): List<InetAddress> {
         val key = host.lowercase(Locale.ROOT).trimEnd('.')
+        val v4 = answers.get("$key/1")
+        val v6 = answers.get("$key/28")
+        if (v4 != null && v6 != null) return v4 + v6
         val own = CompletableDeferred<List<InetAddress>>()
-        val existing = inFlight.putIfAbsent(key, own)
-        if (existing != null) return existing.await()
+        while (true) {
+            val existing = inFlight.putIfAbsent(key, own) ?: break
+            try {
+                return existing.await()
+            } catch (cancelled: CancellationException) {
+                // A cancelled waiter must stop. A live waiter can take over a cancelled lookup.
+                currentCoroutineContext().ensureActive()
+                inFlight.remove(key, existing)
+            }
+        }
         try {
             val result = queryBoth(host)
             own.complete(result)
@@ -139,7 +147,7 @@ internal class DohResolver(
 
     private suspend fun query(host: String, type: Int): List<InetAddress> {
         val key = host.lowercase(Locale.ROOT).trimEnd('.') + "/$type"
-        DnsAnswers.get(key)?.let { return it }
+        answers.get(key)?.let { return it }
         val request = HttpRequest.newBuilder(URI.create(baseUrl))
             .timeout(Duration.ofMillis(timeoutMillis))
             .header("Content-Type", "application/dns-message")
@@ -147,11 +155,11 @@ internal class DohResolver(
             .POST(HttpRequest.BodyPublishers.ofByteArray(buildQuery(host, type)))
             .build()
         val response = withContext(Dispatchers.IO) {
-            http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray()).awaitCancellable()
+            http.sendCancellable(request, HttpResponse.BodyHandlers.ofByteArray())
         }
         if (response.statusCode() != 200) throw UnknownHostException("$host: DNS-over-HTTPS returned HTTP ${response.statusCode()}")
         val (records, ttl) = parseResponse(response.body(), host)
-        DnsAnswers.put(key, records, ttl)
+        answers.put(key, records, ttl)
         return records
     }
 
@@ -202,10 +210,7 @@ internal class DohResolver(
             }
             offset = data + length
         }
-        return addresses.filter { address ->
-            !(address is Inet4Address && address.hostAddress == "0.0.0.0") &&
-                !(address is Inet6Address && address.hostAddress == "::")
-        } to ttl
+        return addresses.filterNot { it.isAnyLocalAddress } to ttl
     }
 
     private fun readU16(data: ByteArray, offset: Int): Int {
@@ -246,24 +251,10 @@ internal class DohResolver(
     }
 }
 
-private suspend fun <T> CompletableFuture<T>.awaitCancellable(): T = suspendCancellableCoroutine { continuation ->
-    whenComplete { value, error ->
-        if (error != null) {
-            continuation.resumeWithException((error.cause ?: error) as? Exception ?: error)
-        } else {
-            continuation.resume(value)
-        }
-    }
-    continuation.invokeOnCancellation { cancel(true) }
-}
-
-/** Runtime state of the process-wide resolver; the provider installed at launch cannot change. */
+/** The JVM resolver is fixed at launch. Its selected provider can change at runtime. */
 object DnsRuntime {
     private const val FAILURE_THRESHOLD = 3
     private const val BYPASS_MILLIS = 30_000L
-
-    @Volatile
-    private var activeProvider: DnsProvider = DnsProvider.SYSTEM
 
     @Volatile
     private var resolver: DohResolver? = null
@@ -285,9 +276,9 @@ object DnsRuntime {
         lookups.incrementAndGet()
     }
 
-    val provider: DnsProvider get() = activeProvider
+    val provider: DnsProvider get() = resolver?.provider ?: DnsProvider.SYSTEM
 
-    val isActive: Boolean get() = activeProvider != DnsProvider.SYSTEM
+    val isActive: Boolean get() = resolver != null
 
     /**
      * Resolves [host] through the active DoH provider, or returns null so callers can use the
@@ -295,27 +286,33 @@ object DnsRuntime {
      * make the app unusable. After repeated transport failures the provider is bypassed briefly
      * so every connection does not pay the full timeout.
      */
-    suspend fun resolve(host: String): List<InetAddress>? {
+    suspend fun resolve(host: String): List<InetAddress>? = resolve(host, 4_000L)
+
+    internal suspend fun resolve(host: String, timeoutMillis: Long): List<InetAddress>? {
         val active = resolver ?: return null
         if (System.currentTimeMillis() < bypassUntil) return null
-        val key = host.lowercase(Locale.ROOT).trimEnd('.')
-        val ipv4 = DnsAnswers.get("$key/1")
-        val ipv6 = DnsAnswers.get("$key/28")
-        if (ipv4 != null && ipv6 != null) return ipv4 + ipv6
         return try {
-            val result = active.resolve(host)
-            consecutiveFailures.set(0)
+            // The SPI deadline includes dispatch time and can expire before the HTTP timer.
+            // Count that timeout as a failure, while still propagating caller cancellation.
+            val result = withTimeoutOrNull(timeoutMillis) { active.resolve(host) }
+                ?: throw HttpTimeoutException("DNS-over-HTTPS deadline exceeded")
+            if (consecutiveFailures.get() > 0) synchronized(this) {
+                if (active === resolver) consecutiveFailures.set(0)
+            }
             result
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            lastError = failure.message
-            if (consecutiveFailures.incrementAndGet() >= FAILURE_THRESHOLD) {
-                consecutiveFailures.set(0)
-                bypassUntil = System.currentTimeMillis() + BYPASS_MILLIS
-                logger.warn(failure) { "dns provider=${activeProvider.id} failing; using the system resolver for 30s" }
-            } else {
-                logger.warn(failure) { "dns lookup failed provider=${activeProvider.id}" }
+            synchronized(this) {
+                if (active !== resolver) return null
+                lastError = failure.message
+                if (consecutiveFailures.incrementAndGet() >= FAILURE_THRESHOLD) {
+                    consecutiveFailures.set(0)
+                    bypassUntil = System.currentTimeMillis() + BYPASS_MILLIS
+                    logger.warn(failure) { "dns provider=${active.provider.id} failing; using the system resolver for 30s" }
+                } else {
+                    logger.warn(failure) { "dns lookup failed provider=${active.provider.id}" }
+                }
             }
             null
         }
@@ -324,16 +321,14 @@ object DnsRuntime {
     /** Installs the provider for this process. */
     @Synchronized
     fun install(provider: DnsProvider) {
-        if (provider == activeProvider && (provider == DnsProvider.SYSTEM || resolver != null)) return
+        if (provider == this.provider) return
         bypassUntil = 0L
         consecutiveFailures.set(0)
-        DnsAnswers.clear()
+        lastError = null
         if (provider == DnsProvider.SYSTEM) {
-            activeProvider = DnsProvider.SYSTEM
             resolver = null
             return
         }
-        activeProvider = provider
         resolver = DohResolver(provider)
         logger.info { "dns provider=${provider.id} filtering=${provider.isFiltering}" }
     }

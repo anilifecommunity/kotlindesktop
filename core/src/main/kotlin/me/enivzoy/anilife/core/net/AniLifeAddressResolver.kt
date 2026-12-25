@@ -7,7 +7,6 @@ import java.net.spi.InetAddressResolver
 import java.net.spi.InetAddressResolverProvider
 import java.util.stream.Stream
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 
 private val resolverLogger = KotlinLogging.logger("AniLife.net.resolver")
 
@@ -40,40 +39,20 @@ internal class AniLifeAddressResolver(
             return builtin.lookupByName(host, lookupPolicy)
         }
         DnsRuntime.noteLookup()
-        val resolved = runBlocking {
-            withTimeoutOrNull(timeoutMillis) { DnsRuntime.resolve(host) }
-        }
+        val resolved = runBlocking { DnsRuntime.resolve(host, timeoutMillis) }
         if (resolved == null) return builtin.lookupByName(host, lookupPolicy)
         if (resolved.isEmpty()) throw UnknownHostException("$host is blocked or has no address")
         return resolved.stream()
     }
 
-    override fun lookupByAddress(addr: ByteArray): String {
-        if (!DnsRuntime.isActive || java.awt.EventQueue.isDispatchThread()) return builtin.lookupByAddress(addr)
-        val active = runBlocking {
-            withTimeoutOrNull(timeoutMillis) { DnsRuntime.resolve(reverseName(addr)) }
-        }
-        if (active.isNullOrEmpty()) return builtin.lookupByAddress(addr)
-        return active.first().hostName
-    }
+    // Reverse lookups need PTR records. The DoH client handles only A and AAAA.
+    override fun lookupByAddress(addr: ByteArray): String = builtin.lookupByAddress(addr)
 
     private fun isLiteralAddress(host: String): Boolean {
         val value = host.removePrefix("[").removeSuffix("]")
         if (value.contains(':')) return value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
         val parts = value.split('.')
         return parts.size == 4 && parts.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }
-    }
-
-    private fun reverseName(addr: ByteArray): String = when (addr.size) {
-        4 -> addr.joinToString(".") { (it.toInt() and 0xFF).toString() } + ".in-addr.arpa"
-        16 -> buildString {
-            for (index in 15 downTo 0) {
-                val byte = addr[index].toInt() and 0xFF
-                append("%x.%x.".format(byte and 0x0F, byte shr 4))
-            }
-            append("ip6.arpa")
-        }
-        else -> throw UnknownHostException("Unsupported address length ${addr.size}")
     }
 }
 

@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -75,12 +76,11 @@ suspend fun <T> loadState(block: suspend () -> T): LoadState<T> = try {
 @Composable
 fun Shimmer(modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(8.dp)) {
     val progress by rememberAppLoop(1350)
-    val brush = Brush.linearGradient(
-        colors = listOf(AniLifeColors.Card, AniLifeColors.CardHover, AniLifeColors.Card),
-        start = Offset(progress * 900f - 450f, 0f),
-        end = Offset(progress * 900f, 260f),
-    )
-    Box(modifier.clip(shape).background(brush))
+    val colors = listOf(AniLifeColors.Card, AniLifeColors.CardHover, AniLifeColors.Card)
+    Box(modifier.clip(shape).drawBehind {
+        val x = progress * 900f
+        drawRect(Brush.linearGradient(colors, start = Offset(x - 450f, 0f), end = Offset(x, 260f)))
+    })
 }
 
  

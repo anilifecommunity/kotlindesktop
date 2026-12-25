@@ -41,11 +41,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,16 +100,18 @@ fun DownloadConfigDialog(
     var firstChoiceServer by remember { mutableStateOf(serverOptions.firstOrNull() ?: "Auto") }
     var switchServers by remember { mutableStateOf(false) }
     var skipFiller by remember { mutableStateOf(false) }
-    var activeRange by remember { mutableIntStateOf(0) }
-    val selectedEpisodes = remember { mutableStateListOf<Int>() }
-
-    remember(detail.id) {
-        selectedEpisodes.addAll(episodes.asSequence().filter { it >= startEpisode && it !in downloadedEpisodeNumbers })
-        true
+    var activeRange by remember(detail.id, totalEpisodes) { mutableIntStateOf(0) }
+    val selectedEpisodes = remember(detail.id, totalEpisodes) {
+        mutableStateSetOf<Int>().apply {
+            addAll(episodes.filter { it >= startEpisode && it !in downloadedEpisodeNumbers })
+        }
+    }
+    LaunchedEffect(downloadedEpisodeNumbers) {
+        selectedEpisodes.removeAll(downloadedEpisodeNumbers)
     }
 
-    val selectedCount by remember { derivedStateOf { selectedEpisodes.size } }
-    val selectedPerRange = remember(ranges) {
+    val selectedCount = selectedEpisodes.size
+    val selectedPerRange = remember(detail.id, ranges) {
         ranges.map { range -> derivedStateOf { range.count { it in selectedEpisodes } } }
     }
     val selectedSizeText = remember(selectedCount, selectedResolution) {
@@ -124,14 +127,9 @@ fun DownloadConfigDialog(
 
     fun availableIn(range: List<Int>) = range.filter { it !in downloadedEpisodeNumbers }
 
-    fun selectRange(range: List<Int>) {
-        selectedEpisodes.clear()
-        selectedEpisodes.addAll(availableIn(range))
-    }
-
     fun selectFrom(start: Int) {
         selectedEpisodes.clear()
-        selectedEpisodes.addAll(episodes.asSequence().filter { it >= start && it !in downloadedEpisodeNumbers })
+        selectedEpisodes.addAll(episodes.filter { it >= start && it !in downloadedEpisodeNumbers })
     }
 
     Dialog(
@@ -235,9 +233,9 @@ fun DownloadConfigDialog(
                                     label = uiText(if (allActiveSelected) UiText.DOWNLOAD_CONFIG_CLEAR_RANGE else UiText.DOWNLOAD_CONFIG_SELECT_RANGE, activeReady.size),
                                     onClick = {
                                         if (allActiveSelected) {
-                                            selectedEpisodes.removeAll(activeReady.toSet())
+                                            selectedEpisodes.removeAll(activeReady)
                                         } else {
-                                            activeReady.forEach { if (it !in selectedEpisodes) selectedEpisodes.add(it) }
+                                            selectedEpisodes.addAll(activeReady)
                                         }
                                     },
                                 )
@@ -502,7 +500,7 @@ private fun ServerRow(selected: String, options: List<String>, onSelect: (String
 internal fun EpisodeGrid(
     episodes: List<Int>,
     downloaded: Set<Int>,
-    selected: androidx.compose.runtime.snapshots.SnapshotStateList<Int>,
+    selected: Set<Int>,
     onToggle: (Int) -> Unit,
 ) {
     val gridState = rememberLazyGridState()
@@ -516,7 +514,7 @@ internal fun EpisodeGrid(
         ) {
             items(episodes, key = { it }) { episode ->
                 val isDownloaded = episode in downloaded
-                val isSelected by remember(episode) {
+                val isSelected by remember(episode, selected) {
                     derivedStateOf { episode in selected }
                 }
                 Box(

@@ -104,6 +104,7 @@ import me.enivzoy.anilife.app.data.LocalEpisode
 import me.enivzoy.anilife.app.data.entryKey
 import me.enivzoy.anilife.app.data.isManagedDownloadPath
 import me.enivzoy.anilife.app.data.PortableImportResult
+import me.enivzoy.anilife.app.data.ContinueProgress
 import me.enivzoy.anilife.app.data.ContinueStoreInstance
 import me.enivzoy.anilife.app.data.DownloadJob
 import me.enivzoy.anilife.app.data.DownloadQueueManager
@@ -350,33 +351,20 @@ fun DownloadsScreen(
                 },
             )
         } else if (selectedDownloadAnime == null) {
-            val watchedKeys = remember(continueEntries) {
-                buildSet<String> {
-                    continueEntries.forEach { entry ->
-                        val progress = entry.progress
-                        val lastWatched = if (progress.position >= progress.duration * 0.9) progress.episode else progress.episode - 1.0
-                        var episode = 1.0
-                        // continue rows point at the next unwatched episode, so earlier ones are watched.
-                        while (episode <= lastWatched) {
-                            add(downloadWatchedKey(entry.anime.title, entry.anime.id, episode))
-                            episode += 1.0
-                        }
-                    }
-                }
+            val progressByAnime = remember(continueEntries) {
+                continueEntries.associate { it.anime.id to it.progress }
             }
             DownloadsHome(
                 episodes = episodes,
                 downloadJobs = downloadJobs,
-                watchedKeys = watchedKeys,
+                progressByAnime = progressByAnime,
                 downloadDirectory = settings.downloadDirectory,
                 localSeriesCovers = localSeriesCovers,
                 onSettingsChange = onSettingsChange,
                 onPlaySeries = { localEpisodes ->
                     val ordered = localEpisodes.sortedBy(LocalEpisode::episode)
-                    val resumeEpisode = continueEntries.firstOrNull { it.anime.id == ordered.firstOrNull()?.anime?.id }
-                        ?.progress?.episode
-                    val continueEntry = continueEntries.firstOrNull { it.anime.id == ordered.firstOrNull()?.anime?.id }
-                    val progress = continueEntry?.progress
+                    val progress = ordered.firstOrNull()?.let { progressByAnime[it.anime.id] }
+                    val resumeEpisode = progress?.episode
                     val targetEpisode = if (progress != null && progress.position >= progress.duration * 0.9) {
                         ordered.firstOrNull { it.episode > progress.episode }?.episode ?: resumeEpisode
                     } else {
@@ -568,7 +556,7 @@ fun DownloadsScreen(
 internal fun DownloadsHome(
     episodes: List<LocalEpisode>,
     downloadJobs: List<DownloadJob>,
-    watchedKeys: Set<String>,
+    progressByAnime: Map<Long, ContinueProgress>,
     downloadDirectory: String?,
     localSeriesCovers: Map<Long, String>,
     onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
@@ -595,23 +583,15 @@ internal fun DownloadsHome(
     val root = remember(downloadDirectory) {
         downloadDirectory?.takeIf(String::isNotBlank) ?: DirectMediaDownloader.defaultDownloadDirectory().toString()
     }
-    val storageValues by produceState(
-        initialValue = Triple(formatBytes(episodes.sumOf(LocalEpisode::bytes)), "...", shortenDownloadPath(root)),
-        episodes,
-        root,
-    ) {
-        value = withContext(Dispatchers.IO) {
-            Triple(
-                formatBytes(episodes.sumOf(LocalEpisode::bytes)),
-                formatBytes(downloadRootFreeSpace(root)),
-                shortenDownloadPath(root),
-            )
-        }
+    val savedSize = remember(episodes) { formatBytes(episodes.sumOf(LocalEpisode::bytes)) }
+    val shortRoot = remember(root) { shortenDownloadPath(root) }
+    val freeSpace by produceState("...", episodes, root) {
+        value = withContext(Dispatchers.IO) { formatBytes(downloadRootFreeSpace(root)) }
     }
-    val statsText = uiText(UiText.DOWNLOAD_STORAGE, storageValues.first, storageValues.second, storageValues.third)
+    val statsText = uiText(UiText.DOWNLOAD_STORAGE, savedSize, freeSpace, shortRoot)
     val chooseFolderTitle = uiText(UiText.DOWNLOAD_CHOOSE_FOLDER)
-    val allItems = remember(episodes, downloadJobs, watchedKeys) {
-        buildDownloadsHomeItems(episodes, downloadJobs, watchedKeys)
+    val allItems = remember(episodes, downloadJobs, progressByAnime) {
+        buildDownloadsHomeItems(episodes, downloadJobs, progressByAnime)
     }
     val allSeries = remember(allItems) { buildDownloadsHomeGroups(allItems) }
     val visibleSeries = remember(allSeries, query, filter) {
@@ -1042,7 +1022,7 @@ internal fun aggregateDownloadProgress(progress: List<Float?>): Float? {
 private fun buildDownloadsHomeItems(
     episodes: List<LocalEpisode>,
     jobs: List<DownloadJob>,
-    watchedKeys: Set<String>,
+    progressByAnime: Map<Long, ContinueProgress>,
 ): List<DownloadsListItem> {
     val items = linkedMapOf<String, DownloadsListItem>()
     val seriesByTitle = HashMap<String, DownloadsListItem>()
@@ -1059,7 +1039,7 @@ private fun buildDownloadsHomeItems(
             error = null,
             localEpisode = entry,
             job = null,
-            watched = downloadWatchedKey(anime.title, anime.id, entry.episode) in watchedKeys,
+            watched = episodeWatchProgress(entry.episode, 0, progressByAnime[anime.id])?.watched == true,
             anime = anime,
         )
         seriesByTitle.putIfAbsent(anime.title.trim().lowercase(), items.getValue(key))
@@ -1117,7 +1097,7 @@ private fun buildDownloadsHomeItems(
             error = error,
             localEpisode = local ?: existing?.localEpisode,
             job = job,
-            watched = downloadWatchedKey(title, anime?.id, job.episode) in watchedKeys,
+            watched = episodeWatchProgress(job.episode, 0, progressByAnime[anime.id])?.watched == true,
             anime = anime,
         )
         seriesByTitle.putIfAbsent(title.trim().lowercase(), items.getValue(key))
@@ -1128,8 +1108,6 @@ private fun buildDownloadsHomeItems(
             .thenBy { it.statusText },
     )
 }
-
-private fun downloadWatchedKey(title: String, animeId: Long?, episode: Double): String = "${animeId ?: title}|${episode}"
 
 private fun stableDownloadAnimeId(title: String): Long =
     (java.util.UUID.nameUUIDFromBytes(title.trim().lowercase().toByteArray()).mostSignificantBits and Long.MAX_VALUE).coerceAtLeast(1L)
@@ -1348,7 +1326,8 @@ private fun EpisodeList(
     onRemoveDownload: (String) -> Unit,
     onClearFinishedDownloads: () -> Unit,
 ) {
-    val groups = remember(episodes) {
+    val groups = remember(episodes, selectedAnime == null) {
+        if (selectedAnime != null) return@remember emptyList()
         episodes.groupBy { it.anime.id }
             .values
             .map { entries ->
@@ -1367,7 +1346,7 @@ private fun EpisodeList(
         when (sortMode) {
             "recent" -> base.sortedByDescending { it.second.maxOfOrNull { e -> e.path.toString() } ?: "" }
             "count" -> base.sortedByDescending { it.second.size }
-            else -> base.sortedBy { it.first.title.lowercase() }
+            else -> base
         }
     }
 
@@ -1400,9 +1379,12 @@ private fun EpisodeList(
         val anime = selectedAnime
         var gridLayout by remember(anime.id) { mutableStateOf(false) }
         var selectedKeys by remember(anime.id) { mutableStateOf(emptySet<String>()) }
-        val episodeKeys = selectedEpisodes.map(::downloadEpisodeKey).toSet()
+        val episodeKeys = remember(selectedEpisodes) { selectedEpisodes.mapTo(mutableSetOf(), ::downloadEpisodeKey) }
         val allSelected = episodeKeys.isNotEmpty() && selectedKeys.containsAll(episodeKeys)
-        val resumeEntry = selectedEpisodes.firstOrNull { it.episode == continueEpisode } ?: selectedEpisodes.firstOrNull()
+        val resumeEntry = remember(selectedEpisodes, continueEpisode) {
+            selectedEpisodes.firstOrNull { it.episode == continueEpisode } ?: selectedEpisodes.firstOrNull()
+        }
+        val seriesSize = remember(selectedEpisodes) { formatBytes(selectedEpisodes.sumOf(LocalEpisode::bytes)) }
         var coverOptions by remember(anime.id) { mutableStateOf<List<Path>>(emptyList()) }
         var selectedCover by remember(anime.id) { mutableStateOf<Path?>(null) }
         var coverError by remember(anime.id) { mutableStateOf<String?>(null) }
@@ -1573,7 +1555,7 @@ private fun EpisodeList(
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(anime.title, color = DownloadText, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        val savedSummary = uiText(UiText.DOWNLOAD_SAVED_SUMMARY, selectedEpisodes.size, formatBytes(selectedEpisodes.sumOf(LocalEpisode::bytes)))
+                        val savedSummary = uiText(UiText.DOWNLOAD_SAVED_SUMMARY, selectedEpisodes.size, seriesSize)
                         val activeCount = selectedQueueJobs.count { it.status in ACTIVE_DOWNLOAD_STATUSES }
                         val queuedSummary = uiText(UiText.DOWNLOAD_QUEUED_SUMMARY, activeCount)
                         val continueSummary = continueEpisode?.let { uiText(UiText.DOWNLOAD_CONTINUE_AT, it.episodeLabel()) }

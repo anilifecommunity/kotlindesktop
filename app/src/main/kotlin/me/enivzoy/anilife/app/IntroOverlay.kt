@@ -1,7 +1,6 @@
 ﻿package me.enivzoy.anilife.app
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,10 +14,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import me.enivzoy.anilife.app.player.VideoCanvas
+import me.enivzoy.anilife.app.player.VideoFrames
 import io.github.oshai.kotlinlogging.KotlinLogging
 import me.enivzoy.anilife.app.ui.appTween
 import kotlinx.coroutines.CompletableDeferred
@@ -32,10 +30,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import me.enivzoy.anilife.mpv.Event
 import me.enivzoy.anilife.mpv.Mpv
 import me.enivzoy.anilife.mpv.defaultPlayerOptions
-import org.jetbrains.skia.ColorAlphaType
-import org.jetbrains.skia.ColorType
-import org.jetbrains.skia.Image as SkiaImage
-import org.jetbrains.skia.ImageInfo
 import java.io.File
 
 private val logger = KotlinLogging.logger("AniLife.intro")
@@ -56,7 +50,7 @@ internal fun introPlaybackOptions(): List<Pair<String, String>> =
 @Composable
 fun IntroOverlay(homeReady: Boolean, videoFile: File? = null, onFinished: () -> Unit) {
     val currentHomeReady by rememberUpdatedState(homeReady)
-    var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+    val frames = remember(videoFile) { VideoFrames(INTRO_RENDER_WIDTH, INTRO_RENDER_HEIGHT) }
     var blackCover by remember { mutableStateOf(true) }
     val coverAlpha by animateFloatAsState(
         targetValue = if (blackCover) 1f else 0f,
@@ -80,9 +74,10 @@ fun IntroOverlay(homeReady: Boolean, videoFile: File? = null, onFinished: () -> 
                     destination
                 }
             }
-            val library = Mpv.defaultLibraryPath() ?: error("libmpv wasn't found.")
-            val activePlayer = withContext(Dispatchers.IO) { Mpv(library, introPlaybackOptions()) }
-            player = activePlayer
+            val activePlayer = withContext(Dispatchers.IO) {
+                val library = Mpv.defaultLibraryPath() ?: error("libmpv wasn't found.")
+                Mpv(library, introPlaybackOptions()).also { player = it }
+            }
             activePlayer.setLogLevel("warn")
             val ended = CompletableDeferred<Unit>()
             activePlayer.startEvents { event ->
@@ -104,24 +99,17 @@ fun IntroOverlay(homeReady: Boolean, videoFile: File? = null, onFinished: () -> 
                 }
             }
             val videoSurface = withContext(Dispatchers.IO) {
-                activePlayer.createSoftwareVideoSurface(INTRO_RENDER_WIDTH, INTRO_RENDER_HEIGHT)
+                activePlayer.createSoftwareVideoSurface(INTRO_RENDER_WIDTH, INTRO_RENDER_HEIGHT).also { surface = it }
             }
-            surface = videoSurface
             withContext(Dispatchers.IO) { activePlayer.loadfile(introFile.absolutePath) }
 
             val playbackStartedAt = System.nanoTime()
             val timeout = if (videoFile != null) 30 * 60_000L else INTRO_TIMEOUT_MILLIS
             while (!ended.isCompleted && elapsedMillis(playbackStartedAt) < timeout) {
-                val pixels = withContext(Dispatchers.IO) {
-                    if (videoSurface.needsRender()) videoSurface.render() else null
+                val painted = withContext(Dispatchers.IO) {
+                    videoSurface.needsRender() && frames.render(videoSurface::renderInto)
                 }
-                if (pixels != null) {
-                    val bitmap = SkiaImage.makeRaster(
-                        ImageInfo(INTRO_RENDER_WIDTH, INTRO_RENDER_HEIGHT, ColorType.BGRA_8888, ColorAlphaType.OPAQUE),
-                        pixels,
-                        INTRO_RENDER_WIDTH * 4,
-                    ).toComposeImageBitmap()
-                    frame = bitmap
+                if (painted) {
                     renderedFrame = true
                     blackCover = false
                 } else if (!renderedFrame && elapsedMillis(playbackStartedAt) >= INTRO_FIRST_FRAME_TIMEOUT_MILLIS) {
@@ -143,25 +131,21 @@ fun IntroOverlay(homeReady: Boolean, videoFile: File? = null, onFinished: () -> 
             logger.error(error) { "intro playback failed" }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
-                surface?.close()
-                player?.shutdown()
+                frames.close()
+                try {
+                    surface?.close()
+                } finally {
+                    player?.shutdown()
+                }
             }
         }
-        frame = null
         blackCover = false
         delay(550)
         onFinished()
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        frame?.let {
-            Image(
-                bitmap = it,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Fit,
-            )
-        }
+        VideoCanvas(frames, Modifier.fillMaxSize())
         if (coverAlpha > 0f) {
             Box(
                 Modifier.fillMaxSize()

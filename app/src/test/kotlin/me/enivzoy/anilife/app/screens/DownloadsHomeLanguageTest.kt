@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
@@ -23,6 +24,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.ContinueProgress
 import me.enivzoy.anilife.app.data.LocalEpisode
 import me.enivzoy.anilife.app.ui.AniLifeTheme
 import me.enivzoy.anilife.app.ui.LocalUiLanguage
@@ -49,12 +51,19 @@ class DownloadsHomeLanguageTest {
 				val language = mutableStateOf(UiLanguage.ENGLISH)
 				var actions = 0
 				var autoDetects = 0
-				val episodes = if (populated) listOf(LocalEpisode(AnimeCard(1, "100% Anime"), 1.0, "sub", Path.of("example.mp4"), 100)) else emptyList()
+				val episodes = if (populated) listOf(
+					LocalEpisode(AnimeCard(1, "100% Anime"), 1.5, "sub", Path.of("example.mp4"), 100),
+					LocalEpisode(AnimeCard(2, "Invalid progress"), 2.0, "sub", Path.of("other.mp4"), 100),
+				) else emptyList()
+				val progress = mapOf(
+					1L to ContinueProgress(1.5, 90.0, 100.0),
+					2L to ContinueProgress(Double.POSITIVE_INFINITY, 100.0, 100.0),
+				)
 				setContent {
 					CompositionLocalProvider(LocalUiLanguage provides language.value) {
 						AniLifeTheme(AppSettings()) {
 							DownloadsHome(
-								episodes = episodes, downloadJobs = emptyList(), watchedKeys = emptySet(),
+								episodes = episodes, downloadJobs = emptyList(), progressByAnime = progress,
 								downloadDirectory = null, localSeriesCovers = emptyMap(), onSettingsChange = { actions++ },
 								onPlaySeries = { actions++ }, onDeleteSeries = { _, _ -> actions++ }, onSelectAnime = { actions++ },
 								onAutoDetect = { autoDetects++ }, onBrowse = { actions++ }, browseEnabled = true,
@@ -76,6 +85,12 @@ class DownloadsHomeLanguageTest {
 				button.performMouseInput { click() }
 				waitForIdle()
 				assertEquals(1, autoDetects, "Auto detect at width=$width populated=$populated")
+				if (populated) {
+					onNodeWithText("Invalid progress").assertIsDisplayed()
+					onNodeWithText(UiText.DOWNLOAD_WATCHED.chinese).performMouseInput { click() }
+					onNodeWithText("100% Anime").assertIsDisplayed()
+					onAllNodesWithText("Invalid progress").assertCountEquals(0)
+				}
 				assertEquals(0, actions)
 			}
 		}
@@ -90,7 +105,7 @@ class DownloadsHomeLanguageTest {
 			CompositionLocalProvider(LocalUiLanguage provides language.value) {
 				AniLifeTheme(AppSettings()) {
 					DownloadsHome(
-						episodes = listOf(episode), downloadJobs = emptyList(), watchedKeys = emptySet(),
+						episodes = listOf(episode), downloadJobs = emptyList(), progressByAnime = emptyMap(),
 						downloadDirectory = null, localSeriesCovers = emptyMap(), onSettingsChange = {},
 						onPlaySeries = {}, onDeleteSeries = { _, _ -> }, onSelectAnime = { opened++ }, onAutoDetect = {},
 						onBrowse = {}, browseEnabled = true, onImportPortable = {}, onDirectDownload = {},

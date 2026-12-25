@@ -170,6 +170,21 @@ class DownloadQueueRetryTest {
     }
 
     @Test
+    fun progressBurstsAreBoundedAndLateCallbacksAreIgnored() {
+        var now = 0L
+        val emitted = mutableListOf<Long>()
+        val reporter = DownloadProgressReporter(clock = { now }) { bytes, _, _ -> emitted += bytes }
+        repeat(10_000) { tick ->
+            now = tick * 100_000L
+            reporter.report(tick.toLong(), 10_000L, null)
+        }
+        reporter.report(10_000L, 10_000L, null)
+        assertEquals(999L, reporter.close())
+        reporter.report(500L, 500L, 1f)
+        assertEquals((0L..10_000L step 1_000L).toList(), emitted)
+    }
+
+    @Test
     fun progressFractionUsesFractionalByteDivisionAndHandlesUnknownTotals() {
         assertEquals(0.5f, downloadProgressFraction(50, 100))
         assertEquals(0f, downloadProgressFraction(50, null))

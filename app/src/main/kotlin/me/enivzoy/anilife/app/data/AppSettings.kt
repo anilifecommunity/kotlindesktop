@@ -308,7 +308,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         if (java.awt.EventQueue.isDispatchThread()) {
             writer.schedule(file) { writeSettings(updated) }
         } else {
-            writer.writeNow { writeSettings(updated) }
+            writer.writeNow(file) { writeSettings(updated) }
         }
     }
 

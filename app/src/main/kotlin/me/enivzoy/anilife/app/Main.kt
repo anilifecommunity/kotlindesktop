@@ -9,7 +9,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.DpSize
@@ -75,6 +78,8 @@ import java.awt.Toolkit
 import java.awt.geom.AffineTransform
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import java.util.Properties
 
 private val logger = KotlinLogging.logger {}
@@ -130,8 +135,8 @@ fun main() {
         EventQueue.invokeLater { runCatching { splash?.dispose() } }
     }
     val settingsStore = AppSettingsStore()
-    NetworkSettingsController.applyDns(settingsStore.settings.value)
-    NetworkSettingsController.prepare()
+    val startupSettings = settingsStore.settings.value
+    NetworkSettingsController.prepare(startupSettings)
     DiagnosticLogging.syncWith(settingsStore.settings.value)
     DiagnosticLogging.logSessionContext(settingsStore.settings.value, Updater.currentVersion())
     runCatching { DiagnosticsPaths.ensure() }
@@ -174,6 +179,8 @@ fun main() {
     }
     if (relaunchWithSetupJre { instance?.close() }) return
     instance?.let { acquired -> Runtime.getRuntime().addShutdownHook(Thread { acquired.close() }) }
+    val windowStateStore = WindowStateStore()
+    val savedWindow = windowStateStore.read()
     ExtensionIndexer.start()
     application {
     val setupScope = rememberCoroutineScope()
@@ -183,18 +190,16 @@ fun main() {
     LaunchedEffect(appSettings.effectiveDiagnosticsEnabled) {
         DiagnosticLogging.syncWith(appSettings)
     }
-    LaunchedEffect(
-        appSettings.dnsProvider,
-        appSettings.proxyMode,
-        appSettings.proxyKind,
-        appSettings.proxyHost,
-        appSettings.proxyPort,
-        appSettings.proxyUsername,
-        appSettings.expProxyOnRateLimit,
-    ) {
-        delay(400)
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            me.enivzoy.anilife.app.data.NetworkSettingsController.apply(appSettings)
+    LaunchedEffect(settingsStore) {
+        var first = true
+        settingsStore.settings.distinctUntilChanged(NetworkSettingsController::sameNetwork).collectLatest { current ->
+            val initial = first
+            first = false
+            if (initial && NetworkSettingsController.sameNetwork(startupSettings, current)) return@collectLatest
+            delay(400)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                NetworkSettingsController.apply(current)
+            }
         }
     }
     LaunchedEffect(Unit) {
@@ -231,8 +236,6 @@ fun main() {
         }
     }
 
-    val windowStateStore = remember { WindowStateStore() }
-    val savedWindow = remember { windowStateStore.read() }
     val availableScreens = remember { screenBounds() }
     val restoredBounds = remember { restoreWindowBounds(savedWindow, availableScreens) }
     val state = rememberWindowState(
@@ -312,7 +315,7 @@ fun main() {
             onDispose { if (mainWindow === window) mainWindow = null }
         }
         LaunchedEffect(state) {
-            snapshotFlow { Triple(state.placement, state.size, state.isMinimized) }
+            snapshotFlow { listOf(state.placement, state.position, state.size, state.isMinimized) }
                 .collectLatest {
                     if (state.isMinimized || windowedStyle.value != null) return@collectLatest
                     if (state.placement == WindowPlacement.Fullscreen) return@collectLatest
@@ -321,16 +324,12 @@ fun main() {
                     if (state.placement == WindowPlacement.Fullscreen) return@collectLatest
                     val bounds = window.bounds
                     if (bounds.width <= 0 || bounds.height <= 0) return@collectLatest
+                    val saved = SavedWindow(
+                        bounds.x, bounds.y, bounds.width, bounds.height,
+                        maximized = state.placement == WindowPlacement.Maximized,
+                    )
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        windowStateStore.write(
-                            SavedWindow(
-                                x = bounds.x,
-                                y = bounds.y,
-                                width = bounds.width,
-                                height = bounds.height,
-                                maximized = state.placement == WindowPlacement.Maximized,
-                            ),
-                        )
+                        windowStateStore.write(saved)
                     }
                 }
         }
@@ -361,14 +360,27 @@ fun main() {
                     enabled = appSettings.highRefreshRateUi,
                     reducedMotion = appSettings.reducedMotion,
                 ) {
-                    LaunchedEffect(dependencyManager) { dependencyManager.configurePaths() }
-                    var setupComplete by remember { mutableStateOf(dependencyManager.isSetupComplete()) }
-                    if (!setupComplete && !skipSetup()) {
+                    var setupComplete by remember { mutableStateOf<Boolean?>(null) }
+                    LaunchedEffect(dependencyManager) {
+                        setupComplete = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            dependencyManager.configurePaths()
+                            dependencyManager.isSetupComplete() || skipSetup()
+                        }
+                    }
+                    if (setupComplete == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            androidx.compose.material3.CircularProgressIndicator()
+                        }
+                    } else if (setupComplete == false) {
                         SetupScreen(
                             manager = dependencyManager,
                             onContinue = {
-                                dependencyManager.configurePaths()
-                                setupComplete = true
+                                setupScope.launch {
+                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        dependencyManager.configurePaths()
+                                    }
+                                    setupComplete = true
+                                }
                             },
                         )
                     } else if (showcaseRequested()) {

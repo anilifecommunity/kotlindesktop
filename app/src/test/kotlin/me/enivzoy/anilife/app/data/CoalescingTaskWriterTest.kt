@@ -31,12 +31,31 @@ class CoalescingTaskWriterTest {
     }
 
     @Test
+    fun immediateWriteSupersedesOlderUiWorkForThatFileOnly() {
+        val root = Files.createTempDirectory("anilife-writer-replace")
+        val file = root.resolve("one.txt").toFile()
+        val other = root.resolve("two.txt").toFile()
+        try {
+            val writer = CoalescingTaskWriter("test", delayMs = 60_000L)
+            writer.schedule(file) { file.writeText("old") }
+            writer.schedule(other) { other.writeText("unrelated") }
+            writer.writeNow(file) { file.writeText("new") }
+            writer.flush(file)
+            writer.flush(other)
+            assertEquals("new", file.readText())
+            assertEquals("unrelated", other.readText())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun writeNowIsImmediate() {
         val root = Files.createTempDirectory("anilife-writer-now")
         val file = root.resolve("state.txt").toFile()
         try {
             val writer = CoalescingTaskWriter("test-now", delayMs = 60_000L)
-            writer.writeNow { file.writeText("now") }
+            writer.writeNow(file) { file.writeText("now") }
             assertEquals("now", file.readText())
         } finally {
             root.toFile().deleteRecursively()

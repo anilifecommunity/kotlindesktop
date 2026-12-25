@@ -62,7 +62,7 @@ class ContinueStore(private val file: File = continueFile()) {
         if (java.awt.EventQueue.isDispatchThread()) {
             writer.schedule(file) { writeEntries(entries) }
         } else {
-            writer.writeNow { writeEntries(entries) }
+            writer.writeNow(file) { writeEntries(entries) }
         }
     }
 

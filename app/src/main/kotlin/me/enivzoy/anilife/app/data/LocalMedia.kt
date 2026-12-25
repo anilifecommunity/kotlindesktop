@@ -67,12 +67,12 @@ data class PortableImportResult(
 
 internal class LocalDownloadsStore(private val file: File = downloadsFile()) {
     private val lock = Any()
-    private val loadedEntries = readEntries()
-    private val mutableEntries = MutableStateFlow(reconcile(loadedEntries))
+    private val mutableEntries = MutableStateFlow(loadAndReconcile())
     val entries = mutableEntries.asStateFlow()
 
-    init {
-        val reconciled = mutableEntries.value
+    private fun loadAndReconcile(): List<LocalEpisode> {
+        val loadedEntries = readEntries()
+        val reconciled = reconcile(loadedEntries)
         if (reconciled.size != loadedEntries.size) {
             logger.info {
                 "Reconciled local download index: removed ${loadedEntries.size - reconciled.size} duplicate " +
@@ -83,18 +83,21 @@ internal class LocalDownloadsStore(private val file: File = downloadsFile()) {
                     logger.warn(failure) { "Could not persist the reconciled local download index." }
                 }
         }
+        return reconciled
     }
 
     fun addAll(episodes: List<LocalEpisode>) = synchronized(lock) {
         if (episodes.isEmpty()) return@synchronized
-        val updated = mutableEntries.value.associateBy(::entryKey).toMutableMap()
+        val updated = mutableEntries.value.associateByTo(linkedMapOf(), ::entryKey)
         episodes.forEach { updated[entryKey(it)] = it }
         writeIfChanged(updated.values.sortedWith(compareBy({ it.anime.title.lowercase() }, { it.episode })))
     }
 
     fun addMissing(episodes: List<LocalEpisode>) = synchronized(lock) {
-        val updated = mutableEntries.value.associateBy(::entryKey).toMutableMap()
+        if (episodes.isEmpty()) return@synchronized
+        val updated = mutableEntries.value.associateByTo(linkedMapOf(), ::entryKey)
         episodes.forEach { entry -> updated.putIfAbsent(entryKey(entry), entry) }
+        if (updated.size == mutableEntries.value.size) return@synchronized
         writeIfChanged(updated.values.sortedWith(compareBy({ it.anime.title.lowercase() }, { it.episode })))
     }
 

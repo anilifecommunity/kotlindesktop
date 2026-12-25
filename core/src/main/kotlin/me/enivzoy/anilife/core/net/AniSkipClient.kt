@@ -135,21 +135,19 @@ class AniSkipClient(
     }
 
     /** One GET: the parsed body, null for AniSkip's documented 404, an [IOException] otherwise. */
-    private suspend fun get(url: String): JsonObject? {
+    private suspend fun get(url: String): JsonObject? = withContext(Dispatchers.IO) {
         val request = HttpRequest.newBuilder(URI.create(url))
             .timeout(Duration.ofSeconds(12))
             .header("Accept", "application/json")
             .header("User-Agent", USER_AGENT)
             .GET()
             .build()
-        val response = withContext(Dispatchers.IO) {
-            http.send(request, HttpResponse.BodyHandlers.ofString())
-        }
-        if (response.statusCode() == 404) return null
+        val response = http.sendCancellable(request, HttpResponse.BodyHandlers.ofString())
+        if (response.statusCode() == 404) return@withContext null
         if (response.statusCode() !in 200..299) {
             throw AniSkipException("AniSkip HTTP ${response.statusCode()}")
         }
-        return runCatching { Json.parseToJsonElement(response.body()) as? JsonObject }
+        runCatching { Json.parseToJsonElement(response.body()) as? JsonObject }
             .getOrNull()
             ?: throw AniSkipException("AniSkip sent an unreadable response.")
     }

@@ -153,11 +153,11 @@ internal fun EpisodeSection(
                 },
                 aniListWatchedEpisodes = aniListWatchedEpisodes,
                 continueProgress = continueProgress,
-                localByEpisode = LocalPlayback.entriesFor(localEpisodes, detail.id, detail.title)
-                    .groupBy(LocalEpisode::episode)
-                    .mapValues { (_, list) ->
-                        list.sortedBy { if (it.isUpscaled()) 0 else 1 }.first()
-                    },
+                localByEpisode = remember(localEpisodes, detail.id, detail.title) {
+                    LocalPlayback.entriesFor(localEpisodes, detail.id, detail.title)
+                        .groupBy(LocalEpisode::episode)
+                        .mapValues { (_, list) -> list.firstOrNull { it.isUpscaled() } ?: list.first() }
+                },
                 onWatchEpisode = onWatchEpisode,
             )
         }

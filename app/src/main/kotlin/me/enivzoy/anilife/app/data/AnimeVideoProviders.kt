@@ -132,8 +132,11 @@ internal fun nextPlayableSource(
         isLikelyPlayableStream(source)
 }
 
+private val resolutionPattern = Regex("(\\d{3,4})\\s*p", RegexOption.IGNORE_CASE)
+private val primaryLanguagePattern = Regex("^[a-z]{2,3}$")
+
 private fun resolutionOf(quality: String?): Int =
-    Regex("(\\d{3,4})\\s*p", RegexOption.IGNORE_CASE).find(quality.orEmpty())
+    resolutionPattern.find(quality.orEmpty())
         ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
 /** Hentai modules are only queried for 18+ or Ecchi titles. */
@@ -164,7 +167,7 @@ internal fun prioritizeAudioLanguage(
 
 private fun primaryLanguageCode(raw: String): String? {
     val value = raw.trim().substringBefore('-').lowercase()
-    return value.takeIf { Regex("^[a-z]{2,3}$").matches(it) }
+    return value.takeIf { primaryLanguagePattern.matches(it) }
 }
 
 /** Miruro's public catalog API, following the same AniList-id → episode → provider flow as AniLife. */
@@ -205,10 +208,14 @@ class AnimeVideoProviders(
         if (manualOnly) return@withContext (1..(expectedCount ?: 1).coerceIn(1, MAX_FALLBACK_EPISODES)).map { AnimeEpisode(it.toDouble(), null) }
         val catalogEpisodes = runCatching {
             val title = title(anilistId) ?: return@runCatching emptyList()
-            val root = json.parseToJsonElement(get("v1/anime/${path(title)}/episodes", mapOf("limit" to "10000"))) as? JsonObject
+            val root = json.parseToJsonElement(get("v1/anime/${path(title)}/episodes", mapOf("limit" to MAX_CATALOG_EPISODES.toString()))) as? JsonObject
                 ?: return@runCatching emptyList()
             parseAnimeEpisodes(root)
-        }.getOrDefault(emptyList())
+        }.getOrElse { failure ->
+            if (failure is CancellationException) throw failure
+            ProviderLog.warn("Episode catalog unavailable, using the expected episode count", failure)
+            emptyList()
+        }
         val episodes = catalogEpisodes.ifEmpty {
             (1..expectedCount.orZero().coerceIn(0, MAX_FALLBACK_EPISODES)).map { AnimeEpisode(it.toDouble(), null) }
         }
@@ -219,7 +226,10 @@ class AnimeVideoProviders(
         if (malId == null || missingTitleNumbers.isEmpty()) return@withContext episodes
 
         val titles = runCatching { episodeTitles(malId, missingTitleNumbers.maxOrNull() ?: return@runCatching emptyMap()) }
-            .onFailure { System.err.println("MyAnimeList episode-title lookup failed: ${it.message}") }
+            .onFailure {
+                if (it is CancellationException) throw it
+                ProviderLog.warn("MyAnimeList episode-title lookup failed", it)
+            }
             .getOrDefault(emptyMap())
         episodes.map { episode ->
             if (episode.title.isNullOrBlank() && episode.number % 1.0 == 0.0) {
@@ -231,11 +241,11 @@ class AnimeVideoProviders(
     }
 
     suspend fun episodeTitles(malId: Long, throughEpisode: Int): Map<Int, String> = withContext(Dispatchers.IO) {
-        malEpisodeTitles(malId, throughEpisode)
+        runInterruptible { malEpisodeTitles(malId, throughEpisode) }
     }
 
     private fun malEpisodeTitles(malId: Long, throughEpisode: Int): Map<Int, String> {
-        if (throughEpisode < 1) return emptyMap()
+        if (throughEpisode !in 1..MAX_CATALOG_EPISODES) return emptyMap()
         val cached = malEpisodeTitleCache[malId].orEmpty()
         if ((1..throughEpisode).all(cached::containsKey)) return cached
 
@@ -278,8 +288,7 @@ class AnimeVideoProviders(
             }
             return response.body()
         } catch (error: InterruptedException) {
-            Thread.currentThread().interrupt()
-            throw IOException("MyAnimeList episode lookup was interrupted.", error)
+            throw CancellationException("MyAnimeList episode lookup was interrupted.", error)
         }
     }
 
@@ -290,6 +299,7 @@ class AnimeVideoProviders(
             if (kind?.equals("regular", ignoreCase = true) == false) return@mapNotNull null
             val number = (episode["episode_number"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
                 ?: return@mapNotNull null
+            if (!number.isFinite() || number <= 0 || number > MAX_CATALOG_EPISODES) return@mapNotNull null
             fun value(name: String) = (episode[name] as? JsonPrimitive)?.contentOrNull
             AnimeEpisode(
                 number = number,
@@ -415,7 +425,7 @@ class AnimeVideoProviders(
         return (root.array("data")?.firstOrNull() as? JsonObject)?.string("id")?.also { titleIds[anilistId] = it }
     }
 
-    private fun get(path: String, query: Map<String, String> = emptyMap()): String {
+    private suspend fun get(path: String, query: Map<String, String> = emptyMap()): String {
         var last: Throwable? = null
         for (origin in MIRURO_ORIGINS) {
             try {
@@ -430,7 +440,7 @@ class AnimeVideoProviders(
                     .header("Accept", "application/json, application/octet-stream;q=0.9, */*;q=0.8")
                     .GET().build()
                 val response = ResourceTracker.networkOpened(request.uri().host).use {
-                    http.send(request, HttpResponse.BodyHandlers.ofByteArray())
+                    runInterruptible { http.send(request, HttpResponse.BodyHandlers.ofByteArray()) }
                 }
                 if (response.statusCode() !in 200..299) {
                     val detail = response.body().toString(Charsets.UTF_8).take(180)
@@ -443,9 +453,8 @@ class AnimeVideoProviders(
             } catch (error: IOException) {
                 if (error.message?.startsWith("Provider catalog rejected") == true) throw error
                 last = error
-            } catch (error: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw IOException("Provider lookup was interrupted.", error)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 last = error
             }

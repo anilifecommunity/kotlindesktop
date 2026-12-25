@@ -109,8 +109,10 @@ import me.enivzoy.anilife.core.model.statusLabel
 import me.enivzoy.anilife.core.net.RecapFinder
 import me.enivzoy.anilife.core.net.RecapStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.nio.file.Path
 
@@ -241,7 +243,8 @@ internal fun DetailScreen(
                 ErrorPanel(current.message, onRetry = { attempt++ })
             }
             is LoadState.Ready -> {
-                val remoteEntry = trackingEntries.firstOrNull { it.matches(current.value.toCard()) }
+                val card = remember(current.value) { current.value.toCard() }
+                val remoteEntry = remember(trackingEntries, card) { trackingEntries.firstOrNull { it.matches(card) } }
                 DetailContent(
                     detail = current.value,
                     providers = providers,
@@ -259,7 +262,7 @@ internal fun DetailScreen(
                     },
                     recapLoading = isLoadingRecap,
                     inLibrary = if (!caveMode && identity != null) {
-                        trackingEntries.any { it.matches(current.value.toCard()) }
+                        remoteEntry != null
                     } else {
                         library.any { it.id == current.value.id }
                     },
@@ -272,10 +275,11 @@ internal fun DetailScreen(
                     queueManager = if (caveMode) caveDownloads?.queue else queueManager,
                     settings = settings,
                     localEpisodes = localEpisodes,
-                    upscaled = localEpisodes.any { it.matchesAnime(current.value.id, current.value.title) && it.isUpscaled() },
+                    upscaled = remember(localEpisodes, card.id, card.title) {
+                        localEpisodes.any { it.isUpscaled() && it.matchesAnime(card.id, card.title) }
+                    },
                     onDownloadClick = { showDownloadDialog = true },
                     onToggleLibrary = {
-                    val remoteEntry = trackingEntries.firstOrNull { it.matches(current.value.toCard()) }
                     if (!caveMode && identity != null) {
                         scope.launch {
                             aniListActionPending = true
@@ -284,7 +288,7 @@ internal fun DetailScreen(
                                 if (remoteEntry != null) {
                                     me.enivzoy.anilife.app.data.TrackingAccount.deleteEntry(remoteEntry)
                                 } else {
-                                    me.enivzoy.anilife.app.data.TrackingAccount.addToList(current.value.toCard())
+                                    me.enivzoy.anilife.app.data.TrackingAccount.addToList(card)
                                 }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
@@ -301,7 +305,7 @@ internal fun DetailScreen(
                             if (library.any { it.id == current.value.id }) {
                                 store.remove(current.value.id)
                             } else {
-                                store.add(current.value.toCard())
+                                store.add(card)
                             }
                             null
                         } catch (error: IOException) {
@@ -522,10 +526,12 @@ internal fun DetailScreen(
     }
     if (showDownloadDialog && (queueManager != null || caveDownloads != null) && loadedDetail != null) {
         val d = loadedDetail!!
-        val downloaded = localEpisodes
-            .filter { it.anime.id == d.id || (!caveMode && MediaAutoDetector.matchScore(d.title, it.anime) >= 0.55) }
-            .map { it.episode.toInt() }
-            .toSet()
+        val downloaded = remember(localEpisodes, d.id, d.title, caveMode) {
+            localEpisodes.asSequence()
+                .filter { it.anime.id == d.id || (!caveMode && MediaAutoDetector.matchScore(d.title, it.anime) >= 0.55) }
+                .map { it.episode.toInt() }
+                .toSet()
+        }
         DownloadConfigDialog(
             detail = d,
             downloadedEpisodeNumbers = downloaded,
@@ -542,9 +548,9 @@ internal fun DetailScreen(
                     val selectedEpisodes = config.episodeNumbers
                     var queued = 0
                     try {
-                        val downloadRoot = DirectMediaDownloader.ensureDownloadDirectory(
-                            java.nio.file.Path.of(config.saveDirectory),
-                        )
+                        val downloadRoot = withContext(Dispatchers.IO) {
+                            DirectMediaDownloader.ensureDownloadDirectory(Path.of(config.saveDirectory))
+                        }
                         val target = me.enivzoy.anilife.app.data.DownloadTarget(
                             resolution = when (config.resolution) {
                                 Resolution.Auto, Resolution.P1080 -> 1080
@@ -984,7 +990,10 @@ private fun DetailSections(
 ) {
     val aniListEntries by me.enivzoy.anilife.app.data.TrackingAccount.entries.collectAsState()
     val continueEntries by continueStore.entries.collectAsState()
-    val watchedEpisodes = if (caveMode) 0 else aniListEntries.firstOrNull { it.matches(detail.toCard()) }?.progress ?: 0
+    val watchedEpisodes = remember(aniListEntries, detail, caveMode) {
+        val card = detail.toCard()
+        if (caveMode) 0 else aniListEntries.firstOrNull { it.matches(card) }?.progress ?: 0
+    }
     val continueProgress = if (privatePlayback) null else continueEntries.firstOrNull { it.anime.id == detail.id }?.progress
     val tabs = buildList {
         add("Episodes")

@@ -4,6 +4,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.Test
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
  
@@ -29,6 +30,13 @@ class MpvBindingTest {
 
         val deadline = System.currentTimeMillis() + 5_000
         while (events.none { it is Event.EndFile } && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        mpv.shutdown()
+        // The confirmation worker can finish a tick after the player closes.
+        assertNull(mpv.getStringProperty("aid"))
+        assertNull(mpv.getDoubleProperty("time-pos"))
+        assertNull(mpv.getFlagProperty("pause"))
+        mpv.pause()
+        mpv.stop()
         mpv.shutdown()
 
         val end = events.firstOrNull { it is Event.EndFile } as? Event.EndFile

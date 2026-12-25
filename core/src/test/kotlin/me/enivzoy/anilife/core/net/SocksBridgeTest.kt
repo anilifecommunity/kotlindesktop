@@ -26,6 +26,47 @@ import kotlin.test.assertTrue
 
 class SocksBridgeTest {
     @Test
+    fun connectKeepsBytesBufferedWithTheHeadersAndTheSocksReply() {
+        withSocks4Connection("ping") { client, peer ->
+            peer.getOutputStream().write(byteArrayOf(0, 90, 0, 0, 0, 0, 0, 0) + "pong".toByteArray())
+            val expected = "HTTP/1.1 200 Connection Established\r\n\r\npong"
+            assertEquals(expected, String(client.getInputStream().readNBytes(expected.length)))
+            assertEquals("ping", String(peer.getInputStream().readNBytes(4)))
+        }
+    }
+
+    @Test
+    fun aTruncatedSocksReplyFailsAndReleasesTheUpstreamSocket() {
+        withSocks4Connection("") { client, peer ->
+            peer.getOutputStream().write(byteArrayOf(0, 90))
+            peer.shutdownOutput()
+            assertEquals("HTTP/1.1 502 Bad Gateway", client.getInputStream().bufferedReader().readLine())
+            assertEquals(-1, peer.getInputStream().read())
+        }
+    }
+
+    private fun withSocks4Connection(payload: String, check: (Socket, Socket) -> Unit) {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { upstream ->
+            val proxy = NetworkProxy(ProxyKind.SOCKS4, "127.0.0.1", upstream.localPort)
+            val bridgePort = checkNotNull(SocksBridge.ensure(proxy))
+            try {
+                Socket("127.0.0.1", bridgePort).use { client ->
+                    client.soTimeout = 5_000
+                    client.getOutputStream().write("CONNECT 127.0.0.1:80 HTTP/1.1\r\n\r\n$payload".toByteArray())
+                    upstream.soTimeout = 5_000
+                    upstream.accept().use { peer ->
+                        peer.soTimeout = 5_000
+                        assertEquals(9, peer.getInputStream().readNBytes(9).size)
+                        check(client, peer)
+                    }
+                }
+            } finally {
+                SocksBridge.stop()
+            }
+        }
+    }
+
+    @Test
     fun proxiesPlainHttpThroughSocks5() = runBlocking {
         val target = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         target.createContext("/") { exchange ->

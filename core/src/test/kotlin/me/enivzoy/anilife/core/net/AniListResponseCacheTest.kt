@@ -69,6 +69,17 @@ class AniListResponseCacheTest {
     }
 
     @Test
+    fun uncachedRequestsSkipBothCacheReadsAndWrites() = runBlocking {
+        val client = client(object : ResponseCache {
+            override fun get(key: String): CachedResponse? = error("unexpected read")
+            override fun put(key: String, data: JsonObject) = error("unexpected write")
+        })
+        client.eventCardsByIds(listOf(1L))
+        client.random()
+        assertEquals(2, requests)
+    }
+
+    @Test
     fun anExpiredEntryFetchesAgain() = runBlocking {
         val cache = MemoryCache { now }
         val client = client(cache)
@@ -97,7 +108,7 @@ class AniListResponseCacheTest {
     }
 
     @Test
-    fun aColdCacheSurfacesTheFailure() = runBlocking {
+    fun aColdCacheSurfacesTheFailure() = runBlocking<Unit> {
         status = HttpURLConnection.HTTP_INTERNAL_ERROR
         body = "upstream is down"
 

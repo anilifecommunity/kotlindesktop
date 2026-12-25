@@ -84,6 +84,11 @@ internal fun appendSearchPage(current: SearchPage, incoming: SearchPage): Search
         hasNext = incoming.hasNext,
     )
 
+internal data class SearchCursor(val query: String, val genre: String?, val page: Int = 1) {
+    fun next(input: String, selectedGenre: String?): SearchCursor? =
+        if (input.trim() == query && selectedGenre == genre) copy(page = page + 1) else null
+}
+
 @Composable
 fun BrowseScreen(
     repository: AniListRepository,
@@ -94,7 +99,7 @@ fun BrowseScreen(
     var genre by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf<LoadState<SearchPage>>(LoadState.Loading) }
-    var loadedPage by remember { mutableIntStateOf(1) }
+    var cursor by remember { mutableStateOf<SearchCursor?>(null) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var asyncRefreshing by remember { mutableStateOf(false) }
@@ -105,6 +110,10 @@ fun BrowseScreen(
 
     LaunchedEffect(query, genre, reload) {
         val generation = ++searchGeneration
+        // Old cards can remain visible during debounce or a failed refresh. Never page them
+        // with the new query until its first page has actually arrived.
+        cursor = null
+        val first = SearchCursor(query.trim(), genre)
         loadMoreJob?.cancel()
         loadMoreJob = null
         loadingMore = false
@@ -113,7 +122,6 @@ fun BrowseScreen(
         // every change waits at least 300 ms, so a burst of keystrokes collapses into one request.
         delay(if (settings.expDebouncedSearch) 350 else 300)
         if (generation != searchGeneration) return@LaunchedEffect
-        loadedPage = 1
         val previous = (state as? LoadState.Ready)?.value
         if (!settings.expAsyncFetching || previous == null) {
             state = LoadState.Loading
@@ -121,7 +129,7 @@ fun BrowseScreen(
         } else {
             asyncRefreshing = true
         }
-        val result = loadState { repository.search(query = query.trim(), genre = genre) }
+        val result = loadState { repository.search(query = first.query, genre = first.genre) }
         if (generation != searchGeneration) return@LaunchedEffect
         asyncRefreshing = false
         if (settings.expAsyncFetching && result is LoadState.Failed && previous != null) {
@@ -130,6 +138,7 @@ fun BrowseScreen(
         } else {
             asyncRefreshError = null
             state = result
+            if (result is LoadState.Ready) cursor = first
         }
     }
 
@@ -138,21 +147,19 @@ fun BrowseScreen(
         val current = state as? LoadState.Ready ?: return
         if (!current.value.hasNext) return
         val generation = searchGeneration
-        val targetQuery = query.trim()
-        val targetGenre = genre
-        val nextPage = loadedPage + 1
+        val next = cursor?.next(query, genre) ?: return
         loadingMore = true
         loadMoreError = null
         loadMoreJob = scope.launch {
             try {
-                val result = loadState { repository.search(targetQuery, targetGenre, nextPage) }
-                if (generation != searchGeneration || targetQuery != query.trim() || targetGenre != genre) return@launch
+                val result = loadState { repository.search(next.query, next.genre, next.page) }
+                if (generation != searchGeneration || next.query != query.trim() || next.genre != genre) return@launch
                 when (result) {
                     is LoadState.Ready -> {
                         val shown = (state as? LoadState.Ready)?.value
                         if (shown != null) {
                             state = LoadState.Ready(appendSearchPage(shown, result.value))
-                            loadedPage = nextPage
+                            cursor = next
                             loadMoreError = null
                         }
                     }
@@ -263,7 +270,7 @@ fun BrowseScreen(
                         ResultsGrid(
                             page = current.value,
                             onOpen = onOpen,
-                            onLoadMore = if (settings.expPagination && current.value.hasNext) ::loadMore else null,
+                            onLoadMore = if (settings.expPagination && current.value.hasNext && cursor != null) ::loadMore else null,
                             loadingMore = loadingMore,
                             loadMoreError = loadMoreError,
                             useKeys = settings.expHardwareScrolling,
@@ -292,10 +299,10 @@ private fun ResultsGrid(
     val hasError by rememberUpdatedState(loadMoreError != null)
 
     LaunchedEffect(gridState) {
-        snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+        snapshotFlow { if (canLoadMore) gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index else null }
             .distinctUntilChanged()
             .collect { last ->
-                if (canLoadMore && hasNext && !hasError && last >= itemCount - 5) loadMore?.invoke()
+                if (last != null && hasNext && !hasError && last >= itemCount - 5) loadMore?.invoke()
             }
     }
 

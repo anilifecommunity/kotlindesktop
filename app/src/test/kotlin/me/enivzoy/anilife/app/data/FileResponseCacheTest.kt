@@ -77,6 +77,23 @@ class FileResponseCacheTest {
     }
 
     @Test
+    fun trimsOnlyCacheKeysAndKeepsMostRecentEntriesAcrossRestarts() {
+        val unrelated = File(directory, "settings.json").apply { writeText("{}") }
+        val keys = (1..5).map { it.toString().padStart(64, '0') }
+        keys.take(4).forEachIndexed { index, key ->
+            File(directory, "$key.json").apply {
+                writeText("{}")
+                setLastModified(1_600_000_000_000L + 10_000L * index)
+            }
+        }
+        val cache = FileResponseCache(directory, maxEntries = 2)
+        cache.put(keys.last(), buildJsonObject {})
+        assertEquals(setOf(unrelated.name, "${keys[3]}.json", "${keys[4]}.json"), directory.list().orEmpty().toSet())
+        cache.put(KEY, buildJsonObject {})
+        assertEquals(setOf(unrelated.name, "${keys[4]}.json", "$KEY.json"), directory.list().orEmpty().toSet())
+    }
+
+    @Test
     fun aStoredObjectSurvivesARestart() {
         FileResponseCache(directory).put(KEY, buildJsonObject { put("index", 7) })
 

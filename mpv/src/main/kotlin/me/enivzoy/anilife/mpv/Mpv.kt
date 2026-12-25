@@ -2,10 +2,12 @@ package me.enivzoy.anilife.mpv
 
 import com.sun.jna.Function
 import com.sun.jna.Memory
+import com.sun.jna.Native
 import com.sun.jna.NativeLibrary
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -108,6 +110,9 @@ class Mpv(
     private val handle: Pointer = createHandle()
 
     private val stopRequested = AtomicBoolean(false)
+    // Commands and property reads can overlap shutdown (e.g. an audio confirmation).
+    // Guard handle access, but never hold this monitor while waiting for the event thread.
+    private var destroyed = false
     private val handlers = CopyOnWriteArrayList<(Event) -> Unit>()
     private val observed = ConcurrentHashMap<Long, String>()
     private val nextId = AtomicLong(1)
@@ -126,7 +131,7 @@ class Mpv(
                 val code: Int = callInt(mpvSetOptionString, arrayOf<Any?>(handle, cstr(name), cstr(value)))
                 if (code == MPV_ERROR_OPTION_NOT_FOUND) continue
                 if (code != MPV_ERROR_NONE) logger.error { "mpv option $name failed code=$code ${errorString(code)}" }
-                check(code == MPV_ERROR_NONE) { "mpv option ${name}=${value} failed with code $code: ${errorString(code)}" }
+                check(code == MPV_ERROR_NONE) { "mpv option $name failed with code $code: ${errorString(code)}" }
             }
 
             val code: Int = callInt(mpvInitialize, arrayOf<Any?>(handle))
@@ -181,19 +186,25 @@ class Mpv(
         setProperty(name, value)
     }
 
+    @Synchronized
     fun getDoubleProperty(name: String): Double? {
+        if (destroyed) return null
         val data = Memory(8L)
         val code = callInt(mpvGetProperty, arrayOf<Any?>(handle, cstr(name), MPV_FORMAT_DOUBLE, data))
         return if (code == MPV_ERROR_NONE) data.getDouble(0) else null
     }
 
+    @Synchronized
     fun getFlagProperty(name: String): Boolean? {
+        if (destroyed) return null
         val data = Memory(4L)
         val code = callInt(mpvGetProperty, arrayOf<Any?>(handle, cstr(name), MPV_FORMAT_FLAG, data))
         return if (code == MPV_ERROR_NONE) data.getInt(0) != 0 else null
     }
 
+    @Synchronized
     fun getStringProperty(name: String): String? {
+        if (destroyed) return null
         val value = callPointer(mpvGetPropertyString, arrayOf<Any?>(handle, cstr(name))) ?: return null
         return try {
             value.getString(0, "UTF-8")
@@ -202,7 +213,9 @@ class Mpv(
         }
     }
 
+    @Synchronized
     fun observeProperty(name: String, format: Format) {
+        if (destroyed) return
         val id = nextId.getAndIncrement()
         observed[id] = name
         val code = callInt(mpvObserveProperty, arrayOf<Any?>(handle, id, cstr(name), formatCode(format)))
@@ -256,9 +269,12 @@ class Mpv(
     override fun shutdown() {
         if (!stopRequested.compareAndSet(false, true)) return
         callVoid(mpvWakeup, arrayOf<Any?>(handle))
-        eventThread.join()
-        callVoid(mpvTerminateDestroy, arrayOf<Any?>(handle))
-        ResourceTracker.mpvDestroyed()
+        if (Thread.currentThread() !== eventThread) eventThread.join()
+        synchronized(this) {
+            destroyed = true
+            callVoid(mpvTerminateDestroy, arrayOf<Any?>(handle))
+            ResourceTracker.mpvDestroyed()
+        }
         logger.debug { "mpv_terminate_destroy completed" }
     }
 
@@ -267,9 +283,8 @@ class Mpv(
     }
 
     /**
-     * A software-rendered mpv frame target. mpv paints BGRA frames into a native buffer;
-     * [render] copies the newest frame into a reusable byte array that Compose can turn into
-     * an `ImageBitmap`.
+     * A software-rendered mpv frame target. [renderInto] paints into a caller-owned native
+     * buffer. [render] provides a reusable byte array for callers that need a copy.
      *
      * Software rendering (rather than `wid`/OpenGL) keeps the video inside the Compose scene
      * graph, so the player chrome can be drawn on top of it instead of being covered by a
@@ -281,9 +296,11 @@ class Mpv(
         private val format: String = "bgra",
     ) : AutoCloseable {
         private val closed = AtomicBoolean(false)
-        private val stride = width * 4
-        private val pixels = Memory(width.toLong() * height * 4L)
-        private val frameBytes = ByteArray(width * height * 4)
+        private val stride = Math.multiplyExact(width, 4)
+        private val byteCount = Math.multiplyExact(stride, height)
+        private val pixels by lazy { ByteBuffer.allocateDirect(byteCount) }
+        private val frameBytes by lazy { ByteArray(byteCount) }
+        private var pixelPointerOffset = 0L
         private val sizeMemory = Memory(8L).apply {
             setInt(0, width)
             setInt(4, height)
@@ -297,7 +314,10 @@ class Mpv(
         init {
             renderParams = buildRenderParams()
             val out = PointerByReference()
-            val code = callInt(mpvRenderContextCreate, arrayOf<Any?>(out, handle, renderParams))
+            val code = synchronized(this@Mpv) {
+                check(!stopRequested.get()) { "mpv is shutting down" }
+                callInt(mpvRenderContextCreate, arrayOf<Any?>(out, handle, renderParams))
+            }
             check(code == MPV_ERROR_NONE) {
                 "mpv_render_context_create(sw) failed with code $code: ${errorString(code)}"
             }
@@ -310,12 +330,13 @@ class Mpv(
                 MPV_RENDER_PARAM_SW_SIZE to sizeMemory,
                 MPV_RENDER_PARAM_SW_FORMAT to formatMemory,
                 MPV_RENDER_PARAM_SW_STRIDE to strideMemory,
-                MPV_RENDER_PARAM_SW_POINTER to pixels,
+                MPV_RENDER_PARAM_SW_POINTER to Pointer.NULL,
             )
             val memory = Memory((entries.size + 1) * 16L)
             entries.forEachIndexed { index, (type, pointer) ->
                 val base = index * 16L
                 memory.setInt(base, type)
+                if (type == MPV_RENDER_PARAM_SW_POINTER) pixelPointerOffset = base + 8L
                 memory.setPointer(base + 8, pointer)
             }
             memory.setInt(entries.size * 16L, MPV_RENDER_PARAM_INVALID)
@@ -337,10 +358,23 @@ class Mpv(
          */
         fun render(): ByteArray? = synchronized(this) {
             if (closed.get()) return null
-            val code = callInt(mpvRenderContextRender, arrayOf<Any?>(context, renderParams))
-            if (code != MPV_ERROR_NONE) return null
-            pixels.read(0, frameBytes, 0, frameBytes.size)
+            if (!renderInto(pixels)) return null
+            pixels.get(0, frameBytes)
             frameBytes
+        }
+
+        /** Writes one frame at offset zero. The caller owns the buffer and keeps it alive for this call. */
+        fun renderInto(destination: ByteBuffer): Boolean = synchronized(this) {
+            if (closed.get()) return false
+            require(destination.isDirect && !destination.isReadOnly && destination.position() == 0 &&
+                destination.remaining() >= byteCount) { "Expected a writable direct buffer of at least $byteCount bytes" }
+            renderParams.setPointer(pixelPointerOffset, Native.getDirectBufferPointer(destination))
+            try {
+                callInt(mpvRenderContextRender, arrayOf<Any?>(context, renderParams)) == MPV_ERROR_NONE
+            } finally {
+                renderParams.setPointer(pixelPointerOffset, Pointer.NULL)
+                java.lang.ref.Reference.reachabilityFence(destination)
+            }
         }
 
         override fun close() {
@@ -349,6 +383,10 @@ class Mpv(
             // so the worker's finally block and engine.close() can both call this safely.
             synchronized(this) {
                 callVoid(mpvRenderContextFree, arrayOf<Any?>(context))
+                renderParams.close()
+                sizeMemory.close()
+                strideMemory.close()
+                formatMemory.close()
             }
         }
     }
@@ -356,7 +394,9 @@ class Mpv(
     fun createSoftwareVideoSurface(width: Int, height: Int, format: String = "bgra"): SoftwareVideoSurface =
         SoftwareVideoSurface(width.coerceAtLeast(16), height.coerceAtLeast(16), format)
 
+    @Synchronized
     fun setLogLevel(level: String?) {
+        if (destroyed) return
         val safe = level ?: "warn"
         val code: Int = callInt(mpvRequestLogMessages, arrayOf<Any?>(handle, cstr(safe)))
         check(code == MPV_ERROR_NONE) { "mpv_request_log_messages($safe) failed with code $code: ${errorString(code)}" }
@@ -433,16 +473,12 @@ class Mpv(
         Format.DOUBLE -> MPV_FORMAT_DOUBLE
     }
 
-    private fun setOption(name: String, value: String) {
-        val code: Int = callInt(mpvSetOptionString, arrayOf<Any?>(handle, cstr(name), cstr(value)))
-        if (code != MPV_ERROR_NONE) logger.error { "mpv option $name failed code=$code ${errorString(code)}" }
-        check(code == MPV_ERROR_NONE) { "mpv option ${name}=${value} failed with code $code: ${errorString(code)}" }
-    }
-
+    @Synchronized
     private fun setProperty(name: String, value: String) {
+        if (destroyed) return
         val code = callInt(mpvSetPropertyString, arrayOf<Any?>(handle, cstr(name), cstr(value)))
         if (code != MPV_ERROR_NONE) logger.error { "mpv property $name failed code=$code ${errorString(code)}" }
-        check(code == MPV_ERROR_NONE) { "mpv property ${name}=${value} failed with code $code: ${errorString(code)}" }
+        check(code == MPV_ERROR_NONE) { "mpv property $name failed with code $code: ${errorString(code)}" }
     }
 
     fun command(vararg arguments: String) {
@@ -455,7 +491,9 @@ class Mpv(
         runCommand("screenshot-to-file \"$escaped\" $mode")
     }
 
+    @Synchronized
     private fun runCommand(value: String) {
+        if (destroyed) return
         val code = callInt(mpvCommandString, arrayOf<Any?>(handle, cstr(value)))
         if (code != MPV_ERROR_NONE) logger.error { "mpv command failed code=$code ${errorString(code)}" }
         check(code == MPV_ERROR_NONE) { "mpv command failed: ${errorString(code)}" }

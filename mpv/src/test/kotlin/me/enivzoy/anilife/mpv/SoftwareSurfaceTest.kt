@@ -1,7 +1,9 @@
 ﻿package me.enivzoy.anilife.mpv
 
 import java.io.File
+import java.nio.ByteBuffer
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class SoftwareSurfaceTest {
@@ -32,6 +34,11 @@ class SoftwareSurfaceTest {
         val mpv = Mpv(libraryPath = library, initialOptions = options)
         val surface = mpv.createSoftwareVideoSurface(320, 180)
         try {
+            val bytesPerFrame = 320 * 180 * 4
+            assertFailsWith<IllegalArgumentException> { surface.renderInto(ByteBuffer.allocate(bytesPerFrame)) }
+            assertFailsWith<IllegalArgumentException> { surface.renderInto(ByteBuffer.allocateDirect(bytesPerFrame - 1)) }
+            val direct = ByteBuffer.allocateDirect(bytesPerFrame)
+            assertFailsWith<IllegalArgumentException> { surface.renderInto(direct.asReadOnlyBuffer()) }
             mpv.loadfile(media.absolutePath)
             val deadline = System.currentTimeMillis() + 20_000
             var litPixels = 0
@@ -58,6 +65,8 @@ class SoftwareSurfaceTest {
                 }
             }
             assertTrue(bestLitPixels > 500, "expected decoded video frames from $media (best=$bestLitPixels)")
+            assertTrue(surface.renderInto(direct))
+            assertTrue((0 until bytesPerFrame).any { it % 4 != 3 && direct[it].toInt() != 0 })
             println("software renderer painted $frames frames; brightest had $bestLitPixels lit pixels")
         } finally {
             surface.close()

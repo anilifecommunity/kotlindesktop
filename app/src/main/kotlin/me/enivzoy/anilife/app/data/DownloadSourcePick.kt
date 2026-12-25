@@ -57,8 +57,10 @@ internal fun downloadableSource(source: AnimeVideoSource): Boolean =
         source.format.equals("dash", ignoreCase = true) ||
         listOf(".m3u8", ".mpd").any { source.url.contains(it, ignoreCase = true) }
 
+private val sourceHeightPattern = Regex("(\\d{3,4})")
+
 internal fun sourceHeight(quality: String?): Int =
-    Regex("(\\d{3,4})").find(quality.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+    sourceHeightPattern.find(quality.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
 
 private fun directVideoFile(url: String): Boolean {
     val path = runCatching { URI(url).path }.getOrNull().orEmpty().lowercase()

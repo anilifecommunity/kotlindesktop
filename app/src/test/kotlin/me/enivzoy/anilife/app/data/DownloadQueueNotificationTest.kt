@@ -119,6 +119,21 @@ class DownloadQueueNotificationTest {
     }
 
     @Test
+    fun cancellingParentCancelsJobsWaitingForPermits() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val parent = Job()
+        val queue = DownloadQueueManager(null, CoroutineScope(coroutineContext + parent), concurrency = 1, runner = { _, _, _, _ ->
+            started.complete(Unit)
+            awaitCancellation()
+        })
+        enqueue(queue)
+        started.await()
+        enqueue(queue, "Queued")
+        parent.cancelAndJoin()
+        assertEquals(listOf(DownloadStatus.Cancelled, DownloadStatus.Cancelled), queue.jobs.value.map { it.status })
+    }
+
+    @Test
     fun parentCancellationDoesNotBecomeFailureWhenRunnerWrapsCancellation() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val parent = Job()

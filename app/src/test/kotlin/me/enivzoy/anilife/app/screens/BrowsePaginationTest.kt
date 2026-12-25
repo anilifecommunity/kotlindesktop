@@ -5,10 +5,20 @@ import me.enivzoy.anilife.core.model.SearchPage
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BrowsePaginationTest {
     private fun card(id: Long) = AnimeCard(id = id, title = "Anime $id")
+
+    @Test
+    fun visibleCardsCanOnlyPageTheirOwnSearch() {
+        val shown = SearchCursor("star", "Action", page = 3)
+        assertNull(shown.next("stars", "Action"))
+        assertNull(shown.next("star", null))
+        assertNull(shown.next("star", "Comedy"))
+        assertEquals(SearchCursor("star", "Action", 4), shown.next("  star  ", "Action"))
+    }
 
     @Test
     fun appendingPagesDeduplicatesAndTracksHasNext() {

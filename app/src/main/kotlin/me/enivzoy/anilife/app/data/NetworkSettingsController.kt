@@ -68,6 +68,13 @@ internal object NetworkSettingsController {
 
     @Synchronized
     fun apply(settings: AppSettings) {
+        prepare(settings)
+        TurboDownloadEngine.refreshNetwork()
+    }
+
+    /** Install the initial route before background indexers or clients can start requests. */
+    @Synchronized
+    fun prepare(settings: AppSettings) {
         DnsRuntime.install(DnsProvider.parse(settings.dnsProvider))
         val mode = when (settings.proxyMode.lowercase()) {
             "manual" -> {
@@ -85,16 +92,14 @@ internal object NetworkSettingsController {
             else -> ProxyMode.Direct
         }
         ProxyRuntime.apply(mode, fallbackOnly = settings.expProxyOnRateLimit)
-        TurboDownloadEngine.refreshNetwork()
     }
 
     fun savePassword(password: String) = credentials.writePassword(password)
 
     fun readPassword(): String = credentials.readPassword()
 
-    /** Installs the dynamic proxy selector before any HTTP client is constructed. */
-    fun prepare() = ProxyRuntime.apply(ProxyMode.Direct)
-
-    /** DNS has no I/O, so it can be installed before the first request from the main thread. */
-    fun applyDns(settings: AppSettings) = DnsRuntime.install(DnsProvider.parse(settings.dnsProvider))
+    fun sameNetwork(a: AppSettings, b: AppSettings): Boolean =
+        a.dnsProvider == b.dnsProvider && a.proxyMode == b.proxyMode && a.proxyKind == b.proxyKind &&
+            a.proxyHost == b.proxyHost && a.proxyPort == b.proxyPort && a.proxyUsername == b.proxyUsername &&
+            a.expProxyOnRateLimit == b.expProxyOnRateLimit
 }

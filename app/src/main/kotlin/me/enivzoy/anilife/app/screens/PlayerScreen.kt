@@ -1,6 +1,5 @@
 package me.enivzoy.anilife.app.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -38,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,6 +76,7 @@ import me.enivzoy.anilife.app.data.ScreenshotSaver
 import me.enivzoy.anilife.app.data.AniListSync
 import me.enivzoy.anilife.app.data.MyAnimeListSync
 import me.enivzoy.anilife.app.player.MpvPlaybackEngine
+import me.enivzoy.anilife.app.player.VideoCanvas
 import me.enivzoy.anilife.app.player.PlayerAudioChoice
 import me.enivzoy.anilife.app.player.WakeLock
 import me.enivzoy.anilife.app.player.buildAudioChoices
@@ -403,7 +402,7 @@ fun PlayerScreen(
                 delay(200)
                 val player = engine ?: break
                 if (player.hasEnded || player.error != null) break
-                if (player.isLoading && player.videoFrame == null &&
+                if (player.isLoading && !player.frames.hasFrame &&
                     (System.nanoTime() - started) / 1_000_000L > 20_000L) break
             }
         } finally {
@@ -594,8 +593,8 @@ fun PlayerScreen(
         (settings.showSkipButton || autoSkipEnabled) &&
         (controlsVisible || (skipPopupSince != null && positionSeconds - skipPopupSince!! <= 10.0) || autoSkipCountdown != null)
     var playbackSpeed by remember(title, episode) { mutableFloatStateOf(1f) }
-    val episodeRows = remember(episodes, episodeTitles, episodeThumbnails) {
-        episodes.distinct().sorted().map { AnimeEpisode(it, episodeTitles[it], episodeThumbnails[it]) }
+    val episodeRows = remember(orderedEpisodes, episodeTitles, episodeThumbnails) {
+        orderedEpisodes.map { AnimeEpisode(it, episodeTitles[it], episodeThumbnails[it]) }
     }
 
     LaunchedEffect(engine, engine?.hasEnded, settings.autoplayNextEpisode, prankActive) {
@@ -823,14 +822,7 @@ fun PlayerScreen(
     )
 
     val videoSurface: @Composable (Modifier) -> Unit = { surfaceModifier ->
-        engine?.videoFrame?.let { frame ->
-            Image(
-                bitmap = frame,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = surfaceModifier,
-            )
-        }
+        if (engine != null) VideoCanvas(engine.frames, surfaceModifier)
     }
 
     if (isPipMode && !prankActive) {
@@ -903,7 +895,7 @@ fun PlayerScreen(
             ?: engine?.error
             ?: providerStatus
             ?: localPlaybackNotice
-            ?: engine?.takeIf { it.isLoading && it.videoFrame == null }?.let { "Buffering…" }
+            ?: engine?.takeIf { it.isLoading && !it.frames.hasFrame }?.let { "Buffering…" }
         if (notice != null && !prankActive) {
             Text(
                 notice,

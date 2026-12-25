@@ -4,6 +4,7 @@ import me.enivzoy.anilife.core.model.AnimeCard
 import io.github.oshai.kotlinlogging.KotlinLogging
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +73,35 @@ data class DownloadJob(
 
 internal fun downloadProgressFraction(downloaded: Long, total: Long?): Float =
     if (total != null && total > 0L) (downloaded.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+
+/** Limit queue copies and UI invalidations to ten per second per transfer. */
+internal class DownloadProgressReporter(
+    private val clock: () -> Long = System::nanoTime,
+    private val publish: (Long, Long?, Float?) -> Unit,
+) {
+    private var closed = false
+    private var first: Long? = null
+    private var latest = 0L
+    private var published = 0L
+
+    @Synchronized
+    fun report(downloaded: Long, total: Long?, fraction: Float?) {
+        if (closed) return
+        latest = clock()
+        if (first == null) first = latest
+        else if (latest - published < 100_000_000L && (total == null || total <= 0L || downloaded < total) &&
+            (fraction == null || fraction < 1f)
+        ) return
+        published = latest
+        publish(downloaded, total, fraction)
+    }
+
+    @Synchronized
+    fun close(): Long? {
+        closed = true
+        return first?.let { (latest - it) / 1_000_000L }?.takeIf { it > 0L }
+    }
+}
 
 /**
  * [onTerminalEvent] runs on the download coroutine after a successful or failed attempt.
@@ -146,15 +176,16 @@ class DownloadQueueManager(
     }
 
     private fun launchJob(job: DownloadJob) {
-        val handle = scope.launch {
+        val handle = scope.launch(start = CoroutineStart.LAZY) {
             semaphore.withPermit {
                 _jobs.update { list ->
                     list.map {
-                        if (it.id == job.id) {
+                        if (it.id == job.id && it.status == DownloadStatus.Queued) {
                             it.copy(status = DownloadStatus.Running, downloaded = 0L, total = null, progressFraction = null, error = null)
                         } else it
                     }
                 }
+                if (_jobs.value.none { it.id == job.id && it.status == DownloadStatus.Running }) return@withPermit
                 val startedAt = System.nanoTime()
                 try {
                     val result = download(job)
@@ -229,6 +260,17 @@ class DownloadQueueManager(
             }
         }
         handles[job.id] = handle
+        handle.invokeOnCompletion { cause ->
+            if (handles.remove(job.id, handle) && cause is kotlinx.coroutines.CancellationException) {
+                // A job cancelled while waiting for a permit never enters the runner's catch.
+                _jobs.update { list ->
+                    list.map {
+                        if (it.id == job.id && it.status == DownloadStatus.Queued) it.copy(status = DownloadStatus.Cancelled) else it
+                    }
+                }
+            }
+        }
+        handle.start()
     }
 
     private fun finishJob(id: String, terminal: (DownloadJob) -> DownloadJob): DownloadJob? {
@@ -266,24 +308,20 @@ class DownloadQueueManager(
             attempt++
             val url = source?.url ?: job.url
             val headers = source?.headers ?: job.headers
-            try {
-                var firstProgressAt = 0L
-                var lastProgressAt = 0L
-                val progress: (Long, Long?, Float?) -> Unit = { downloaded: Long, total: Long?, fraction: Float? ->
-                    val now = System.nanoTime()
-                    if (firstProgressAt == 0L) firstProgressAt = now
-                    lastProgressAt = now
-                    _jobs.update { list ->
-                        list.map { current ->
-                            if (current.id != job.id) current
-                            else current.copy(
-                                downloaded = downloaded,
-                                total = total,
-                                progressFraction = fraction ?: if (total != null && total > 0L) downloadProgressFraction(downloaded, total) else null,
-                            )
-                        }
-                    }
+            val reporter = DownloadProgressReporter { downloaded, total, fraction ->
+                _jobs.update { list ->
+                    val index = list.indexOfFirst { it.id == job.id && it.status == DownloadStatus.Running }
+                    if (index == -1) return@update list
+                    val updated = list[index].copy(
+                        downloaded = downloaded,
+                        total = total,
+                        progressFraction = fraction ?: if (total != null && total > 0L) downloadProgressFraction(downloaded, total) else null,
+                    )
+                    list.toMutableList().apply { this[index] = updated }
                 }
+            }
+            try {
+                val progress = reporter::report
                 val episode = if (runner != null) {
                     runner.run(job, url, headers, progress)
                 } else {
@@ -299,13 +337,13 @@ class DownloadQueueManager(
                         onProgress = progress,
                     )
                 }
-                if (firstProgressAt > 0L && lastProgressAt > firstProgressAt) {
-                    transferDurations[job.id] = (lastProgressAt - firstProgressAt) / 1_000_000L
-                }
+                reporter.close()?.let { transferDurations[job.id] = it }
                 return episode
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                reporter.close()
                 throw cancelled
             } catch (failure: Throwable) {
+                reporter.close()
                 val sourceFailure = failure.sourceException()
                 val retryable = sourceFailure?.reason?.retryWithFreshSource == true
                 if (source != null) ServerLog.warn("Download failed ${ServerLog.label(source)} attempt=$attempt reason=${sourceFailure?.reason ?: failure.javaClass.simpleName} http=${sourceFailure?.status ?: "n/a"} retryable=$retryable")

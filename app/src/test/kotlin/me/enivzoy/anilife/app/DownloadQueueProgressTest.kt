@@ -50,4 +50,14 @@ class DownloadQueueProgressTest {
 		assertNull(downloadQueueProgress(listOf(job(DownloadStatus.Done, downloaded = 100, total = 100))))
 		assertNull(downloadQueueProgress(emptyList()))
 	}
+
+	@Test
+	fun queuedJobsShareTheDenominatorWithRunningJobs() {
+		assertEquals(0f, downloadQueueProgress(listOf(job(DownloadStatus.Queued))))
+		assertEquals(0.25f, downloadQueueProgress(listOf(
+			job(DownloadStatus.Running, downloaded = 1, total = 2),
+			job(DownloadStatus.Queued),
+			job(DownloadStatus.Done),
+		)))
+	}
 }

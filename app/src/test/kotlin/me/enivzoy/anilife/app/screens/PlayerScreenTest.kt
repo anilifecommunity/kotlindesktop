@@ -71,7 +71,7 @@ class PlayerScreenTest {
     }
 
     @Test
-    fun searchFailsExplicitlyIfRemainingCountDoesNotDecrease() = runBlocking {
+    fun searchFailsExplicitlyIfRemainingCountDoesNotDecrease(): Unit = runBlocking {
         assertFailsWith<IllegalStateException> {
             searchServerBatches(automatic = false, lookup = { Unit to 4 }) { _, _ -> false }
         }

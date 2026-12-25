@@ -126,7 +126,7 @@ class YtDlpManagerTest {
         assertEquals(latest, target.readText())
     }
 
-    @Test fun httpTransportLimitsChunkedAndDeclaredResponses() = runBlocking {
+    @Test fun httpTransportLimitsChunkedAndDeclaredResponses(): Unit = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/chunked") { exchange ->
             exchange.sendResponseHeaders(200, 0)

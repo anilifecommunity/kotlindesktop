@@ -3,6 +3,7 @@ package me.enivzoy.anilife.core.net
 import io.github.oshai.kotlinlogging.KotlinLogging
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -51,7 +52,7 @@ internal object SocksBridge {
 }
 
 private class RunningBridge(private val proxy: NetworkProxy) {
-    private val server = ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
+    private val server = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
     private val workers = AtomicInteger(0)
     private val running = java.util.concurrent.atomic.AtomicBoolean(true)
     val port: Int get() = server.localPort
@@ -117,13 +118,14 @@ private class RunningBridge(private val proxy: NetworkProxy) {
                 output.flush()
                 return
             }
-            output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
-            output.flush()
             upstream.use { tunnel ->
+                output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
+                output.flush()
                 incoming.soTimeout = 300_000
                 tunnel.soTimeout = 300_000
                 val up = thread(name = "anilife-socks-up", isDaemon = true) {
-                    copy(incoming.getInputStream(), tunnel.getOutputStream())
+                    // The client may have sent the start of its payload with the CONNECT headers.
+                    copy(input, tunnel.getOutputStream())
                 }
                 copy(tunnel.getInputStream(), incoming.getOutputStream())
                 up.join(2_000)
@@ -188,7 +190,8 @@ private class RunningBridge(private val proxy: NetworkProxy) {
         }
     }
 
-    private fun copy(from: InputStream, to: OutputStream) {        val buffer = ByteArray(32 * 1024)
+    private fun copy(from: InputStream, to: OutputStream) {
+        val buffer = ByteArray(32 * 1024)
         try {
             while (true) {
                 val read = from.read(buffer)
@@ -204,21 +207,26 @@ private class RunningBridge(private val proxy: NetworkProxy) {
     }
 
     private fun openTunnel(host: String, port: Int): Socket {
-        val socket = Socket()
-        socket.connect(InetSocketAddress(proxy.host, proxy.port), 15_000)
-        socket.soTimeout = 15_000
-        val input = BufferedInputStream(socket.getInputStream())
-        val output = BufferedOutputStream(socket.getOutputStream())
-        when (proxy.kind) {
-            ProxyKind.SOCKS5 -> handshakeV5(socket, input, output, host, port)
-            ProxyKind.SOCKS4 -> handshakeV4(input, output, host, port)
-            ProxyKind.HTTP -> error("HTTP proxies do not need the SOCKS bridge")
+        val socket = Socket(java.net.Proxy.NO_PROXY)
+        try {
+            socket.connect(InetSocketAddress(proxy.host, proxy.port), 15_000)
+            socket.soTimeout = 15_000
+            // Read exactly the handshake. Read-ahead would discard the first application bytes.
+            val input = DataInputStream(socket.getInputStream())
+            val output = BufferedOutputStream(socket.getOutputStream())
+            when (proxy.kind) {
+                ProxyKind.SOCKS5 -> handshakeV5(input, output, host, port)
+                ProxyKind.SOCKS4 -> handshakeV4(input, output, host, port)
+                ProxyKind.HTTP -> error("HTTP proxies do not need the SOCKS bridge")
+            }
+            return socket
+        } catch (failure: Exception) {
+            runCatching { socket.close() }
+            throw failure
         }
-        socket.soTimeout = 0
-        return socket
     }
 
-    private fun handshakeV5(socket: Socket, input: InputStream, output: OutputStream, host: String, port: Int) {
+    private fun handshakeV5(input: DataInputStream, output: OutputStream, host: String, port: Int) {
         val user = proxy.username
         val offers = if (user.isNullOrBlank()) byteArrayOf(0x00) else byteArrayOf(0x00, 0x02)
         output.write(byteArrayOf(0x05, offers.size.toByte()) + offers)
@@ -254,16 +262,14 @@ private class RunningBridge(private val proxy: NetworkProxy) {
         val reply = input.read()
         if (replyVersion != 0x05) throw IOException("SOCKS5 proxy replied with version $replyVersion")
         if (reply != 0x00) throw IOException("The SOCKS5 proxy refused the connection (code $reply).")
-        input.read() // reserved
-        when (input.read()) {
-            0x01 -> repeat(4) { input.read() }
-            0x04 -> repeat(16) { input.read() }
-            0x03 -> repeat(input.read().coerceAtLeast(0)) { input.read() }
+        input.readUnsignedByte() // reserved
+        val addressLength = when (input.readUnsignedByte()) {
+            0x01 -> 4
+            0x04 -> 16
+            0x03 -> input.readUnsignedByte()
             else -> throw IOException("The SOCKS5 proxy sent an invalid address type.")
         }
-        input.read()
-        input.read()
-        socket.soTimeout = 0
+        input.skipNBytes(addressLength + 2L) // bound address and port
     }
 
     private fun handshakeV4(input: InputStream, output: OutputStream, host: String, port: Int) {
@@ -277,7 +283,7 @@ private class RunningBridge(private val proxy: NetworkProxy) {
         val version = input.read()
         val status = input.read()
         if (version != 0x00 || status != 0x5A) throw IOException("The SOCKS4 proxy refused the connection (code $status).")
-        repeat(6) { input.read() }
+        input.skipNBytes(6) // bound port and address
     }
 
     private fun readHeaders(input: InputStream): String? {

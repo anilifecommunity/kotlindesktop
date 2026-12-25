@@ -32,6 +32,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.security.MessageDigest
 import java.time.Duration
+import java.util.HexFormat
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 
@@ -581,12 +582,13 @@ class AniListClient(
         query: String,
         variables: JsonObject = buildJsonObject { },
         maxAgeSeconds: Long = 0,
-    ): JsonObject {
+    ): JsonObject = withContext(Dispatchers.IO) {
+        // Bypass cache reads and key generation entirely for live-only requests.
+        if (cache == null || maxAgeSeconds <= 0) return@withContext fetch(query, variables)
         val key = cacheKey(query, variables)
-        // Cache files and eviction must never run on the caller's (usually UI) dispatcher.
-        val cached = withContext(Dispatchers.IO) { cache?.get(key) }
-        if (cached != null && maxAgeSeconds > 0 && clock() - cached.savedAtMillis <= maxAgeSeconds * 1_000L) {
-            return cached.data
+        val cached = cache.get(key)
+        if (cached != null && clock() - cached.savedAtMillis <= maxAgeSeconds * 1_000L) {
+            return@withContext cached.data
         }
 
         val data = try {
@@ -596,23 +598,19 @@ class AniListClient(
             // Stale data is a network/API fallback, not a blanket catch for programming errors.
             if (cached != null && (failure is java.io.IOException || failure is AniListException)) {
                 logger.warn { "anilist request failed; serving stale cache: ${failure.message}" }
-                return cached.data
+                return@withContext cached.data
             }
             throw failure
         }
 
-        // maxAge 0 means "never serve this fresh"; storing it would only create dead keys that
-        // evict useful home/search/detail entries.
-        if (maxAgeSeconds > 0) {
-            withContext(Dispatchers.IO) { cache?.put(key, data) }
-        }
-        return data
+        cache.put(key, data)
+        data
     }
 
     private fun cacheKey(query: String, variables: JsonObject): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest("$endpoint$query$variables".toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        return HexFormat.of().formatHex(digest)
     }
 
     private suspend fun fetch(query: String, variables: JsonObject): JsonObject {
@@ -629,9 +627,7 @@ class AniListClient(
             .POST(HttpRequest.BodyPublishers.ofString(payload))
             .build()
 
-        val response = withContext(Dispatchers.IO) {
-            http.send(request, HttpResponse.BodyHandlers.ofString())
-        }
+        val response = http.sendCancellable(request, HttpResponse.BodyHandlers.ofString())
 
         if (response.statusCode() == 429) {
             throw AniListException("AniList rate limit reached — try again in a minute.")

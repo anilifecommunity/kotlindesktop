@@ -48,6 +48,16 @@ class AnimeVideoProvidersTest {
     }
 
     @Test
+    fun invalidEpisodeNumbersCannotTriggerUnboundedMetadataRequests() = runBlocking {
+        val providers = AnimeVideoProviders()
+        val root = Json.parseToJsonElement(
+            """{"data":[{"episode_number":"NaN"},{"episode_number":"Infinity"},{"episode_number":-1},{"episode_number":2147483647},{"episode_number":1.5}]}""",
+        ).jsonObject
+        assertEquals(listOf(1.5), providers.parseAnimeEpisodes(root).map { it.number })
+        assertTrue(providers.episodeTitles(1L, Int.MAX_VALUE).isEmpty())
+    }
+
+    @Test
     fun parsesMiruroEpisodeThumbnailsAndAirDates() {
         val root = Json.parseToJsonElement(
             """

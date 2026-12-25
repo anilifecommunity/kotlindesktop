@@ -1,15 +1,25 @@
 package me.enivzoy.anilife.core.net
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.URI
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DohResolverTest {
@@ -58,7 +68,8 @@ class DohResolverTest {
         server.executor = Executors.newCachedThreadPool()
         server.createContext("/dns-query") { exchange ->
             val query = exchange.requestBody.readBytes()
-            val response = buildResponse(query, 1, listOf(byteArrayOf(0, 0, 0, 0)))
+            val type = query[query.size - 3].toInt()
+            val response = buildResponse(query, type, listOf(ByteArray(if (type == 1) 4 else 16)))
             exchange.sendResponseHeaders(200, response.size.toLong())
             exchange.responseBody.use { it.write(response) }
         }
@@ -76,7 +87,85 @@ class DohResolverTest {
     }
 
     @Test
-    fun providerCatalogueHasUsableDoHEndpoints() {        assertTrue(DnsProvider.selectable.isNotEmpty())
+    fun aNewResolverNeverReusesAnswersFromTheOldProvider() = runBlocking {
+        val requests = AtomicInteger()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            requests.incrementAndGet()
+            val query = exchange.requestBody.readBytes()
+            val type = query[query.size - 3].toInt()
+            val records = if (exchange.requestURI.path == "/first" && type == 1) {
+                listOf(byteArrayOf(1, 2, 3, 4))
+            } else emptyList()
+            val response = buildResponse(query, type, records)
+            exchange.sendResponseHeaders(200, response.size.toLong())
+            exchange.responseBody.use { it.write(response) }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            noProxyClient().use { http ->
+                val old = DohResolver(DnsProvider.GOOGLE, http, baseUrl = "$base/first")
+                val next = DohResolver(DnsProvider.ADGUARD, http, baseUrl = "$base/second")
+                assertEquals("1.2.3.4", old.resolve("switch.test").single().hostAddress)
+                assertTrue(next.resolve("switch.test").isEmpty())
+                assertTrue(next.resolve("SWITCH.TEST.").isEmpty())
+                assertEquals(4, requests.get())
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun cancellingTheFirstLookupDoesNotCancelAnotherCaller() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val query = exchange.requestBody.readBytes()
+            if (started.complete(Unit)) release.await(10, TimeUnit.SECONDS)
+            val type = query[query.size - 3].toInt()
+            val records = if (type == 1) listOf(byteArrayOf(1, 2, 3, 4)) else emptyList()
+            val response = buildResponse(query, type, records)
+            exchange.sendResponseHeaders(200, response.size.toLong())
+            exchange.responseBody.use { it.write(response) }
+        }
+        server.start()
+        val http = noProxyClient()
+        try {
+            val resolver = DohResolver(DnsProvider.QUAD9, http, baseUrl = "http://127.0.0.1:${server.address.port}/")
+            val first = async { resolver.resolve("cancel.test") }
+            withTimeout(5_000) { started.await() }
+            val next = async(start = CoroutineStart.UNDISPATCHED) { resolver.resolve("cancel.test") }
+            first.cancelAndJoin()
+            release.countDown()
+            assertEquals("1.2.3.4", withTimeout(5_000) { next.await() }.single().hostAddress)
+        } finally {
+            release.countDown()
+            server.stop(0)
+            http.close()
+        }
+    }
+
+    @Test
+    fun aResolverDeadlineCountsAsTransportFailureAndSwitchingProviderResetsIt() = runBlocking {
+        val previous = DnsRuntime.provider
+        try {
+            DnsRuntime.install(DnsProvider.GOOGLE)
+            // A zero deadline expires before any network request can start.
+            assertNull(DnsRuntime.resolve("deadline.test", timeoutMillis = 0))
+            assertEquals("DNS-over-HTTPS deadline exceeded", DnsRuntime.lastError)
+            DnsRuntime.install(DnsProvider.SYSTEM)
+            assertNull(DnsRuntime.lastError)
+        } finally {
+            DnsRuntime.install(previous)
+        }
+    }
+
+    @Test
+    fun providerCatalogueHasUsableDoHEndpoints() {
+        assertTrue(DnsProvider.selectable.isNotEmpty())
         DnsProvider.selectable.forEach { provider ->
             assertTrue(provider.host.contains('.'))
             assertTrue(provider.path.startsWith("/"))
@@ -95,7 +184,7 @@ class DohResolverTest {
 
     @Test
     fun javaResolverUsesConfiguredDoH() {
-        if (System.getenv("ANILIFE_LIVE_TEST") != "1") return
+        assumeTrue(System.getenv("ANILIFE_LIVE_TEST") == "1", "Opt-in live DNS and HTTPS check")
         val before = DnsRuntime.resolverLookups
         DnsRuntime.install(DnsProvider.CLOUDFLARE)
         try {

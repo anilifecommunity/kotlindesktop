@@ -42,11 +42,8 @@ class FileResponseCache(
             try {
                 temporary.writeText(payload.toString())
                 moveIntoPlace(temporary, target)
-                if (entryCount < 0) entryCount = countEntries() else if (!existed) entryCount++
-                if (entryCount > maxEntries) {
-                    evict()
-                    entryCount = countEntries()
-                }
+                if (entryCount >= 0 && !existed) entryCount++
+                if (entryCount < 0 || entryCount > maxEntries) entryCount = trimEntries()
             } finally {
                 Files.deleteIfExists(temporary.toPath())
             }
@@ -74,15 +71,22 @@ class FileResponseCache(
         }
     }
 
-    private fun countEntries(): Int =
-        directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }?.size ?: 0
-
-    private fun evict() {
-        val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return
-        if (files.size <= maxEntries) return
-        files.sortedBy { it.lastModified() }
-            .take(files.size - maxEntries)
-            .forEach { it.delete() }
+    private fun trimEntries(): Int {
+        val files = directory.listFiles { file ->
+            file.name.endsWith(".json") && isSafeKey(file.name.dropLast(5)) && file.isFile
+        } ?: return -1
+        val excess = files.size - maxEntries.coerceAtLeast(0)
+        if (excess <= 0) return files.size
+        // A full cache usually needs one slot. Read each timestamp once, never in a comparator.
+        if (excess == 1) {
+            val oldest = files.minBy(File::lastModified)
+            return if (oldest.delete()) files.size - 1 else files.size
+        }
+        val deleted = files.map { it to it.lastModified() }
+            .sortedBy { it.second }
+            .take(excess)
+            .count { it.first.delete() }
+        return files.size - deleted
     }
 
     private fun fileFor(key: String): File = File(directory, "$key.json")

@@ -149,6 +149,24 @@ class LocalPlaybackTest {
     }
 
     @Test
+    fun corruptMetadataAndSparseOutliersNeverExpandIntoHugeRanges() {
+        val third = LocalEpisode(card(), 3.0, "sub", Path.of("third.mkv"), 1)
+        val outlier = third.copy(episode = Int.MAX_VALUE.toDouble(), path = Path.of("outlier.mkv"))
+        val local = listOf(third, outlier, third.copy(episode = Double.NaN))
+        for (count in listOf(null, Int.MAX_VALUE)) {
+            val series = LocalPlayback.seriesEpisodes(local, 21, "Frieren", count)
+            assertEquals(listOf(1.0, 2.0, 3.0, 4.0, outlier.episode), series)
+        }
+    }
+
+    @Test
+    fun titleComparisonNormalizesPunctuationAndWhitespaceForDifferentIds() {
+        val entry = LocalEpisode(card(), 2.0, "sub", Path.of("file.mkv"), 1)
+        assertEquals("日本語 2", normalizedTitle("!!日本語- \t2."))
+        assertEquals(listOf(entry), LocalPlayback.entriesFor(listOf(entry), 100, " Frieren!! at-the Funeral "))
+    }
+
+    @Test
     fun aMissingFileIsIgnoredUnlessTheCallerAllowsIt() {
         val root = Files.createTempDirectory("AniLife-playback-missing")
         try {

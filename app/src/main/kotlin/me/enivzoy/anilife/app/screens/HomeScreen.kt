@@ -120,17 +120,21 @@ fun HomeScreen(
     continueStore: ContinueStore = ContinueStoreInstance,
     caveLibrary: LocalLibraryStore? = null,
 ) {
-    var attempt by remember { mutableStateOf(0) }
-    var state by remember(repository) {
-        mutableStateOf<LoadState<Home>>(repository.cachedHome()?.let { LoadState.Ready(it) } ?: LoadState.Loading)
+    var attempt by remember(repository, settings.strictFilter, caveMode) { mutableStateOf(0) }
+    var state by remember(repository, settings.strictFilter, caveMode) {
+        mutableStateOf<LoadState<Home>>(LoadState.Loading)
     }
 
-    LaunchedEffect(attempt, settings.strictFilter, caveMode) {
-        val cached = repository.cachedHome()
-        if (cached == null || attempt > 0) state = LoadState.Loading
-        when (val result = loadState { repository.home(force = cached != null || attempt > 0) }) {
+    LaunchedEffect(repository, attempt, settings.strictFilter, caveMode) {
+        repository.setContentFilter(disco = caveMode, strict = settings.strictFilter)
+        if (attempt == 0) {
+            repository.loadCachedHome()?.let { state = LoadState.Ready(it) }
+        } else {
+            state = LoadState.Loading
+        }
+        when (val result = loadState { repository.home(force = true) }) {
             is LoadState.Ready -> state = result
-            is LoadState.Failed -> if (cached == null || attempt > 0) state = result
+            is LoadState.Failed -> if (state !is LoadState.Ready) state = result
             LoadState.Loading -> Unit
         }
     }
@@ -266,21 +270,20 @@ private fun HomeContent(
     val spotlightItems = remember(home) { home.trending.ifEmpty { home.newest } }
     var heroAnime by remember { mutableStateOf<AnimeCard?>(spotlightItems.firstOrNull() ?: featured.firstOrNull()) }
 
-    var heroDetail by remember { mutableStateOf<AnimeDetail?>(null) }
-    LaunchedEffect(heroAnime) {
+    var heroDetail by remember(heroAnime?.id) { mutableStateOf<AnimeDetail?>(null) }
+    LaunchedEffect(heroAnime?.id) {
         val anime = heroAnime ?: return@LaunchedEffect
-        heroDetail = runCatching { repository.detail(anime.id) }.getOrNull()
+        val result = loadState { repository.detail(anime.id) }
+        if (result is LoadState.Ready) heroDetail = result.value
     }
 
-    var becauseSeed by remember { mutableStateOf<AnimeCard?>(null) }
-    var becauseItems by remember { mutableStateOf<List<AnimeCard>>(emptyList()) }
-    LaunchedEffect(libraryEntries) {
-        val seed = libraryEntries.firstOrNull()
-        becauseSeed = seed
-        becauseItems = if (seed != null) {
-            runCatching { repository.detail(seed.id).recommendations.filter { it.isAdult == caveMode }.take(12) }.getOrDefault(emptyList())
-        } else {
-            emptyList()
+    val becauseSeed = libraryEntries.firstOrNull()
+    var becauseItems by remember(becauseSeed?.id, caveMode) { mutableStateOf<List<AnimeCard>>(emptyList()) }
+    LaunchedEffect(becauseSeed?.id, caveMode) {
+        val seed = becauseSeed ?: return@LaunchedEffect
+        val result = loadState { repository.detail(seed.id) }
+        if (result is LoadState.Ready) {
+            becauseItems = result.value.recommendations.asSequence().filter { it.isAdult == caveMode }.take(12).toList()
         }
     }
 
@@ -341,10 +344,10 @@ private fun HomeContent(
                     HomeSection.BECAUSE_YOU_WATCHED -> if (becauseSeed != null && becauseItems.isNotEmpty()) {
                         item(key = section.name) {
                             HomeCategoryRow(
-                                title = uiText(UiText.BECAUSE_YOU_WATCHED_TITLE, becauseSeed!!.title), initial = becauseItems,
+                                title = uiText(UiText.BECAUSE_YOU_WATCHED_TITLE, becauseSeed.title), initial = becauseItems,
                                 category = HomeCategory.RECOMMENDED, repository = repository,
                                 infinite = settings.expInfiniteHome, upscaledIds = upscaledIds,
-                                onOpen = onOpen, section = section, drag = drag, seedId = becauseSeed!!.id,
+                                onOpen = onOpen, section = section, drag = drag, seedId = becauseSeed.id,
                             )
                             Spacer(Modifier.height(38.dp))
                         }

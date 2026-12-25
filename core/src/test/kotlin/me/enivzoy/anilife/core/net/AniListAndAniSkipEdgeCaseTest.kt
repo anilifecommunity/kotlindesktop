@@ -2,11 +2,17 @@ package me.enivzoy.anilife.core.net
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import java.net.InetSocketAddress
 import java.net.http.HttpClient
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -103,7 +109,32 @@ class AniListAndAniSkipEdgeCaseTest {
     }
 
     @Test
-    fun aniListClientValidatesBatchLimitsAndDeduplicatesIds() = runBlocking {
+    fun cancellingAnilistAndAniskipDoesNotWaitForTheServer() = runBlocking {
+        for (service in listOf("anilist", "aniskip")) {
+            val started = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            val server = startServer { exchange ->
+                exchange.requestBody.readBytes()
+                started.complete(Unit)
+                release.await(10, TimeUnit.SECONDS)
+            }
+            try {
+                val base = "http://127.0.0.1:${server.address.port}"
+                val job = launch {
+                    if (service == "anilist") AniListClient(endpoint = base).search("test")
+                    else AniSkipClient(endpoint = base).skipTimes(1, 1)
+                }
+                withTimeout(5_000) { started.await() }
+                withTimeout(2_000) { job.cancelAndJoin() }
+            } finally {
+                release.countDown()
+                server.stop(0)
+            }
+        }
+    }
+
+    @Test
+    fun aniListClientValidatesBatchLimitsAndDeduplicatesIds() = runBlocking<Unit> {
         var calls = 0
         val server = startServer { exchange ->
             calls++
