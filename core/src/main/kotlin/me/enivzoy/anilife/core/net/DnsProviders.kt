@@ -176,10 +176,10 @@ internal class DohResolver(
             val length = readU16(body, offset + 8)
             val data = offset + 10
             if (type == 1 && length == 4) {
-                addresses += InetAddress.getByAddress(body.copyOfRange(data, data + 4))
+                addresses += InetAddress.getByAddress(host, body.copyOfRange(data, data + 4))
                 ttl = minOf(ttl, recordTtl)
             } else if (type == 28 && length == 16) {
-                addresses += InetAddress.getByAddress(body.copyOfRange(data, data + 16))
+                addresses += InetAddress.getByAddress(host, body.copyOfRange(data, data + 16))
                 ttl = minOf(ttl, recordTtl)
             }
             offset = data + length

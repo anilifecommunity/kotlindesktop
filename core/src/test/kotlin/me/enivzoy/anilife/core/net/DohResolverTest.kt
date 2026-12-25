@@ -45,6 +45,7 @@ class DohResolverTest {
             val addresses = resolver.resolve("example.test")
             assertEquals(2, addresses.size)
             assertEquals("93.184.216.34", addresses[0].hostAddress)
+            assertEquals("example.test", addresses[0].hostName)
             assertEquals(InetAddress.getByName("2606:2800:220:1:248:1893:25c8:1946"), addresses[1])
         } finally {
             server.stop(0)
@@ -101,6 +102,11 @@ class DohResolverTest {
             val addresses = InetAddress.getAllByName("example.com")
             assertTrue(addresses.isNotEmpty())
             assertTrue(DnsRuntime.resolverLookups > before, "the JVM resolver bypassed the DoH provider")
+            val response = java.net.http.HttpClient.newHttpClient().send(
+                java.net.http.HttpRequest.newBuilder(URI.create("https://example.com/")).GET().build(),
+                java.net.http.HttpResponse.BodyHandlers.discarding(),
+            )
+            assertEquals(200, response.statusCode())
         } finally {
             DnsRuntime.install(DnsProvider.SYSTEM)
         }
