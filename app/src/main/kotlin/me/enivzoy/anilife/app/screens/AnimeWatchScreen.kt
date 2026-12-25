@@ -56,6 +56,7 @@ import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.ContinueStoreInstance
 import me.enivzoy.anilife.app.data.LocalEpisode
 import me.enivzoy.anilife.app.data.LocalPlayback
+import me.enivzoy.anilife.app.data.ProviderSelectionMode
 import me.enivzoy.anilife.app.data.isUpscaled
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.PageScrollbar
@@ -187,6 +188,7 @@ fun AnimeWatchScreen(
     var searchJob by remember(searchKey) { mutableStateOf<Job?>(null) }
     var searchGeneration by remember(searchKey) { mutableStateOf(0) }
     var searchStatus by remember(searchKey) { mutableStateOf<String?>(null) }
+    var lookupProgress by remember(searchKey) { mutableStateOf<String?>(null) }
     DisposableEffect(searchKey) {
         onDispose { searchGeneration++; searchJob?.cancel(); searchJob = null }
     }
@@ -217,6 +219,7 @@ fun AnimeWatchScreen(
                             adult = caveMode || me.enivzoy.anilife.app.data.adultProviderLookup(detail.isAdult, detail.genres),
                             language = preferredLanguage,
                             fallbackLanguage = fallbackLanguage,
+                            preferAdultProviders = caveMode || detail.isAdult,
                             findMore = true,
                             onProgress = { attempt, total ->
                                 scope.launch { if (generation == searchGeneration) searchStatus = "Searching batch ($attempt of $total)..." }
@@ -308,12 +311,14 @@ fun AnimeWatchScreen(
         anilistId,
         activeEpisode,
         resolveAttempt,
+        dub,
+        active,
         episodes.isNotEmpty(),
         localEntry,
         preferredLanguage,
         fallbackLanguage,
     ) {
-        if (activeEpisode == null || episodes.isEmpty()) return@LaunchedEffect
+        if (!active || activeEpisode == null || episodes.isEmpty()) return@LaunchedEffect
         val local = localEntry
         if (local != null) {
             refreshRequested = null
@@ -338,6 +343,13 @@ fun AnimeWatchScreen(
                 episode = activeEpisode,
                 dub = dub,
                 refresh = refresh,
+                mode = if (playWhenResolved == activeEpisode && !serverSelectionEnabled) {
+                    ProviderSelectionMode.AUTOPLAY
+                } else ProviderSelectionMode.PLAYBACK,
+                preferAdultProviders = caveMode || detail.isAdult,
+                onProgress = { done, total ->
+                    launch { lookupProgress = "Checked $done of $total providers" }
+                },
                 adult = caveMode || me.enivzoy.anilife.app.data.adultProviderLookup(detail.isAdult, detail.genres),
                 language = preferredLanguage,
                 fallbackLanguage = fallbackLanguage,
@@ -384,7 +396,8 @@ fun AnimeWatchScreen(
                         EmptyState(error ?: "No episodes are available.")
                         if (caveMode) CaveSearchFallback(title)
                     }
-                    resolving == activeEpisode || playWhenResolved == activeEpisode -> LoadingState("Finding the best available stream")
+                    resolving == activeEpisode || playWhenResolved == activeEpisode ->
+                        LoadingState(lookupProgress ?: "Finding the best available stream")
                     else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         EmptyState(error ?: "Couldn't start this episode.")
                         Button(onClick = {

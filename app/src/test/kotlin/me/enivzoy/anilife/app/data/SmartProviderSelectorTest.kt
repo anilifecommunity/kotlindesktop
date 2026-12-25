@@ -25,6 +25,111 @@ class SmartProviderSelectorTest {
     )
 
     @Test
+    fun aCancelledTransportDoesNotLeaveTheSearchWaitingForAMissingOutcome() = runBlocking {
+        val root = Files.createTempDirectory("AniLife-selector-local-cancellation")
+        try {
+            val store = SeriesProviderPerformanceStore(root.resolve("performance.properties").toFile())
+            val result = SmartProviderSelector(store, maxParallel = 1).select(
+                "1", listOf("cancelled", "working"), false, ProviderSelectionMode.AUTOPLAY,
+                lookupTimeoutMs = 1_000L,
+            ) { provider ->
+                if (provider == "cancelled") throw kotlinx.coroutines.CancellationException("transport stopped")
+                listOf(source(provider))
+            }
+            assertEquals("working", result.single().provider)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun autoplayStartsWithRegularProvidersAndStopsOnlyOnAnEnabledMatchingStream() = runBlocking {
+        val root = Files.createTempDirectory("AniLife-selector-autoplay")
+        try {
+            val store = SeriesProviderPerformanceStore(root.resolve("performance.properties").toFile())
+            val calls = mutableListOf<String>()
+            val selected = mutableListOf<String>()
+            var timedOut = false
+            val result = SmartProviderSelector(store, maxParallel = 2).select(
+                "1", listOf("hanime", "slow", "disabled", "otherAudio", "working"), true,
+                ProviderSelectionMode.AUTOPLAY,
+                preferAdultProviders = false,
+                lookupTimeoutMs = 1_000L,
+                onBudgetExhausted = { timedOut = true },
+                onSource = { selected += it.provider },
+                acceptSource = { it.provider != "disabled" && matchesRequestedAudio(it, true) },
+            ) { provider ->
+                calls += provider
+                if (provider == "slow") delay(10_000)
+                listOf(source(provider).copy(audio = if (provider == "otherAudio") "Sub" else "Dub"))
+            }
+            assertEquals(listOf("slow", "disabled", "otherAudio", "working"), calls)
+            assertEquals(listOf("working"), selected)
+            assertTrue(result.any { it.provider == "working" })
+            assertTrue(!timedOut)
+            assertTrue(store.get("1", "slow") == null)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingAlternateAudioDoesNotDemoteTheProviderThatJustStartedPlayback() = runBlocking {
+        val root = Files.createTempDirectory("AniLife-selector-alternate")
+        try {
+            val store = SeriesProviderPerformanceStore(root.resolve("performance.properties").toFile())
+            store.recordSuccess("1", "winner", false, 50)
+            val original = store.snapshot()
+            SmartProviderSelector(store).select(
+                "1", listOf("winner", "other"), false, ProviderSelectionMode.ALTERNATE_AUDIO,
+            ) { emptyList() }
+            assertEquals(original, store.snapshot())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun expiredFailuresCannotCrowdOutUntriedProviders() = runBlocking {
+        val root = Files.createTempDirectory("AniLife-selector-history")
+        try {
+            val store = SeriesProviderPerformanceStore(root.resolve("performance.properties").toFile())
+            store.recordFailure("1", "empty", false, 5L, now = 1L)
+            store.recordFailure("1", "broken", false, 6L, now = 1L)
+            val calls = mutableListOf<String>()
+            SmartProviderSelector(store, maxParallel = 2).select(
+                "1", listOf("empty", "broken", "new", "fresh"), false, ProviderSelectionMode.PLAYBACK,
+                maxProviders = 2,
+            ) { provider -> calls += provider; listOf(source(provider)) }
+            assertEquals(setOf("new", "fresh"), calls.toSet())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun anEmptyProbeMakesRoomForTheNextProviderWhileASlowOneIsStillRunning() = runBlocking {
+        val root = Files.createTempDirectory("AniLife-selector-refill")
+        try {
+            val store = SeriesProviderPerformanceStore(root.resolve("performance.properties").toFile())
+            val ready = CompletableDeferred<Unit>()
+            val result = SmartProviderSelector(store, maxParallel = 2).select(
+                "1", listOf("stall", "empty", "working"), false, ProviderSelectionMode.PLAYBACK,
+                lookupTimeoutMs = 1_000L,
+            ) { provider ->
+                when (provider) {
+                    "stall" -> { ready.await(); emptyList() }
+                    "working" -> { ready.complete(Unit); listOf(source(provider)) }
+                    else -> emptyList()
+                }
+            }
+            assertEquals(listOf("working"), result.map { it.provider })
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun probesAtMostFourProvidersAtOnceAndEmitsTheFirstSuccess() = runBlocking {
         val root = Files.createTempDirectory("AniLife-selector-parallel")
         try {

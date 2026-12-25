@@ -3,6 +3,8 @@ package me.enivzoy.anilife.app.data
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -327,8 +329,11 @@ class AnimeVideoProviders(
         findMore: Boolean = false,
         onRemaining: (Int) -> Unit = {},
         onProviderFailures: (Int) -> Unit = {},
+        preferAdultProviders: Boolean = adult,
     ): List<AnimeVideoSource> = withContext(Dispatchers.IO) {
-        val cacheKey = "$anilistId|$episode|$dub|$adult|$mode|${language.orEmpty()}|${fallbackLanguage.orEmpty()}|${malId ?: 0}|${titles.distinct().joinToString("\u0001")}"
+        // Find More must continue from the providers already tried by autoplay.
+        val cacheMode = if (mode == ProviderSelectionMode.DOWNLOAD) mode else ProviderSelectionMode.PLAYBACK
+        val cacheKey = "$anilistId|$episode|$dub|$adult|$cacheMode|${language.orEmpty()}|${fallbackLanguage.orEmpty()}|${malId ?: 0}|${titles.distinct().joinToString("\u0001")}"
         val mutex = requestMutexes.computeIfAbsent("$anilistId|$episode|$dub|$adult|${malId ?: 0}") { Mutex() }
         mutex.withLock {
             if (refresh) sourceCache.remove(cacheKey)
@@ -360,6 +365,7 @@ class AnimeVideoProviders(
                     seriesId = anilistId.toString(),
                     providers = names.filterNot { it.lowercase() in attempted },
                     isNsfw = adult,
+                    preferAdultProviders = preferAdultProviders,
                     mode = mode,
                     onProgress = onProgress,
                     onSource = onPlayable,
@@ -373,9 +379,11 @@ class AnimeVideoProviders(
                     maxProviders = if (findMore) 4 else Int.MAX_VALUE,
                     lookupTimeoutMs = maxLookupMillis.coerceAtMost(45_000L),
                 ) { provider ->
+                    val probe = currentCoroutineContext().job
                     runInterruptible(Dispatchers.IO) {
                         wasmProviders.sourcesFor(
                             providerName = provider,
+                            probe = probe,
                             title = title,
                             episode = episode,
                             dub = dub,

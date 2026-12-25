@@ -719,6 +719,7 @@ private fun AniLifeAppContent(
             titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative) + anime.synonyms,
             episode = episode,
             dub = onlineAudio.equals("Dub", ignoreCase = true),
+            preferAdultProviders = isSillyMode || anime.isAdult,
             adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
             language = requestedLanguage,
             fallbackLanguage = fallbackLanguage,
@@ -891,6 +892,7 @@ private fun AniLifeAppContent(
                     episode = episode,
                     dub = audio.equals("Dub", true),
                     refresh = true,
+                    preferAdultProviders = isSillyMode || anime.isAdult,
                     adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
                     mode = me.enivzoy.anilife.app.data.ProviderSelectionMode.PLAYBACK,
                     language = requestedLanguage,
@@ -1372,6 +1374,8 @@ private fun AniLifeAppContent(
                                     titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative) + anime.synonyms,
                                     episode = episodeNumber,
                                     dub = fetchDub,
+                                    mode = me.enivzoy.anilife.app.data.ProviderSelectionMode.ALTERNATE_AUDIO,
+                                    preferAdultProviders = isSillyMode || anime.isAdult,
                                     adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
                                 )
                             } catch (cancelled: CancellationException) {
@@ -1423,6 +1427,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                                     titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative) + anime.synonyms,
                                     episode = episode,
                                     dub = onlineAudio.equals("Dub", true),
+                                    preferAdultProviders = isSillyMode || anime.isAdult,
                                     adult = isSillyMode || me.enivzoy.anilife.app.data.adultProviderLookup(anime.isAdult, anime.genres),
                                     language = languages.first,
                                     fallbackLanguage = languages.second,
