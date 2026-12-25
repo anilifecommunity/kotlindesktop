@@ -18,6 +18,27 @@ class NoticeStoreTest {
     private fun store(root: java.nio.file.Path) = NoticeStore(root.resolve("notices.properties").toFile())
 
     @Test
+    fun suppressesOldMpvStatusButRetainsFailuresAndUnrelatedNotices() {
+        val root = Files.createTempDirectory("AniLife-mpv-notices")
+        try {
+            val old = store(root)
+            old.add("mpv", "mpv", "mpv ready")
+            old.add("mpv", "mpv", "fetching libmpv.")
+            old.add("mpv", "mpv", "mpv ready")
+            val other = old.add("download", "Episode complete", "mpv ready")
+            val current = store(root)
+            assertEquals(listOf(other), current.notices.value)
+            repeat(2) { current.reportMpvFailure("libmpv checksum mismatch.") }
+            val reopened = store(root)
+            assertEquals(2, reopened.notices.value.size)
+            assertEquals("libmpv checksum mismatch.", reopened.notices.value.single { it.kind == "mpv" }.body)
+            assertTrue(other in reopened.notices.value)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun noticesAreKeptNewestFirstAndSurviveARestart() {
         val root = Files.createTempDirectory("AniLife-notices")
         try {

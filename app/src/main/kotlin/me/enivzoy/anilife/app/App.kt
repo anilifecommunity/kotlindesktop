@@ -82,6 +82,7 @@ import me.enivzoy.anilife.app.screens.DownloadsScreen
 import me.enivzoy.anilife.app.screens.HomeScreen
 import me.enivzoy.anilife.app.screens.LibraryScreen
 import me.enivzoy.anilife.app.screens.PlayerScreen
+import me.enivzoy.anilife.app.screens.PlayerWindowState
 import me.enivzoy.anilife.app.screens.ProvidersScreen
 import me.enivzoy.anilife.app.screens.ScheduleScreen
 import me.enivzoy.anilife.app.screens.SettingsScreen
@@ -182,7 +183,7 @@ internal fun mergeEpisodeSources(
 fun AniLifeApp(
     settingsStore: AppSettingsStore,
     onPlayerFullscreen: (Boolean) -> Unit = {},
-    onPlayerPip: (Boolean) -> Unit = {},
+    playerWindow: PlayerWindowState = remember { PlayerWindowState() },
     onExitApplication: () -> Unit = {},
 ) {
     val settings by settingsStore.settings.collectAsState()
@@ -193,7 +194,7 @@ fun AniLifeApp(
         }
     }
     CompositionLocalProvider(LocalUiLanguage provides effectiveUiLanguage(settings.uiLanguage)) {
-        AniLifeAppContent(settingsStore, onPlayerFullscreen, onPlayerPip, onExitApplication)
+        AniLifeAppContent(settingsStore, onPlayerFullscreen, playerWindow, onExitApplication)
     }
 }
 
@@ -201,7 +202,7 @@ fun AniLifeApp(
 private fun AniLifeAppContent(
     settingsStore: AppSettingsStore,
     onPlayerFullscreen: (Boolean) -> Unit,
-    onPlayerPip: (Boolean) -> Unit,
+    playerWindow: PlayerWindowState,
     onExitApplication: () -> Unit,
 ) {
     var isSillyMode by remember { mutableStateOf(false) }
@@ -355,7 +356,7 @@ private fun AniLifeAppContent(
     }
     var homeLoaded by remember { mutableStateOf(false) }
     var playerFullscreen by remember { mutableStateOf(false) }
-    var isPipMode by remember { mutableStateOf(false) }
+    var isPipMode by playerWindow.pipMode
     val playerResolveGeneration = remember { java.util.concurrent.atomic.AtomicLong() }
     val clipboard = LocalClipboardManager.current
     var updateCheckStatus by remember { mutableStateOf<UpdateCheckStatus?>(null) }
@@ -502,9 +503,9 @@ private fun AniLifeAppContent(
     var mpvBootstrapDone by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         try {
-            val path = MpvBootstrap.ensure { status -> stores.notices.add(kind = "mpv", title = "mpv", body = status) }
-            if (path == null) {
-                stores.notices.add(kind = "mpv", title = "mpv", body = "libmpv not found. Install mpv manually.")
+            var failure: String? = null
+            if (MpvBootstrap.ensure { failure = it } == null) {
+                stores.notices.reportMpvFailure(failure)
             }
         } finally {
             // Always release menu ambience's wait, even if the bootstrap throws or is cancelled.
@@ -587,7 +588,6 @@ private fun AniLifeAppContent(
         if (screen !is Screen.Player) isPipMode = false
     }
     LaunchedEffect(playerFullscreen) { onPlayerFullscreen(playerFullscreen) }
-    LaunchedEffect(isPipMode) { onPlayerPip(isPipMode) }
 
     fun navigateTo(next: Screen) {
         if (next == screen) return
@@ -1468,9 +1468,15 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                             onSettingsChange = ::updateSettings,
                             isFullscreen = playerFullscreen,
                             isPipMode = isPipMode,
+                            windowKeys = playerWindow.keys.takeIf { screen is Screen.Player && !paletteOpen },
                             onTogglePip = { isPipMode = !isPipMode },
                             onClosePip = { isPipMode = false },
-                            onToggleFullscreen = { playerFullscreen = !playerFullscreen },
+                            onToggleFullscreen = {
+                                if (isPipMode) {
+                                    isPipMode = false
+                                    playerFullscreen = true
+                                } else playerFullscreen = !playerFullscreen
+                            },
                             onSourceSelect = sourceSelect@{ source ->
                                 val now = screen as? Screen.Player ?: return@sourceSelect
                                 if (routeGeneration != playerNavigationGeneration || now.detail?.id != target.detail?.id || now.episode != target.episode) return@sourceSelect

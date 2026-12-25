@@ -14,12 +14,11 @@ import java.security.MessageDigest
 import java.time.Duration
 
 object MpvBootstrap {
-    suspend fun ensure(onStatus: (String) -> Unit = {}): String? {
+    suspend fun ensure(onFailure: (String) -> Unit = {}): String? {
         val override = System.getProperty("AniLife.mpv.library")?.takeIf(String::isNotBlank)
         if (override != null) {
             // A user-supplied -DAniLife.mpv.library must survive setup untouched.
             if (File(override).isFile) {
-                onStatus("mpv ready")
                 return override
             }
             // Stale override from an uninstalled copy: drop it and keep looking.
@@ -27,21 +26,17 @@ object MpvBootstrap {
         }
         Mpv.defaultLibraryPath()?.let { found ->
             System.setProperty("AniLife.mpv.library", found)
-            onStatus("mpv ready")
             return found
         }
         if (!System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)) {
-            onStatus("libmpv not found")
             return null
         }
         val targetDir = dependencyDirectory().resolve("mpv").apply { mkdirs() }
         val target = File(targetDir, "libmpv-2.dll")
         if (target.exists() && target.length() > 0) {
             System.setProperty("AniLife.mpv.library", target.absolutePath)
-            onStatus("mpv ready")
             return target.absolutePath
         }
-        onStatus("mpv not found; downloading.")
         return try {
             withContext(Dispatchers.IO) {
                 val client = HttpClient.newBuilder()
@@ -50,7 +45,6 @@ object MpvBootstrap {
                     .build()
                 // Same ordered mirrors as setup: one code path for libmpv.
                 firstWorkingSource(Dependency.MPV, candidateSources(Dependency.MPV, ::fetchText)) { source ->
-                    onStatus("fetching libmpv.")
                     val request = HttpRequest.newBuilder(URI.create(source.url))
                         .timeout(Duration.ofMinutes(2))
                         .header("User-Agent", USER_AGENT)
@@ -72,7 +66,6 @@ object MpvBootstrap {
                     val archive = Files.createTempFile("anilife-mpv-", ".7z")
                     try {
                         Files.write(archive, bytes)
-                        onStatus("extracting.")
                         extractArchive(
                             archive,
                             targetDir.toPath(),
@@ -85,7 +78,6 @@ object MpvBootstrap {
                 }
                 if (target.exists() && target.length() > 0) {
                     System.setProperty("AniLife.mpv.library", target.absolutePath)
-                    onStatus("mpv ready")
                     target.absolutePath
                 } else {
                     null
@@ -94,7 +86,7 @@ object MpvBootstrap {
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             // A resolver failure already carries the compact per-source summary; keep it intact.
-            onStatus(if (error is SourceResolutionException) error.message.orEmpty() else shortReason(error))
+            onFailure(if (error is SourceResolutionException) error.message.orEmpty() else shortReason(error))
             null
         }
     }

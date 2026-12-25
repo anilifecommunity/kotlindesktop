@@ -66,6 +66,7 @@ import me.enivzoy.anilife.app.data.legacyDependencyDirectory
 import me.enivzoy.anilife.app.data.migrateLegacyDependencyDirectory
 import me.enivzoy.anilife.app.data.migrateMachineData
 import me.enivzoy.anilife.app.data.restoreWindowBounds
+import me.enivzoy.anilife.app.screens.PlayerWindowState
 import me.enivzoy.anilife.app.screens.SetupScreen
 import java.awt.Color
 import java.io.File
@@ -107,7 +108,7 @@ fun main() {
     val instance = if (System.getenv("ANILIFE_ALLOW_MULTIPLE") == "1") {
         null
     } else {
-        SingleInstance.acquire(appDataDirectory()) { activateMainWindow() } ?: return
+        SingleInstance.acquire(appDataDirectory()) { restoreMainWindow() } ?: return
     }
     val roaming = System.getenv("APPDATA")?.takeIf(String::isNotBlank)?.let(::File)
     val local = System.getenv("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let(::File)
@@ -247,6 +248,9 @@ fun main() {
         size = restoredBounds?.let { DpSize(it.width.dp, it.height.dp) } ?: initialWindowSize(),
         position = restoredBounds?.let { WindowPosition(it.x.dp, it.y.dp) } ?: WindowPosition(Alignment.Center),
     )
+    // Keep the main composition (and its playback engine) alive, but remove the
+    // full-size frame from the taskbar while the independent PiP window is visible.
+    val playerWindow = remember { PlayerWindowState() }
     val previousPlacement = remember { androidx.compose.runtime.mutableStateOf(state.placement) }
     val windowedBounds = remember { androidx.compose.runtime.mutableStateOf<Rectangle?>(null) }
     val windowedWorkArea = remember { androidx.compose.runtime.mutableStateOf<Rectangle?>(null) }
@@ -306,13 +310,16 @@ fun main() {
             }
         },
         title = "AniLife",
+        visible = !playerWindow.pipMode.value,
+        onPreviewKeyEvent = playerWindow.keys::preview,
         state = state,
         icon = icon,
     ) {
         FrameProbe()
         DisposableEffect(window) {
-            mainWindow = window
-            onDispose { if (mainWindow === window) mainWindow = null }
+            val handle = MainWindowHandle(window, playerWindow)
+            mainWindow = handle
+            onDispose { if (mainWindow === handle) mainWindow = null }
         }
         LaunchedEffect(state) {
             snapshotFlow { listOf(state.placement, state.position, state.size, state.isMinimized) }
@@ -466,7 +473,7 @@ fun main() {
                         state.placement = previousPlacement.value.takeUnless { it == WindowPlacement.Fullscreen }
                             ?: WindowPlacement.Floating
                     }
-            }, onPlayerPip = { pip -> state.isMinimized = pip }, onExitApplication = ::exitApplication)
+            }, playerWindow = playerWindow, onExitApplication = ::exitApplication)
                     }
                     dopaminePopup?.let { popup ->
                         DopaminePopup(popup, onDismiss = { dopaminePopup = null })
@@ -527,20 +534,10 @@ private fun relaunchWithSetupJre(beforeRelaunch: () -> Unit): Boolean {
     return true
 }
 
-@Volatile
-private var mainWindow: java.awt.Window? = null
+private class MainWindowHandle(val window: java.awt.Window, val playerWindow: PlayerWindowState)
 
-private fun activateMainWindow() {
-    EventQueue.invokeLater {
-        val window = mainWindow ?: return@invokeLater
-        if (window is javax.swing.JFrame && window.state == javax.swing.JFrame.ICONIFIED) {
-            window.state = javax.swing.JFrame.NORMAL
-        }
-        window.isVisible = true
-        window.toFront()
-        window.requestFocus()
-    }
-}
+@Volatile
+private var mainWindow: MainWindowHandle? = null
 
 private fun appDataDirectory(): File {
     val base = System.getenv("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let(::File)
@@ -608,12 +605,14 @@ internal fun closeActionFor(settings: AppSettings, traySupported: Boolean, quitt
     if (settings.minimizeToTray && traySupported && !quitting) CloseAction.HideToTray else CloseAction.Quit
 
 private fun hideToTray() {
-    EventQueue.invokeLater { mainWindow?.isVisible = false }
+    EventQueue.invokeLater { mainWindow?.window?.isVisible = false }
 }
 
 private fun restoreMainWindow() {
     EventQueue.invokeLater {
-        val window = mainWindow ?: return@invokeLater
+        val handle = mainWindow ?: return@invokeLater
+        handle.playerWindow.pipMode.value = false
+        val window = handle.window
         if (window is javax.swing.JFrame && window.state == javax.swing.JFrame.ICONIFIED) {
             window.state = javax.swing.JFrame.NORMAL
         }
