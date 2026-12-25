@@ -371,6 +371,10 @@ object MediaAutoDetector {
         Regex("-\\s*(\\d{1,4}(?:\\.5)?)(?:\\s|v\\d|\\[|\\(|$)", RegexOption.IGNORE_CASE),
         Regex("(\\d{1,4}(?:\\.5)?)\\s*$"),
     )
+    private val seasonFolderPattern = Regex("S(\\d{1,2})", RegexOption.IGNORE_CASE)
+    private val underscoreRuns = Regex("[_.]+")
+    private val whitespaceRuns = Regex("\\s+")
+    private val seasonNumberPattern = Regex("\\bseason (\\d+)\\b|\\b(\\d+)(?:st|nd|rd|th) season\\b|\\bpart (\\d+)\\b")
 
     fun episodeNumber(fileName: String): Double? {
         val stem = fileName.substringBeforeLast('.', fileName)
@@ -417,7 +421,7 @@ object MediaAutoDetector {
                     )
                 }
             }.sortedBy { it.episode }
-            val seasonMatch = Regex("S(\\d{1,2})", RegexOption.IGNORE_CASE).find(name)
+            val seasonMatch = seasonFolderPattern.find(name)
             val season = seasonMatch?.groupValues?.get(1)?.padStart(2, '0') ?: "01"
             val firstEp = episodes.firstOrNull()?.episode
             val epLabel = if (firstEp == null) "" else {
@@ -431,7 +435,7 @@ object MediaAutoDetector {
                 if (mediaFiles.isEmpty()) skipped += "$name: no supported video files"
                 continue
             }
-            val candidates = search(name.replace(Regex("[_.]+"), " "))
+            val candidates = search(name.replace(underscoreRuns, " "))
                 .distinctBy { it.id }
                 .map { it to matchScore(name, it) }
                 .sortedByDescending { it.second }
@@ -471,11 +475,11 @@ object MediaAutoDetector {
         .map { if (it.isLetterOrDigit()) it else ' ' }
         .joinToString("")
         .trim()
-        .replace(Regex("\\s+"), " ")
+        .replace(whitespaceRuns, " ")
 
     private fun seasonNumber(value: String): Int {
         val normalized = normalize(value)
-        val match = Regex("\\bseason (\\d+)\\b|\\b(\\d+)(?:st|nd|rd|th) season\\b|\\bpart (\\d+)\\b").find(normalized)
+        val match = seasonNumberPattern.find(normalized)
         return match?.groupValues?.drop(1)?.firstOrNull(String::isNotBlank)?.toIntOrNull() ?: 1
     }
 }
@@ -569,6 +573,7 @@ object PortableLibraryImporter {
 
 object DirectMediaDownloader {
     private val videoExtensions = setOf(".ts", ".mkv", ".mp4", ".m4v", ".webm", ".avi", ".mov")
+    private val safeNamePattern = Regex("[<>:\"/\\\\|?*\\p{Cntrl}]")
     private val client by lazy {
         HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(20))
@@ -1056,7 +1061,7 @@ object DirectMediaDownloader {
     }
 
     private fun safeName(value: String): String = value
-        .replace(Regex("[<>:\"/\\\\|?*\\p{Cntrl}]"), "_")
+        .replace(safeNamePattern, "_")
         .trim()
         .trimEnd('.', ' ')
         .take(100)

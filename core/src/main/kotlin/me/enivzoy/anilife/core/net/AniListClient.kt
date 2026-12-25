@@ -43,6 +43,7 @@ private const val USER_AGENT = "AniLife/1.0 (+https://github.com/sAniLife)"
  
 private const val NEWEST_AIRED_BUFFER_SECONDS = 15 * 60L
 private const val HOME_BUCKET_SECONDS = 15 * 60L
+private val EPISODE_TITLE_PATTERN = Regex("""(?:episode|ep\.?)\s*#?\s*(\d+)\s*[:\--.]?\s*(.*)""", RegexOption.IGNORE_CASE)
 
 /** AniList caps a page at 50 items, which is also the most a by-id lookup can carry. */
 const val MAX_LOOKUP_BATCH = 50
@@ -408,7 +409,7 @@ class AniListClient(
         """.trimIndent()
         val media = execute(query, buildJsonObject { put("id", id) }, maxAgeSeconds = 1_800)["Media"] as? JsonObject
             ?: return emptyMap()
-        val episodeTitlePattern = Regex("""(?:episode|ep\.?)\s*#?\s*(\d+)\s*[:\-–.]?\s*(.*)""", RegexOption.IGNORE_CASE)
+        val episodeTitlePattern = EPISODE_TITLE_PATTERN
         return media["streamingEpisodes"].asArray()?.mapNotNull { item ->
             val title = (item as? JsonObject)?.string("title")?.trim().orEmpty()
             val match = episodeTitlePattern.matchEntire(title) ?: return@mapNotNull null

@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +48,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Toolkit
 import java.io.File
 import javax.swing.JFileChooser
@@ -78,6 +82,7 @@ fun ThemeEditor(
     replacementVersion: Int = 0,
     onEditStarted: () -> Unit = {},
 ) {
+    val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf(css.ifBlank { ThemeCss.defaultCss() }) }
     var dirty by remember { mutableStateOf(false) }
     var lastCommittedCss by remember { mutableStateOf(css) }
@@ -88,11 +93,17 @@ fun ThemeEditor(
     val presets = remember {
         mutableStateListOf<ThemeCss.ColorPreset>().apply {
             addAll(ThemeCss.colorPresets)
-            addAll(loadCustomPresets())
+        }
+    }
+    LaunchedEffect(Unit) {
+        val custom = withContext(Dispatchers.IO) { loadCustomPresets() }
+        custom.forEach { preset ->
+            if (presets.none { it.name.equals(preset.name, ignoreCase = true) }) presets.add(preset)
         }
     }
     fun persistCustom() {
-        saveCustomPresets(presets.filter { it.name.lowercase() !in shippedNames })
+        val custom = presets.filter { it.name.lowercase() !in shippedNames }
+        scope.launch { withContext(Dispatchers.IO) { saveCustomPresets(custom) } }
     }
 
     LaunchedEffect(css, replacementVersion) {
@@ -264,7 +275,11 @@ fun ThemeEditor(
                         val selected = dialog.file?.let { java.io.File(dialog.directory, it) }
                         parent.dispose()
                         if (selected != null) {
-                            runCatching { selected.writeText(ThemeCss.exportPreset(preset)) }
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { selected.writeText(ThemeCss.exportPreset(preset)) }
+                                }
+                            }
                         }
                     }) { Text(uiText(UiText.THEME_EDITOR_EXPORT)) }
                     if (preset.name.lowercase() !in shippedNames) {
@@ -285,10 +300,13 @@ fun ThemeEditor(
                 val selected = dialog.file?.let { java.io.File(dialog.directory, it) }
                 parent.dispose()
                 if (selected != null) {
-                    val imported = ThemeCss.importPreset(selected.readText())
-                    if (imported != null && presets.none { it.name.equals(imported.name, ignoreCase = true) }) {
-                        presets.add(imported)
-                        persistCustom()
+                    scope.launch {
+                        val text = withContext(Dispatchers.IO) { runCatching { selected.readText() }.getOrNull() } ?: return@launch
+                        val imported = ThemeCss.importPreset(text)
+                        if (imported != null && presets.none { it.name.equals(imported.name, ignoreCase = true) }) {
+                            presets.add(imported)
+                            persistCustom()
+                        }
                     }
                 }
             }) { Text(uiText(UiText.THEME_EDITOR_IMPORT_PRESET)) }

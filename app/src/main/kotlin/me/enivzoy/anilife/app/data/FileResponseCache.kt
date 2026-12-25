@@ -19,6 +19,7 @@ class FileResponseCache(
     private val directory: File = defaultDirectory(),
     private val maxEntries: Int = MAX_ENTRIES,
 ) : ResponseCache {
+    private var entryCount = -1
 
     override fun get(key: String): CachedResponse? {
         if (!isSafeKey(key)) return null
@@ -34,12 +35,18 @@ class FileResponseCache(
                 put("savedAt", System.currentTimeMillis())
                 put("data", data)
             }
+            val target = fileFor(key)
+            val existed = target.isFile
             // Concurrent requests for the same key must not share a temp filename.
             val temporary = File(directory, "$key.${UUID.randomUUID()}.tmp")
             try {
                 temporary.writeText(payload.toString())
-                moveIntoPlace(temporary, fileFor(key))
-                evict()
+                moveIntoPlace(temporary, target)
+                if (entryCount < 0) entryCount = countEntries() else if (!existed) entryCount++
+                if (entryCount > maxEntries) {
+                    evict()
+                    entryCount = countEntries()
+                }
             } finally {
                 Files.deleteIfExists(temporary.toPath())
             }
@@ -66,6 +73,9 @@ class FileResponseCache(
             Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
     }
+
+    private fun countEntries(): Int =
+        directory.listFiles { file -> file.isFile && file.name.endsWith(".json") }?.size ?: 0
 
     private fun evict() {
         val files = directory.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return

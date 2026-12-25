@@ -1005,6 +1005,7 @@ internal fun SubtitleSettings(settings: AppSettings, onSettingsChange: ((AppSett
     var fontError by remember { mutableStateOf<UiText?>(null) }
     val importTitle = uiText(UiText.CAPTION_IMPORT_TITLE)
     val fontFilesLabel = uiText(UiText.CAPTION_FONT_FILES)
+    val fontImportScope = rememberCoroutineScope()
 
     fun updateCaption(transform: (AppSettings) -> AppSettings) {
         onSettingsChange { transform(it).copy(captionPreset = "custom") }
@@ -1017,23 +1018,29 @@ internal fun SubtitleSettings(settings: AppSettings, onSettingsChange: ((AppSett
             fileFilter = FileNameExtensionFilter(fontFilesLabel, "ttf", "otf")
         }
         if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
-
-        try {
-            val source = chooser.selectedFile
-            require(source.length() <= 20L * 1024L * 1024L) { "Font files must be 20 MB or smaller." }
-            val family = java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, source).family
-            val directory = captionFontsDirectory()
-            if (!directory.exists() && !directory.mkdirs()) {
-                throw IllegalStateException("Couldn't create the custom fonts folder.")
+        val source = chooser.selectedFile
+        fontImportScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    require(source.length() <= 20L * 1024L * 1024L) { "Font files must be 20 MB or smaller." }
+                    val family = java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, source).family
+                    val directory = captionFontsDirectory()
+                    if (!directory.exists() && !directory.mkdirs()) {
+                        throw IllegalStateException("Couldn't create the custom fonts folder.")
+                    }
+                    val imported = File(directory, source.name)
+                    if (source.canonicalFile != imported.canonicalFile) {
+                        Files.copy(source.toPath(), imported.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
+                    family to imported.absolutePath
+                }
             }
-            val imported = File(directory, source.name)
-            if (source.canonicalFile != imported.canonicalFile) {
-                Files.copy(source.toPath(), imported.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            result.onSuccess { (family, path) ->
+                updateCaption { it.copy(captionFont = family, captionFontFile = path) }
+                fontError = null
+            }.onFailure {
+                fontError = UiText.CAPTION_FONT_ERROR
             }
-            updateCaption { it.copy(captionFont = family, captionFontFile = imported.absolutePath) }
-            fontError = null
-        } catch (_: Exception) {
-            fontError = UiText.CAPTION_FONT_ERROR
         }
     }
 

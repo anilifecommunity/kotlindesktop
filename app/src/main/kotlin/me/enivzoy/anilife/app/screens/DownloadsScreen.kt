@@ -76,6 +76,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -594,8 +595,18 @@ internal fun DownloadsHome(
     val root = remember(downloadDirectory) {
         downloadDirectory?.takeIf(String::isNotBlank) ?: DirectMediaDownloader.defaultDownloadDirectory().toString()
     }
-    val storageValues = remember(episodes, root) {
-        Triple(formatBytes(episodes.sumOf(LocalEpisode::bytes)), formatBytes(downloadRootFreeSpace(root)), shortenDownloadPath(root))
+    val storageValues by produceState(
+        initialValue = Triple(formatBytes(episodes.sumOf(LocalEpisode::bytes)), "...", shortenDownloadPath(root)),
+        episodes,
+        root,
+    ) {
+        value = withContext(Dispatchers.IO) {
+            Triple(
+                formatBytes(episodes.sumOf(LocalEpisode::bytes)),
+                formatBytes(downloadRootFreeSpace(root)),
+                shortenDownloadPath(root),
+            )
+        }
     }
     val statsText = uiText(UiText.DOWNLOAD_STORAGE, storageValues.first, storageValues.second, storageValues.third)
     val chooseFolderTitle = uiText(UiText.DOWNLOAD_CHOOSE_FOLDER)
@@ -1034,6 +1045,7 @@ private fun buildDownloadsHomeItems(
     watchedKeys: Set<String>,
 ): List<DownloadsListItem> {
     val items = linkedMapOf<String, DownloadsListItem>()
+    val seriesByTitle = HashMap<String, DownloadsListItem>()
     episodes.forEach { entry ->
         val anime = entry.anime
         val key = entryKey(entry)
@@ -1050,13 +1062,14 @@ private fun buildDownloadsHomeItems(
             watched = downloadWatchedKey(anime.title, anime.id, entry.episode) in watchedKeys,
             anime = anime,
         )
+        seriesByTitle.putIfAbsent(anime.title.trim().lowercase(), items.getValue(key))
     }
     jobs.forEach { job ->
         val local = job.localEpisode
         val key = local?.let(::entryKey) ?: "job:${job.id}"
         val existing = items[key]
         val title = local?.anime?.title ?: job.anime?.title ?: existing?.anime?.title ?: job.title
-        val matchingSeries = items.values.firstOrNull { it.title.trim().equals(title.trim(), ignoreCase = true) }
+        val matchingSeries = seriesByTitle[title.trim().lowercase()]
         val anime = local?.anime ?: job.anime ?: existing?.anime ?: matchingSeries?.anime ?: me.enivzoy.anilife.core.model.AnimeCard(
             id = stableDownloadAnimeId(title),
             title = title,
@@ -1107,6 +1120,7 @@ private fun buildDownloadsHomeItems(
             watched = downloadWatchedKey(title, anime?.id, job.episode) in watchedKeys,
             anime = anime,
         )
+        seriesByTitle.putIfAbsent(title.trim().lowercase(), items.getValue(key))
     }
     return items.values.sortedWith(
         compareByDescending<DownloadsListItem> { it.job?.status == DownloadStatus.Running || it.job?.status == DownloadStatus.Queued }
@@ -1128,7 +1142,10 @@ private fun shortenDownloadPath(path: String): String {
 
 private fun downloadRootFreeSpace(path: String): Long {
     var root = File(path)
-    while (!root.exists() && root.parentFile != null) root = root.parentFile!!
+    while (!root.exists()) {
+        val parent = root.parentFile ?: return 0L
+        root = parent
+    }
     return root.usableSpace
 }
 

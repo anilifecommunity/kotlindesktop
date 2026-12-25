@@ -100,6 +100,8 @@ internal object HlsSource {
     private const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
     private const val RETRIES = 3
     private const val PARALLEL = 2
+    private val resolutionPattern = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE)
+    private val bandwidthPattern = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
     private val MAX_RETRY_AFTER_MILLIS = Duration.ofMinutes(5).toMillis()
     private val restrictedHeaders = setOf(
         "host", "connection", "content-length", "expect", "upgrade", "date", "transfer-encoding", "keep-alive",
@@ -190,9 +192,9 @@ internal object HlsSource {
             when {
                 line.isEmpty() -> Unit
                 line.startsWith("#EXT-X-STREAM-INF", ignoreCase = true) -> {
-                    height = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE)
+                    height = resolutionPattern
                         .find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    bandwidth = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
+                    bandwidth = bandwidthPattern
                         .find(line)?.groupValues?.getOrNull(1)?.toLongOrNull()
                 }
 

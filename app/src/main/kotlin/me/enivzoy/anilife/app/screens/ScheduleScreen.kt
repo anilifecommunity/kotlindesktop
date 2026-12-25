@@ -84,6 +84,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
+private val scheduleFormatters = java.util.concurrent.ConcurrentHashMap<Pair<String, Locale>, DateTimeFormatter>()
+private fun scheduleFormatter(pattern: String, locale: Locale): DateTimeFormatter =
+    scheduleFormatters.computeIfAbsent(pattern to locale) { DateTimeFormatter.ofPattern(it.first, it.second) }
+
 @Composable
 fun ScheduleScreen(
     repository: AniListRepository,
@@ -356,7 +360,7 @@ private fun ScheduleDayStrip(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    date.format(DateTimeFormatter.ofPattern("d MMM", scheduleLocale(LocalUiLanguage.current))),
+                    date.format(scheduleFormatter("d MMM", scheduleLocale(LocalUiLanguage.current))),
                     color = if (isSelected) AniLifeColors.PrimaryForeground.copy(alpha = 0.78f) else AniLifeColors.MutedForeground,
                     fontSize = 10.sp,
                 )
@@ -403,7 +407,7 @@ private fun ScheduleTimeline(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = date.format(DateTimeFormatter.ofPattern("EEEE d MMMM", scheduleLocale(LocalUiLanguage.current))),
+                        text = date.format(scheduleFormatter("EEEE d MMMM", scheduleLocale(LocalUiLanguage.current))),
                         color = AniLifeColors.Foreground,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -465,7 +469,7 @@ private fun ScheduleTimeGroup(
     ) {
         Column(Modifier.width(75.dp).padding(top = 2.dp)) {
             Text(
-                time.format(DateTimeFormatter.ofPattern("h:mm", Locale.getDefault())),
+                time.format(scheduleFormatter("h:mm", Locale.getDefault())),
                 color = AniLifeColors.Foreground,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
@@ -716,7 +720,7 @@ private fun FromLibraryCard(entries: List<AiringEntry>, onOpen: (Long) -> Unit) 
                         }
                         Text(
                             Instant.ofEpochSecond(entry.airingAt).atZone(ZoneId.systemDefault())
-                                .format(DateTimeFormatter.ofPattern("EEE HH:mm", scheduleLocale(LocalUiLanguage.current))),
+                                .format(scheduleFormatter("EEE HH:mm", scheduleLocale(LocalUiLanguage.current))),
                             color = AniLifeColors.MutedForeground,
                             fontSize = 10.sp,
                         )
@@ -747,7 +751,7 @@ private fun CalendarCard(
                 Icon(Icons.Rounded.ChevronLeft, uiText(UiText.SCHEDULE_PREVIOUS_MONTH), tint = AniLifeColors.MutedForeground, modifier = Modifier.size(17.dp))
             }
             Text(
-                month.format(DateTimeFormatter.ofPattern("MMMM yyyy", locale)),
+                month.format(scheduleFormatter("MMMM yyyy", locale)),
                 Modifier.weight(1f),
                 color = AniLifeColors.Foreground,
                 fontSize = 13.sp,

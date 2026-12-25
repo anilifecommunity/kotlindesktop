@@ -1256,7 +1256,7 @@ internal fun PlayerPauseDetails(
             }
             if (!description.isNullOrBlank()) {
                 Text(
-                    description.replace(Regex("<[^>]*>"), "").trim(),
+                    description.replace(remember { Regex("<[^>]*>") }, "").trim(),
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 13.sp,
                     lineHeight = 19.sp,

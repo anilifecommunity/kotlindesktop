@@ -36,6 +36,8 @@ private const val MAX_DOWNLOAD_BYTES = 100L * 1024 * 1024
 private const val MAX_METADATA_BYTES = 1024L * 1024
 private const val CHECK_INTERVAL_MS = 24 * 60 * 60_000L
 private val versionPattern = Regex("\\d{4}\\.\\d{2}\\.\\d{2}(?:\\.\\d+)?")
+private val WHITESPACE_SPLIT = Regex("\\s+")
+private val SHA256_HEX = Regex("[0-9a-fA-F]{64}")
 
 internal object YtDlp {
     private val manager = YtDlpManager(::candidates)
@@ -126,11 +128,11 @@ internal class YtDlpManager(
             val sums = assets.firstOrNull { it["name"]?.jsonPrimitive?.content == "SHA2-256SUMS" } ?: error("yt-dlp checksum unavailable")
             val sumsUrl = checkedAssetUrl(sums["browser_download_url"]?.jsonPrimitive?.content ?: error("yt-dlp checksum URL missing"), version, "SHA2-256SUMS")
             val text = transport.bytes(sumsUrl, MAX_METADATA_BYTES).toString(Charsets.UTF_8)
-            text.lineSequence().map { it.trim().split(Regex("\\s+")) }
+            text.lineSequence().map { it.trim().split(WHITESPACE_SPLIT) }
                 .firstOrNull { it.size == 2 && it[1].removePrefix("*") == name }?.first()
                 ?: error("yt-dlp checksum missing")
         }
-        check(Regex("[0-9a-fA-F]{64}").matches(expected)) { "Invalid yt-dlp checksum" }
+        check(SHA256_HEX.matches(expected)) { "Invalid yt-dlp checksum" }
         return Release(url, expected, version)
     }
 

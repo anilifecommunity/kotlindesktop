@@ -134,6 +134,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val logger = KotlinLogging.logger {}
 private val updaterLogger = KotlinLogging.logger("AniLife.updater")
@@ -194,7 +195,7 @@ private fun AniLifeAppContent(
             },
             serverPreferences = { settingsStore.settings.value.serverPriority },
             maxSources = 4,
-            maxLookupMillis = 45_000L,
+            maxLookupMillis = 30_000L,
             onSourcesDiscovered = { sources ->
                 val current = settingsStore.settings.value.serverPriority
                 if (me.enivzoy.anilife.app.data.mergeDiscoveredServers(current, sources) != current) {
@@ -223,7 +224,7 @@ private fun AniLifeAppContent(
             },
             serverPreferences = { settingsStore.settings.value.caveServerPriority },
             maxSources = 4,
-            maxLookupMillis = 45_000L,
+            maxLookupMillis = 30_000L,
             onSourcesDiscovered = { sources ->
                 val current = settingsStore.settings.value.caveServerPriority
                 if (me.enivzoy.anilife.app.data.mergeDiscoveredServers(current, sources) != current) {
@@ -377,36 +378,42 @@ private fun AniLifeAppContent(
     }
 
     fun shareUpdateLogs() {
-        val text = if (me.enivzoy.anilife.app.data.DiagnosticLogging.suppressedForSession) {
-            "Diagnostic logging is paused for this session after using Cave incognito. Restart the app to resume it."
-        } else if (!settings.effectiveDiagnosticsEnabled) {
-            "Diagnostic logging is off. Enable it in Settings > Diagnostics and reproduce the issue. Existing logs may be from an earlier session."
-        } else runCatching {
-            val bytes = Files.readAllBytes(Updater.logFile())
-            val tail = if (bytes.size > UPDATE_LOG_TAIL_BYTES) {
-                bytes.copyOfRange(bytes.size - UPDATE_LOG_TAIL_BYTES, bytes.size)
-            } else {
-                bytes
-            }
-            String(tail, StandardCharsets.UTF_8)
-        }.getOrElse { failure ->
-            updaterLogger.warn {
-                "update logs not read ${failure::class.java.simpleName}: " +
-                    redactForLog(failure.message.orEmpty())
-            }
-            "updater.log is missing."
-        }
-        clipboard.setText(AnnotatedString(text))
-        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-            runCatching { Desktop.getDesktop().open(DiagnosticsPaths.logs.toFile()) }
-                .onFailure { failure ->
+        scope.launch {
+            val text = if (me.enivzoy.anilife.app.data.DiagnosticLogging.suppressedForSession) {
+                "Diagnostic logging is paused for this session after using Cave incognito. Restart the app to resume it."
+            } else if (!settings.effectiveDiagnosticsEnabled) {
+                "Diagnostic logging is off. Enable it in Settings > Diagnostics and reproduce the issue. Existing logs may be from an earlier session."
+            } else withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = Files.readAllBytes(Updater.logFile())
+                    val tail = if (bytes.size > UPDATE_LOG_TAIL_BYTES) {
+                        bytes.copyOfRange(bytes.size - UPDATE_LOG_TAIL_BYTES, bytes.size)
+                    } else {
+                        bytes
+                    }
+                    String(tail, StandardCharsets.UTF_8)
+                }.getOrElse { failure ->
                     updaterLogger.warn {
-                        "update logs folder not opened ${failure::class.java.simpleName}: " +
+                        "update logs not read ${failure::class.java.simpleName}: " +
                             redactForLog(failure.message.orEmpty())
                     }
+                    "updater.log is missing."
                 }
+            }
+            clipboard.setText(AnnotatedString(text))
+            withContext(Dispatchers.IO) {
+                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                    runCatching { Desktop.getDesktop().open(DiagnosticsPaths.logs.toFile()) }
+                        .onFailure { failure ->
+                            updaterLogger.warn {
+                                "update logs folder not opened ${failure::class.java.simpleName}: " +
+                                    redactForLog(failure.message.orEmpty())
+                            }
+                        }
+                }
+            }
+            shareNotice = true
         }
-        shareNotice = true
     }
 
     fun installUpdate(update: Update) {
@@ -447,11 +454,13 @@ private fun AniLifeAppContent(
     }
 
     LaunchedEffect(Unit) {
-        Updater.reportPreviousInstall()
-        AniListSync.restore()
-        MyAnimeListSync.configure()
-        MyAnimeListSync.restore()
-        DiscordOAuth.restore()
+        withContext(Dispatchers.IO) {
+            Updater.reportPreviousInstall()
+            AniListSync.restore()
+            MyAnimeListSync.configure()
+            MyAnimeListSync.restore()
+            DiscordOAuth.restore()
+        }
     }
     LaunchedEffect(settings.trackingProvider) {
         TrackingAccount.setPreferred(trackingProviderFromSetting(settings.trackingProvider))

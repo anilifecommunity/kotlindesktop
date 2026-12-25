@@ -235,14 +235,18 @@ private fun HomeContent(
 ) {
     val eventRow = rememberEventRow(repository, caveMode, settings.strictFilter, settings.titleLanguage)
     val storedEntries by continueStore.entries.collectAsState()
-    val continueEntries = if (caveMode && settings.caveIncognito) emptyList() else storedEntries.filter {
-        it.anime.isAdult == caveMode &&
-            (caveMode || !settings.strictFilter || it.anime.genres.none { genre -> genre.equals("Ecchi", ignoreCase = true) })
+    val continueEntries = remember(storedEntries, caveMode, settings.strictFilter, settings.caveIncognito) {
+        if (caveMode && settings.caveIncognito) emptyList() else storedEntries.filter {
+            it.anime.isAdult == caveMode &&
+                (caveMode || !settings.strictFilter || it.anime.genres.none { genre -> genre.equals("Ecchi", ignoreCase = true) })
+        }
     }
     val storedLibraryEntries by (caveLibrary?.entries ?: repository.library.entries).collectAsState()
-    val libraryEntries = storedLibraryEntries.filter {
-        it.isAdult == caveMode &&
-            (caveMode || !settings.strictFilter || it.genres.none { genre -> genre.equals("Ecchi", ignoreCase = true) })
+    val libraryEntries = remember(storedLibraryEntries, caveMode, settings.strictFilter) {
+        storedLibraryEntries.filter {
+            it.isAdult == caveMode &&
+                (caveMode || !settings.strictFilter || it.genres.none { genre -> genre.equals("Ecchi", ignoreCase = true) })
+        }
     }
     val localEpisodes by repository.localEpisodes.collectAsState()
     val upscaledIds = remember(localEpisodes, caveMode) {
@@ -310,7 +314,7 @@ private fun HomeContent(
                         items = heroItems,
                         loading = false,
                         onOpen = onOpen,
-                        synopsis = heroDetail?.description?.replace(Regex("<[^>]*>"), "")?.trim(),
+                        synopsis = heroDetail?.description?.replace(remember { Regex("<[^>]*>") }, "")?.trim(),
                     )
                     Spacer(Modifier.height(16.dp))
                 }

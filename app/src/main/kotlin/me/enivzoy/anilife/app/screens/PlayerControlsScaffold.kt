@@ -1,4 +1,4 @@
-﻿package me.enivzoy.anilife.app.screens
+package me.enivzoy.anilife.app.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +57,8 @@ import kotlinx.coroutines.delay
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
+private val HHMM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
 @Composable
 private fun PlayerChromeBox(
     modifier: Modifier,
@@ -103,7 +105,7 @@ internal fun PlayerControlsScaffold(
     val shownPosition = scrubPosition ?: positionSeconds
     val remaining = (durationSeconds - shownPosition).coerceAtLeast(0.0)
     val endsAt = if (durationSeconds > 0.0 && remaining > 0.0) {
-        now.plusSeconds(remaining.toLong()).format(DateTimeFormatter.ofPattern("HH:mm"))
+        now.plusSeconds(remaining.toLong()).format(HHMM_FORMATTER)
     } else null
 
     PlayerChromeBox(Modifier.fillMaxSize()) {
@@ -154,8 +156,8 @@ internal fun PlayerControlsScaffold(
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    endsAt?.let { "${now.format(DateTimeFormatter.ofPattern("HH:mm"))} · Ends at $it" }
-                        ?: now.format(DateTimeFormatter.ofPattern("HH:mm")),
+                    endsAt?.let { "${now.format(HHMM_FORMATTER)} · Ends at $it" }
+                        ?: now.format(HHMM_FORMATTER),
                     Modifier.clip(RoundedCornerShape(9.dp)).background(Color.Black.copy(alpha = 0.48f))
                         .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(9.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
                     color = Color.White.copy(alpha = 0.88f),

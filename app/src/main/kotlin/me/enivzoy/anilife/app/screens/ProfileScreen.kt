@@ -1222,11 +1222,15 @@ internal fun profileRelativeTime(epochSeconds: Long, now: Long, zone: ZoneId, la
     return String.format(Locale.ROOT, key.inLanguage(language), amount)
 }
 
+private val profileFormatters = java.util.concurrent.ConcurrentHashMap<String, DateTimeFormatter>()
+private fun profileFormatter(pattern: String): DateTimeFormatter =
+    profileFormatters.computeIfAbsent(pattern) { DateTimeFormatter.ofPattern(it, Locale.ENGLISH) }
+
 private fun profileShortDate(date: LocalDate, language: UiLanguage): String =
-    date.format(DateTimeFormatter.ofPattern(if (language == UiLanguage.SIMPLIFIED_CHINESE) "M月d日" else "MMM d", Locale.ENGLISH))
+    date.format(profileFormatter(if (language == UiLanguage.SIMPLIFIED_CHINESE) "M月d日" else "MMM d"))
 
 internal fun profileHeatDate(date: LocalDate, language: UiLanguage): String =
-    date.format(DateTimeFormatter.ofPattern(if (language == UiLanguage.SIMPLIFIED_CHINESE) "uuuu年M月d日" else "MMM d, uuuu", Locale.ENGLISH))
+    date.format(profileFormatter(if (language == UiLanguage.SIMPLIFIED_CHINESE) "uuuu年M月d日" else "MMM d, uuuu"))
 
 internal data class StatusBucket(val label: String, val color: Color, val textKey: UiText)
 
@@ -1273,4 +1277,4 @@ internal fun profileJoinedMonth(epochSeconds: Long?, zone: ZoneId): YearMonth? {
 }
 
 internal fun profileJoinedLabel(month: YearMonth, language: UiLanguage): String =
-    month.format(DateTimeFormatter.ofPattern(if (language == UiLanguage.SIMPLIFIED_CHINESE) "uuuu年M月" else "MMMM uuuu", Locale.ENGLISH))
+    month.format(profileFormatter(if (language == UiLanguage.SIMPLIFIED_CHINESE) "uuuu年M月" else "MMMM uuuu"))

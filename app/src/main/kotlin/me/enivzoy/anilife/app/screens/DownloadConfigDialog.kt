@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,6 +71,8 @@ import me.enivzoy.anilife.app.ui.Resolution
 import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.app.ui.uiText
 import me.enivzoy.anilife.core.model.AnimeDetail
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val DialogShape = RoundedCornerShape(16.dp)
@@ -112,8 +115,12 @@ fun DownloadConfigDialog(
         val megabytes = selectedCount * (330 * selectedResolution.factor).toInt()
         if (megabytes >= 1024) "%.1f GB".format(megabytes / 1024f) else "$megabytes MB"
     }
-    val freeBytes = remember(defaultSaveDirectory) { usableBytes(defaultSaveDirectory) }
-    val totalBytes = remember(defaultSaveDirectory) { totalBytes(defaultSaveDirectory) }
+    val freeBytes by produceState(initialValue = 0L, defaultSaveDirectory) {
+        value = withContext(Dispatchers.IO) { usableBytes(defaultSaveDirectory) }
+    }
+    val totalBytes by produceState(initialValue = 0L, defaultSaveDirectory) {
+        value = withContext(Dispatchers.IO) { totalBytes(defaultSaveDirectory) }
+    }
 
     fun availableIn(range: List<Int>) = range.filter { it !in downloadedEpisodeNumbers }
 

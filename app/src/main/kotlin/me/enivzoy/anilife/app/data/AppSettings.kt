@@ -287,6 +287,7 @@ private fun readHolidaySnapshot(properties: Properties): HolidaySnapshotRead {
 
 class AppSettingsStore(private val file: File = settingsFile(), private val today: () -> LocalDate = LocalDate::now) {
     private val lock = Any()
+    private val writer = CoalescingTaskWriter("settings")
     private val mutableSettings = MutableStateFlow(readSettings())
     val settings = mutableSettings.asStateFlow()
 
@@ -303,11 +304,16 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             candidate.copy(serverPriority = candidate.serverPriority.map { it.copy(priorityMode = candidate.serverPriorityMode) })
         } else candidate
         if (updated == current) return@synchronized
-        writeSettings(updated)
         mutableSettings.value = updated
+        if (java.awt.EventQueue.isDispatchThread()) {
+            writer.schedule(file) { writeSettings(updated) }
+        } else {
+            writer.writeNow { writeSettings(updated) }
+        }
     }
 
     private fun readSettings(): AppSettings {
+        writer.flush(file)
         if (!file.isFile) return AppSettings()
         val properties = Properties()
         try {

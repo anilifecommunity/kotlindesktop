@@ -32,8 +32,9 @@ object AniLifeColors {
 
     fun update(settings: AppSettings) {
         if (appearance == settings) return
+        val cssChanged = appearance.themeCss != settings.themeCss
         appearance = settings
-        overrides = ThemeCss.parse(settings.themeCss).colors
+        if (cssChanged) overrides = ThemeCss.parse(settings.themeCss).colors
     }
 
     /** Looks up a raw token, used by surfaces that are not part of the Material scheme. */

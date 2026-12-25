@@ -59,7 +59,21 @@ class AniListRepository(
     fun setOnlyAdult(enabled: Boolean) = setContentFilter(enabled, strictRequested)
 
     @Volatile
-    private var homeCache: Home? = homeSnapshot.read()?.withTitlePreference(titleLanguage)
+    private var homeCache: Home? = null
+
+    private val snapshotMutex = Mutex()
+    private var snapshotLoaded = false
+
+    private suspend fun ensureSnapshotLoaded() {
+        if (snapshotLoaded) return
+        snapshotMutex.withLock {
+            if (snapshotLoaded) return@withLock
+            homeCache = withContext(Dispatchers.IO) {
+                homeSnapshot.read()?.withTitlePreference(titleLanguage)
+            }
+            snapshotLoaded = true
+        }
+    }
 
     init {
         client.titleLanguage = titleLanguage
@@ -79,14 +93,20 @@ class AniListRepository(
     fun cachedHome(): Home? = homeCache
 
     suspend fun home(force: Boolean = false): Home {
-        if (!force) homeCache?.let { return it }
+        if (!force) {
+            ensureSnapshotLoaded()
+            homeCache?.let { return it }
+        }
         return homeMutex.withLock {
-            if (!force) homeCache?.let { return@withLock it }
+            if (!force) {
+                homeCache?.let { return@withLock it }
+            }
             val (adult, generation) = synchronized(homeModeLock) { onlyAdult to homeModeGeneration }
             client.home(showAdult = adult).also { result ->
                 synchronized(homeModeLock) {
                     if (homeModeGeneration == generation) homeCache = result
                 }
+                snapshotLoaded = true
                 if (!adult) withContext(Dispatchers.IO) { homeSnapshot.write(result) }
             }
         }

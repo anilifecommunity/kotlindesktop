@@ -360,29 +360,40 @@ fun BrandMark(size: Dp, modifier: Modifier = Modifier) {
 object AniLifeIcon {
     private const val SVG_RESOURCE = "/anilife-icon.svg"
     private val cache = HashMap<Int, ImageBitmap>()
+    private val renderLock = Any()
+    private val source: ByteArray? by lazy {
+        val stream = AniLifeIcon::class.java.getResourceAsStream(SVG_RESOURCE)
+            ?: AniLifeIcon::class.java.getResourceAsStream("/anilife-icon.png")
+            ?: AniLifeIcon::class.java.getResourceAsStream("/anilife-128.png")
+        stream?.use { it.readBytes() }
+    }
+    private val svg: SVGDOM? by lazy {
+        val bytes = source ?: return@lazy null
+        if (!bytes.toString(Charsets.UTF_8).trimStart().startsWith("<")) return@lazy null
+        runCatching { SVGDOM(Data.makeFromBytes(bytes)) }.getOrNull()
+    }
 
     fun load(pixels: Int): ImageBitmap? {
         synchronized(cache) { cache[pixels]?.let { return it } }
-        val bitmap = runCatching {
-            val stream = AniLifeIcon::class.java.getResourceAsStream(SVG_RESOURCE)
-                ?: AniLifeIcon::class.java.getResourceAsStream("/anilife-icon.png")
-                ?: AniLifeIcon::class.java.getResourceAsStream("/anilife-128.png")
-            val bytes = stream?.use { it.readBytes() } ?: return null
-            val skiaImage = if (bytes.toString(Charsets.UTF_8).trimStart().startsWith("<")) {
-                val svg = SVGDOM(Data.makeFromBytes(bytes))
-                val surface = Surface.makeRasterN32Premul(pixels, pixels)
-                val canvas = surface.canvas
-                val width = svg.root?.width?.value?.takeIf { it > 0f } ?: pixels.toFloat()
-                val height = svg.root?.height?.value?.takeIf { it > 0f } ?: width
-                val scale = minOf(pixels / width, pixels / height)
-                canvas.scale(scale, scale)
-                svg.render(canvas)
-                surface.makeImageSnapshot()
-            } else {
-                org.jetbrains.skia.Image.makeFromEncoded(bytes)
-            }
-            skiaImage.toComposeImageBitmap()
-        }.getOrNull() ?: return null
+        val bytes = source ?: return null
+        val bitmap = synchronized(renderLock) {
+            runCatching {
+                val skiaImage = if (svg != null) {
+                    val document = svg!!
+                    val surface = Surface.makeRasterN32Premul(pixels, pixels)
+                    val canvas = surface.canvas
+                    val width = document.root?.width?.value?.takeIf { it > 0f } ?: pixels.toFloat()
+                    val height = document.root?.height?.value?.takeIf { it > 0f } ?: width
+                    val scale = minOf(pixels / width, pixels / height)
+                    canvas.scale(scale, scale)
+                    document.render(canvas)
+                    surface.makeImageSnapshot()
+                } else {
+                    org.jetbrains.skia.Image.makeFromEncoded(bytes)
+                }
+                skiaImage.toComposeImageBitmap()
+            }.getOrNull()
+        } ?: return null
         synchronized(cache) { cache[pixels] = bitmap }
         return bitmap
     }

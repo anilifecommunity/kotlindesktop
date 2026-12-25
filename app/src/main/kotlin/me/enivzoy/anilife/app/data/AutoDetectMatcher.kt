@@ -338,14 +338,17 @@ internal object AutoDetectMatcher {
         return value.takeIf { it in 1900..2099 }
     }
 
+    private val nonLetterRegex = Regex("[^A-Za-z]")
+    private val hashBlockRegex = Regex("^[0-9A-Fa-f]{8}$")
+
     private fun isJunkBlock(content: String): Boolean {
         val cleaned = content.trim()
         if (cleaned.isEmpty()) return true
-        val leftovers = junkRegex.replace(cleaned, " ").replace(Regex("[^A-Za-z]"), "")
+        val leftovers = junkRegex.replace(cleaned, " ").replace(nonLetterRegex, "")
         return leftovers.isBlank()
     }
 
-    private fun isHashBlock(content: String): Boolean = Regex("^[0-9A-Fa-f]{8}$").matches(content.trim())
+    private fun isHashBlock(content: String): Boolean = hashBlockRegex.matches(content.trim())
 
     private fun parseSavedLib(text: String): List<SavedLibHint> {
         val parsed = runCatching {
