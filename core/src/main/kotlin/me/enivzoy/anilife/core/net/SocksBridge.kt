@@ -55,6 +55,7 @@ private class RunningBridge(private val proxy: NetworkProxy) {
     private val server = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
     private val workers = AtomicInteger(0)
     private val running = java.util.concurrent.atomic.AtomicBoolean(true)
+    private lateinit var listener: Thread
     val port: Int get() = server.localPort
 
     fun matches(other: NetworkProxy): Boolean =
@@ -62,11 +63,15 @@ private class RunningBridge(private val proxy: NetworkProxy) {
             other.username == proxy.username && other.password == proxy.password
 
     fun start() {
-        thread(name = "anilife-socks-bridge", isDaemon = true) {
+        listener = thread(name = "anilife-socks-bridge", isDaemon = true) {
             while (running.get()) {
                 val client = try {
                     server.accept()
                 } catch (_: IOException) {
+                    break
+                }
+                if (!running.get()) {
+                    runCatching { client.close() }
                     break
                 }
                 if (workers.incrementAndGet() > 64) {
@@ -89,7 +94,17 @@ private class RunningBridge(private val proxy: NetworkProxy) {
 
     fun stop() {
         running.set(false)
-        runCatching { server.close() }
+        try {
+            server.close()
+            // A blocked accept can keep the port open briefly on Linux. Wait only for
+            // the listener, allowing existing tunnels to finish independently.
+            listener.join(1_000)
+            if (listener.isAlive) bridgeLogger.warn { "SOCKS listener shutdown timed out" }
+        } catch (e: IOException) {
+            bridgeLogger.warn(e) { "Failed to close SOCKS listener" }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 
     private fun handle(client: Socket) {

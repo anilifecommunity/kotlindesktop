@@ -21,10 +21,18 @@ class ProxyAuthenticationTest {
             ProxyRuntime.apply(ProxyMode.Manual(proxy), fallbackOnly = true)
             ProxyRuntime.escalateForRateLimit()
             val bridge = checkNotNull(ProxyRuntime.effectiveProxy())
+            val address = InetSocketAddress(bridge.host, bridge.port)
+            // Exercise the listener before switching, without reaching the upstream proxy.
+            Socket(java.net.Proxy.NO_PROXY).use { client ->
+                client.connect(address, 2_000)
+                client.soTimeout = 2_000
+                client.getOutputStream().write("INVALID\r\n\r\n".toByteArray())
+                assertEquals("HTTP/1.1 400 Bad Request", client.getInputStream().bufferedReader().readLine())
+            }
             ProxyRuntime.apply(ProxyMode.Manual(proxy.copy(kind = ProxyKind.HTTP)), fallbackOnly = true)
             assertNull(ProxyRuntime.effectiveProxy())
             assertFailsWith<IOException> {
-                Socket(java.net.Proxy.NO_PROXY).use { it.connect(InetSocketAddress(bridge.host, bridge.port), 2_000) }
+                Socket(java.net.Proxy.NO_PROXY).use { it.connect(address, 2_000) }
             }
         } finally {
             ProxyRuntime.apply(mode, fallback)
