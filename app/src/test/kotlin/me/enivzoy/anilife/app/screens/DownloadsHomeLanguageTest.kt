@@ -7,6 +7,14 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import java.nio.file.Path
 import java.util.Locale
@@ -33,21 +41,23 @@ class DownloadsHomeLanguageTest {
 		assertTrue(UiText.DOWNLOAD_DELETE_WARNING.chinese.contains("无法撤销"))
 	}
 
+	@OptIn(ExperimentalTestApi::class)
 	@Test
 	fun emptyAndPopulatedHomeSwitchLanguageWithoutInvokingActions() {
 		for (width in listOf(600, 1000)) {
-			for (populated in listOf(false, true)) {
+			for (populated in listOf(false, true)) runDesktopComposeUiTest(width, 700) {
 				val language = mutableStateOf(UiLanguage.ENGLISH)
 				var actions = 0
+				var autoDetects = 0
 				val episodes = if (populated) listOf(LocalEpisode(AnimeCard(1, "100% Anime"), 1.0, "sub", Path.of("example.mp4"), 100)) else emptyList()
-				val scene = ImageComposeScene(width, 700, Density(1f)) {
+				setContent {
 					CompositionLocalProvider(LocalUiLanguage provides language.value) {
 						AniLifeTheme(AppSettings()) {
 							DownloadsHome(
 								episodes = episodes, downloadJobs = emptyList(), watchedKeys = emptySet(),
 								downloadDirectory = null, localSeriesCovers = emptyMap(), onSettingsChange = { actions++ },
 								onPlaySeries = { actions++ }, onDeleteSeries = { _, _ -> actions++ }, onSelectAnime = { actions++ },
-								onAutoDetect = { actions++ }, onBrowse = { actions++ }, browseEnabled = true,
+								onAutoDetect = { autoDetects++ }, onBrowse = { actions++ }, browseEnabled = true,
 								onImportPortable = { actions++ }, onDirectDownload = { actions++ }, onUpscale = { actions++ },
 								upscaleEnabled = true, actionsEnabled = true, downloadsEnabled = true, audioTrack = "sub", onAudioChange = { actions++ },
 								onClearFinishedDownloads = { actions++ },
@@ -55,23 +65,18 @@ class DownloadsHomeLanguageTest {
 						}
 					}
 				}
-				try {
-					for (frame in 0..15) scene.render(frame * 50_000_000L)
-					val english = scene.render(800_000_000L).encodeToData()!!.use { it.bytes }
-					language.value = UiLanguage.SIMPLIFIED_CHINESE
-					Snapshot.sendApplyNotifications()
-					for (frame in 17..32) scene.render(frame * 50_000_000L)
-					val chinese = scene.render(1_650_000_000L).encodeToData()!!.use { it.bytes }
-					assertFalse(english.contentEquals(chinese), "Expected translated home at width=$width populated=$populated")
-					assertEquals(0, actions)
-					if (!populated) {
-						scene.sendPointerEvent(PointerEventType.Press, Offset(90f, 170f))
-						scene.sendPointerEvent(PointerEventType.Release, Offset(90f, 170f))
-						assertEquals(1, actions, "Translated auto-detect control remains clickable")
-					}
-				} finally {
-					scene.close()
-				}
+				// The toolbar precedes the duplicate action in the empty panel.
+				val label = UiText.DOWNLOAD_AUTO_DETECT
+				onAllNodesWithText(label.english).onFirst().assertIsDisplayed()
+				runOnIdle { language.value = UiLanguage.SIMPLIFIED_CHINESE }
+				onAllNodesWithText(label.english).assertCountEquals(0)
+				val button = onAllNodesWithText(label.chinese).onFirst().assertIsDisplayed()
+				assertEquals(0, actions)
+				assertEquals(0, autoDetects)
+				button.performMouseInput { click() }
+				waitForIdle()
+				assertEquals(1, autoDetects, "Auto detect at width=$width populated=$populated")
+				assertEquals(0, actions)
 			}
 		}
 	}
