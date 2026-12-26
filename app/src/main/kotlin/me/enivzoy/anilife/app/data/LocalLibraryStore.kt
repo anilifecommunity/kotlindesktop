@@ -14,6 +14,8 @@ import java.util.Properties
  
 class LocalLibraryStore(private val file: File = libraryFile()) {
     private val lock = Any()
+    private val mutableStatuses = MutableStateFlow<Map<Long, AniListListStatus>>(emptyMap())
+    internal val listStatuses = mutableStatuses.asStateFlow()
     private val mutableEntries = MutableStateFlow(readEntries())
     val entries = mutableEntries.asStateFlow()
 
@@ -60,16 +62,27 @@ class LocalLibraryStore(private val file: File = libraryFile()) {
     fun remove(id: Long) = synchronized(lock) {
         val updated = mutableEntries.value.filterNot { it.id == id }
         if (updated.size != mutableEntries.value.size) {
-            writeEntries(updated)
+            val statuses = mutableStatuses.value - id
+            writeEntries(updated, statuses)
             mutableEntries.value = updated
+            mutableStatuses.value = statuses
         }
+    }
+
+    /** A local list choice never changes the anime's release status or playback progress. */
+    internal fun setListStatus(id: Long, status: AniListListStatus?) = synchronized(lock) {
+        if (mutableEntries.value.none { it.id == id } || mutableStatuses.value[id] == status) return@synchronized
+        val updated = if (status == null) mutableStatuses.value - id else mutableStatuses.value + (id to status)
+        writeEntries(mutableEntries.value, updated)
+        mutableStatuses.value = updated
     }
 
     private fun readEntries(): List<AnimeCard> {
         if (!file.isFile) return emptyList()
         val properties = Properties()
         file.inputStream().use(properties::load)
-        return properties.stringPropertyNames()
+        val statuses = mutableMapOf<Long, AniListListStatus>()
+        val cards = properties.stringPropertyNames()
             .asSequence()
             .filter { it.startsWith("anime.") && it.endsWith(".title") }
             .mapNotNull { titleKey ->
@@ -79,6 +92,7 @@ class LocalLibraryStore(private val file: File = libraryFile()) {
                 fun value(name: String) = properties.getProperty("${prefix}${name}")?.takeIf(String::isNotBlank)
                 fun intValue(name: String) = value(name)?.toIntOrNull()
                 fun doubleValue(name: String) = value(name)?.toDoubleOrNull()
+                AniListListStatus.parse(value("listStatus"))?.let { statuses[id] = it }
                 val airingEpisode = intValue("airingEpisode")
                 val airingAt = value("airingAt")?.toLongOrNull()
                 AnimeCard(
@@ -108,9 +122,11 @@ class LocalLibraryStore(private val file: File = libraryFile()) {
             }
             .sortedBy { it.title.lowercase() }
             .toList()
+        mutableStatuses.value = statuses
+        return cards
     }
 
-    private fun writeEntries(entries: List<AnimeCard>) {
+    private fun writeEntries(entries: List<AnimeCard>, statuses: Map<Long, AniListListStatus> = mutableStatuses.value) {
         val properties = Properties()
         entries.forEach { anime ->
             val prefix = "anime.${anime.id}."
@@ -127,6 +143,7 @@ class LocalLibraryStore(private val file: File = libraryFile()) {
             put("banner", anime.banner)
             put("format", anime.format)
             put("status", anime.status)
+            put("listStatus", statuses[anime.id]?.apiValue)
             put("episodes", anime.episodes)
             put("score", anime.score)
             put("year", anime.year)

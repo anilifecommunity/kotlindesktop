@@ -2,6 +2,7 @@
 
 import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.AnimeDetail
+import me.enivzoy.anilife.core.model.BrowseCriteria
 import me.enivzoy.anilife.core.model.Home
 import me.enivzoy.anilife.core.model.SearchPage
 import me.enivzoy.anilife.core.net.AniListClient
@@ -133,6 +134,24 @@ class AniListRepository internal constructor(
 
     suspend fun search(query: String, genre: String? = null, page: Int = 1): SearchPage =
         client.search(query = query, genre = genre, page = page, showAdult = onlyAdult)
+
+    suspend fun browseTags(hideSpoilers: Boolean): List<String> {
+        val (adult, generation) = synchronized(homeModeLock) { onlyAdult to homeModeGeneration }
+        val tags = client.browseTags(adult, hideSpoilers)
+        synchronized(homeModeLock) {
+            if (generation != homeModeGeneration) throw CancellationException("Browse content filter changed")
+        }
+        return tags
+    }
+
+    suspend fun browse(query: String, criteria: BrowseCriteria, page: Int): SearchPage {
+        val (adult, generation) = synchronized(homeModeLock) { onlyAdult to homeModeGeneration }
+        val result = client.browse(query, criteria, page, showAdult = adult)
+        synchronized(homeModeLock) {
+            if (generation != homeModeGeneration) throw CancellationException("Browse content filter changed")
+        }
+        return result
+    }
 
     internal suspend fun searchNormal(query: String): SearchPage = client.search(query = query, showAdult = false)
 

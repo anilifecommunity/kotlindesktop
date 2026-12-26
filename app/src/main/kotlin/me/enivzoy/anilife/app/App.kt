@@ -902,8 +902,8 @@ private fun AniLifeAppContent(
         )
     }
 
-    fun resumeFromHome(entry: ContinueEntry) {
-        if (screen != Screen.Home) return
+    fun quickPlay(entry: ContinueEntry, from: Screen) {
+        if (screen != from) return
         val started = System.nanoTime()
         val card = entry.anime
         val detail = card.toDetail()
@@ -912,7 +912,7 @@ private fun AniLifeAppContent(
         val audio = settings.audio.lowercase()
         val entries = if (cave) caveDownloads.episodes.value else repository.localEpisodes.value
         if (settings.offlineMode) {
-            openPlayback(Screen.Home) {
+            openPlayback(from) {
                 val lookup = withContext(Dispatchers.IO) {
                     LocalPlayback.lookup(entries, card.id, if (cave) null else card.title, episode, audio, card.episodes, offline = true)
                 }
@@ -940,6 +940,8 @@ private fun AniLifeAppContent(
             }
         }
     }
+
+    fun resumeFromHome(entry: ContinueEntry) = quickPlay(entry, Screen.Home)
 
     SessionRecovery(screen, settings, isSillyMode, !showIntro, ::navigateTo) { id ->
         val entry = stores.history.entries.value.firstOrNull { it.anime.id == id && !it.anime.isAdult &&
@@ -1277,6 +1279,10 @@ private fun AniLifeAppContent(
                     ) }
                     Screen.Browse -> holder.SaveableStateProvider("browse") { BrowseScreen(
                         session = browse,
+                        continueStore = continueStore,
+                        caveLibrary = if (isSillyMode) caveLibrary else null,
+                        onSettingsChange = ::updateSettings,
+                        onPlay = { quickPlay(it, Screen.Browse) },
                         repository = repository,
                         settings = settings,
                         onOpen = { navigateTo(Screen.Detail(it)) },
@@ -1284,6 +1290,8 @@ private fun AniLifeAppContent(
                     Screen.Schedule -> ScheduleScreen(repository = repository, onOpen = { navigateTo(Screen.Detail(it)) }, caveLibrary = if (isSillyMode) caveLibrary else null)
                     Screen.Library -> holder.SaveableStateProvider("library") { LibraryScreen(
                         repository = repository,
+                        history = continueStore.takeUnless { isSillyMode && settings.caveIncognito },
+                        watchedPercent = settings.aniListSubmitPercent,
                         onOpen = { navigateTo(Screen.Detail(it)) },
                         onBrowse = { navigateTo(Screen.Browse) },
                         caveLibrary = if (isSillyMode) caveLibrary else null,
@@ -1885,7 +1893,9 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
             confirmButton = {
                 TextButton(onClick = {
                     blockedResume = null
-                    if (access == ProviderAccess.UNAVAILABLE) resumeFromHome(entry)
+                    if (access == ProviderAccess.UNAVAILABLE) {
+                        if (screen == Screen.Browse) quickPlay(entry, Screen.Browse) else resumeFromHome(entry)
+                    }
                 }) { Text(if (access == ProviderAccess.UNAVAILABLE) "Try again" else "Close") }
             },
             dismissButton = {

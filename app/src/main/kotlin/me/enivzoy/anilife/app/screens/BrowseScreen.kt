@@ -3,7 +3,6 @@
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,7 +20,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
@@ -38,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,7 +64,14 @@ import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.glassSurface
 import me.enivzoy.anilife.app.ui.isGlassTheme
 import me.enivzoy.anilife.app.ui.isLiquidGlass
-import me.enivzoy.anilife.app.ui.AnimePosterCard
+import me.enivzoy.anilife.app.data.ContinueEntry
+import me.enivzoy.anilife.app.data.ContinueStore
+import me.enivzoy.anilife.app.data.LocalLibraryStore
+import me.enivzoy.anilife.app.data.TrackingAccount
+import me.enivzoy.anilife.app.ui.UiLanguage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import me.enivzoy.anilife.app.ui.EmptyPanel
 import me.enivzoy.anilife.app.ui.ErrorPanel
 import me.enivzoy.anilife.app.ui.LoadState
@@ -74,10 +80,9 @@ import me.enivzoy.anilife.app.ui.PosterSkeleton
 import me.enivzoy.anilife.app.ui.loadState
 import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.app.ui.LocalUiLanguage
-import me.enivzoy.anilife.app.ui.genreText
 import me.enivzoy.anilife.app.ui.uiText
 import me.enivzoy.anilife.core.model.AnimeCard
-import me.enivzoy.anilife.core.model.GENRES
+import me.enivzoy.anilife.core.model.BrowseCriteria
 import me.enivzoy.anilife.core.model.SearchPage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -90,26 +95,76 @@ internal fun appendSearchPage(current: SearchPage, incoming: SearchPage): Search
         hasNext = incoming.hasNext,
     )
 
-internal data class SearchCursor(val query: String, val genre: String?, val page: Int = 1) {
-    fun next(input: String, selectedGenre: String?): SearchCursor? =
-        if (input.trim() == query && selectedGenre == genre) copy(page = page + 1) else null
+internal data class SearchCursor(val query: String, val filters: BrowseCriteria, val page: Int = 1) {
+    fun next(input: String, criteria: BrowseCriteria): SearchCursor? =
+        if (input.trim() == query && filters == criteria) copy(page = page + 1) else null
 }
 
 class BrowseSession {
     internal var query by mutableStateOf("")
-    internal var genre by mutableStateOf<String?>(null)
+    internal var filters by mutableStateOf(BrowseFilters())
     internal var cursor by mutableStateOf<SearchCursor?>(null)
     internal var displayed by mutableStateOf<SearchCursor?>(null)
     internal var results by mutableStateOf<LoadState<SearchPage>>(LoadState.Loading)
+    internal var privatePresets by mutableStateOf(emptyMap<String, BrowseFilters>())
 }
 
 @Composable
 fun BrowseScreen(
     repository: AniListRepository,
     onOpen: (Long) -> Unit,
-    settings: AppSettings = AppSettings(),
-    session: BrowseSession = remember { BrowseSession() },
-) = BrowseContent(onOpen, settings, session = session, search = repository::search)
+    settings: AppSettings,
+    session: BrowseSession,
+    continueStore: ContinueStore,
+    caveLibrary: LocalLibraryStore?,
+    onPlay: (ContinueEntry) -> Unit,
+    onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
+) {
+    val cave = caveLibrary != null
+    val store = caveLibrary ?: repository.library
+    val saved by store.entries.collectAsState()
+    val history by continueStore.entries.collectAsState()
+    val identity by TrackingAccount.identity.collectAsState()
+    val tracking by TrackingAccount.entries.collectAsState()
+    val account = identity.takeUnless { cave }
+    val linked = account != null
+    val library = remember(
+        saved, history, tracking, linked, cave, settings.caveIncognito, settings.strictFilter,
+        settings.historySuggestions, settings.aniListSubmitPercent,
+    ) {
+        val visibleHistory = if (cave && settings.caveIncognito) emptyList() else history.filter {
+            it.anime.isAdult == cave && (cave || !settings.strictFilter || it.anime.genres.none { g -> g.equals("Ecchi", true) })
+        }
+        BrowseLibrary(
+            local = if (linked) emptyList() else saved,
+            tracking = if (linked) tracking else emptyList(),
+            history = visibleHistory,
+            suggestions = settings.historySuggestions,
+            watchedPercent = settings.aniListSubmitPercent,
+        )
+    }
+    val presets = remember(settings.browsePresets) { decodeBrowsePresets(settings.browsePresets) }
+    BrowseContent(
+        onOpen = onOpen, settings = settings, session = session, library = library,
+        onPlay = { onPlay(library.playback(it)) },
+        onAdd = { card ->
+            if (linked) {
+                check(TrackingAccount.identity.value == account)
+                TrackingAccount.addToList(card)
+            } else {
+                withContext(Dispatchers.IO) { store.addNew(listOf(card)) }
+            }
+        },
+        presets = if (cave) session.privatePresets else presets,
+        onPresets = { updated ->
+            if (cave) session.privatePresets = updated
+            else onSettingsChange { it.copy(browsePresets = encodeBrowsePresets(updated)) }
+        },
+        onView = { view -> onSettingsChange { it.copy(browseView = view) } },
+        loadTags = { repository.browseTags(settings.spoilerProtection) },
+        search = repository::browse,
+    )
+}
 
 @Composable
 internal fun BrowseContent(
@@ -117,10 +172,22 @@ internal fun BrowseContent(
     settings: AppSettings,
     debounceMillis: Long = if (settings.expDebouncedSearch) 350L else 300L,
     session: BrowseSession = remember { BrowseSession() },
-    search: suspend (String, String?, Int) -> SearchPage,
+    library: BrowseLibrary = remember { BrowseLibrary() },
+    onPlay: (AnimeCard) -> Unit = { onOpen(it.id) },
+    onAdd: (suspend (AnimeCard) -> Unit)? = null,
+    presets: Map<String, BrowseFilters> = emptyMap(),
+    onPresets: (Map<String, BrowseFilters>) -> Unit = {},
+    onView: (String) -> Unit = {},
+    loadTags: suspend () -> List<String> = { emptyList() },
+    search: suspend (String, BrowseCriteria, Int) -> SearchPage,
 ) {
     var query by session::query
-    var genre by session::genre
+    var filters by session::filters
+    val favourite = library.forYou(filters.criteria)
+    val criteria = if (favourite == null) filters.criteria else filters.criteria.copy(include = setOf(favourite))
+    var showFilters by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf(emptySet<Long>()) }
+    var addFailed by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
     var state by session::results
     var cursor by session::cursor
@@ -134,22 +201,22 @@ internal fun BrowseContent(
     val scope = rememberCoroutineScope()
 
     var firstVisit by remember { mutableStateOf(true) }
-    LaunchedEffect(query, genre, reload) {
-        val cached = firstVisit && cursor?.next(query, genre) != null && state is LoadState.Ready
+    LaunchedEffect(query, criteria, reload) {
+        val cached = firstVisit && cursor?.next(query, criteria) != null && state is LoadState.Ready
         firstVisit = false
         if (cached) return@LaunchedEffect
         val generation = ++searchGeneration
         // Old cards can remain visible during debounce or a failed refresh. Never page them
         // with the new query until its first page has actually arrived.
         cursor = null
-        val first = SearchCursor(query.trim(), genre)
+        val first = SearchCursor(query.trim(), criteria)
         loadMoreJob?.cancel()
         loadMoreJob = null
         loadingMore = false
         loadMoreError = null
         asyncRefreshError = null
-        // every change waits at least 300 ms, so a burst of keystrokes collapses into one request.
-        delay(debounceMillis)
+        // Debounce typing, but apply committed filter changes immediately.
+        if (first.query.isNotEmpty() && first.query != displayedSearch?.query) delay(debounceMillis)
         if (generation != searchGeneration) return@LaunchedEffect
         val previous = (state as? LoadState.Ready)?.value
         if (!settings.expAsyncFetching || previous == null) {
@@ -158,7 +225,7 @@ internal fun BrowseContent(
         } else {
             asyncRefreshing = true
         }
-        val result = loadState { search(first.query, first.genre, first.page) }
+        val result = loadState { search(first.query, first.filters, first.page) }
         if (generation != searchGeneration) return@LaunchedEffect
         asyncRefreshing = false
         if (settings.expAsyncFetching && result is LoadState.Failed && previous != null) {
@@ -179,13 +246,13 @@ internal fun BrowseContent(
         val current = state as? LoadState.Ready ?: return
         if (!current.value.hasNext) return
         val generation = searchGeneration
-        val next = cursor?.next(query, genre) ?: return
+        val next = cursor?.next(query, criteria) ?: return
         loadingMore = true
         loadMoreError = null
         loadMoreJob = scope.launch {
             try {
-                val result = loadState { search(next.query, next.genre, next.page) }
-                if (generation != searchGeneration || next.query != query.trim() || next.genre != genre) return@launch
+                val result = loadState { search(next.query, next.filters, next.page) }
+                if (generation != searchGeneration || next.query != query.trim() || next.filters != criteria) return@launch
                 when (result) {
                     is LoadState.Ready -> {
                         val shown = (state as? LoadState.Ready)?.value
@@ -207,66 +274,47 @@ internal fun BrowseContent(
     }
 
     val language = LocalUiLanguage.current
-    val label = when {
-        query.isNotBlank() && genre != null -> uiText(UiText.QUERY_IN_GENRE, query.trim(), genreText(genre!!, language))
-        query.isNotBlank() -> uiText(UiText.RESULTS_FOR, query.trim())
-        genre != null -> uiText(UiText.POPULAR_IN, genreText(genre!!, language))
-        else -> uiText(UiText.TRENDING_NOW)
+    val rawPage = (state as? LoadState.Ready)?.value
+    val visiblePage = remember(rawPage, library, filters) {
+        rawPage?.copy(results = rawPage.results.filter { library.visible(it, filters) })
+    }
+    val currentResults = cursor?.next(query, criteria) != null
+    if (showFilters) {
+        BrowseFiltersDialog(
+            initial = filters, presets = presets,
+            loadTags = loadTags,
+            onSave = { name, value -> onPresets(presets + (name to value)) },
+            onDelete = { onPresets(presets - it) },
+            onApply = { filters = it; showFilters = false },
+            onDismiss = { showFilters = false },
+        )
+    }
+    LaunchedEffect(addFailed) {
+        if (addFailed) {
+            delay(4500)
+            addFailed = false
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 32.dp)) {
-            val compact = maxHeight < 560.dp
-            Column(Modifier.padding(top = if (compact) 14.dp else 30.dp)) {
-                if (!compact) {
-                    Text(uiText(UiText.BROWSE), color = AniLifeColors.Foreground, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    Text(uiText(UiText.BROWSE_DESCRIPTION), color = AniLifeColors.MutedForeground, fontSize = 14.sp)
-                    Spacer(Modifier.height(20.dp))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (compact) {
-                        Text(uiText(UiText.BROWSE), color = AniLifeColors.Foreground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.width(16.dp))
-                    }
-                    SearchField(value = query, onValueChange = { query = it })
-                }
-                Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
-            }
-        }
-        Box(Modifier.padding(horizontal = 32.dp)) {
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                GenreChip(label = uiText(UiText.ALL), selected = genre == null) { genre = null }
-                GENRES.filter { it != "Hentai" }.forEach { item ->
-                    GenreChip(label = genreText(item, language), selected = genre == item) {
-                        genre = if (genre == item) null else item
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(label, modifier = Modifier.weight(1f, fill = false), color = AniLifeColors.MutedForeground,
-                fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val count = (state as? LoadState.Ready)?.value?.results?.size
-            if (count != null) {
-                Spacer(Modifier.width(8.dp))
-                Text(uiText(UiText.TITLE_COUNT, count), color = AniLifeColors.MutedForeground.copy(alpha = 0.7f), fontSize = 12.sp)
-            }
-            if (asyncRefreshing) {
-                Spacer(Modifier.width(10.dp))
-                CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    color = AniLifeColors.Primary,
-                    strokeWidth = 2.dp,
-                )
-            }
+        BrowseToolbar(
+            filters = filters,
+            onChange = { filters = it },
+            onFilters = { showFilters = true },
+            query = query, onQuery = { query = it },
+            view = settings.browseView, onView = onView,
+            favourite = favourite,
+            count = visiblePage?.results?.size,
+            refreshing = asyncRefreshing,
+            canPick = currentResults && !visiblePage?.results.isNullOrEmpty(),
+            onPick = { visiblePage?.results?.randomOrNull()?.let { onOpen(it.id) } },
+        )
+        if (addFailed) {
+            Text(
+                if (language == UiLanguage.ENGLISH) "Couldn’t add this title. Check your library and try again."
+                else "无法添加此作品。请检查收藏库后重试。",
+                color = AniLifeColors.Destructive, modifier = Modifier.padding(horizontal = 32.dp, vertical = 6.dp),
+            )
         }
         asyncRefreshError?.let { message ->
             Row(
@@ -301,8 +349,9 @@ internal fun BrowseContent(
                 }
                 is LoadState.Ready -> {
                     // Local filtering can empty a page even when more results exist.
-                    val canPage = settings.expPagination && current.value.hasNext && cursor != null
-                    if (current.value.results.isEmpty() && !canPage) {
+                    val page = visiblePage ?: return@Box
+                    val canPage = settings.expPagination && page.hasNext && currentResults
+                    if (page.results.isEmpty() && !canPage) {
                         Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
                             EmptyPanel(
                                 icon = Icons.Rounded.SearchOff,
@@ -315,8 +364,28 @@ internal fun BrowseContent(
                         // actually replaces the visible grid, never on page append.
                         key(displayedSearch) {
                             ResultsGrid(
-                                page = current.value,
+                                page = page,
+                                view = settings.browseView,
+                                library = library,
                                 onOpen = onOpen,
+                                onPlay = onPlay,
+                                pending = pending,
+                                onAdd = if (onAdd == null) null else ({ card ->
+                                    if (card.id !in pending) {
+                                        pending = pending + card.id
+                                        scope.launch {
+                                            try {
+                                                onAdd(card)
+                                            } catch (cancelled: CancellationException) {
+                                                throw cancelled
+                                            } catch (_: Exception) {
+                                                addFailed = true
+                                            } finally {
+                                                pending = pending - card.id
+                                            }
+                                        }
+                                    }
+                                }),
                                 onLoadMore = if (canPage) ::loadMore else null,
                                 loadingMore = loadingMore,
                                 loadMoreError = loadMoreError,
@@ -333,7 +402,12 @@ internal fun BrowseContent(
 @Composable
 private fun ResultsGrid(
     page: SearchPage,
+    view: String,
+    library: BrowseLibrary,
     onOpen: (Long) -> Unit,
+    onPlay: (AnimeCard) -> Unit,
+    onAdd: ((AnimeCard) -> Unit)?,
+    pending: Set<Long>,
     onLoadMore: (() -> Unit)?,
     loadingMore: Boolean,
     loadMoreError: String?,
@@ -354,24 +428,32 @@ private fun ResultsGrid(
             }
     }
 
+    val compact = view == "LIST"
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        val width = when (view) {
+            "SMALL" -> 136.dp
+            "LARGE" -> 212.dp
+            else -> if (maxHeight < 360.dp) 136.dp else 168.dp
+        }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = if (maxHeight < 360.dp) 136.dp else 168.dp),
+            columns = if (compact) GridCells.Fixed(1) else GridCells.Adaptive(minSize = width),
             state = gridState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 4.dp, bottom = 40.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
-            verticalArrangement = Arrangement.spacedBy(26.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 26.dp),
         ) {
-            if (useKeys) {
-                items(items = page.results, key = { it.id }, contentType = { "poster" }) { anime ->
-                    PosterItem(anime, onOpen)
-                }
-            } else {
-                // index keys reproduce the old identity: same layout, but rows jump when a page is appended.
-                itemsIndexed(items = page.results, key = { index, _ -> index }, contentType = { _, _ -> "poster" }) { _, anime ->
-                    PosterItem(anime, onOpen)
-                }
+            items(
+                items = page.results,
+                key = if (useKeys) ({ anime -> anime.id }) else null,
+                contentType = { if (compact) "list" else "poster" },
+            ) { anime ->
+                val mark = library.mark(anime)
+                BrowsePoster(
+                    anime, compact, mark.status, mark.progress,
+                    onOpen = { onOpen(anime.id) }, onPlay = { onPlay(anime) },
+                    onAdd = if (mark.listed || onAdd == null || anime.id in pending) null else ({ onAdd(anime) }),
+                )
             }
             if (onLoadMore != null) {
                 item(key = "page-loader", span = { GridItemSpan(maxLineSpan) }) {
@@ -405,15 +487,6 @@ private fun ResultsGrid(
     }
 }
 
-@Composable
-private fun PosterItem(anime: AnimeCard, onOpen: (Long) -> Unit) {
-    AnimePosterCard(
-        anime = anime,
-        onClick = { onOpen(anime.id) },
-        modifier = Modifier.fillMaxWidth(),
-        width = null,
-    )
-}
 
 @Composable
 private fun BrowseSkeleton(useKeys: Boolean = true) {
@@ -442,7 +515,7 @@ private fun BrowseSkeleton(useKeys: Boolean = true) {
 }
 
 @Composable
-private fun SearchField(value: String, onValueChange: (String) -> Unit) {
+internal fun CatalogueSearchField(value: String, onValueChange: (String) -> Unit, placeholder: String) {
     val shape = if (isLiquidGlass) CircleShape else RoundedCornerShape(12.dp)
     BasicTextField(
         value = value,
@@ -472,7 +545,8 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f)) {
                     if (value.isEmpty()) {
-                        Text(uiText(UiText.SEARCH_ANIME), color = AniLifeColors.MutedForeground, fontSize = 15.sp)
+                        Text(placeholder, color = AniLifeColors.MutedForeground, fontSize = 15.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     innerTextField()
                 }
@@ -497,25 +571,3 @@ private fun SearchField(value: String, onValueChange: (String) -> Unit) {
         },
     )
 }
-
-@Composable
-private fun GenreChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (selected) AniLifeColors.Primary else AniLifeColors.Card)
-            .border(1.dp, if (selected) AniLifeColors.Primary else AniLifeColors.Border, CircleShape)
-            .clickable(onClick = onClick)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            color = if (selected) AniLifeColors.PrimaryForeground else AniLifeColors.MutedForeground,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        )
-    }
-}
-

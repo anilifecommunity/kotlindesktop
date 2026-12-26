@@ -182,6 +182,8 @@ data class AppSettings(
     val compactInterface: Boolean = false,
     val hiddenShortcuts: String = "",
     val historySuggestions: Boolean = true,
+    val browsePresets: String = "",
+    val browseView: String = "MEDIUM",
     val recoverSession: Boolean = true,
     val playerControlsTimeoutSeconds: Int = 3,
     val playerButtonOrder: String = "",
@@ -498,6 +500,8 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             compactInterface = properties.getProperty("compactInterface")?.toBooleanStrictOrNull() ?: false,
             hiddenShortcuts = properties.getProperty("hiddenShortcuts") ?: "",
             historySuggestions = properties.getProperty("historySuggestions")?.toBooleanStrictOrNull() ?: true,
+            browsePresets = properties.getProperty("browsePresets").orEmpty(),
+            browseView = properties.getProperty("browseView", "MEDIUM"),
             recoverSession = properties.getProperty("recoverSession")?.toBooleanStrictOrNull() ?: true,
             playerControlsTimeoutSeconds = properties.getProperty("playerControlsTimeoutSeconds")?.toIntOrNull() ?: 3,
             playerButtonOrder = properties.getProperty("playerButtonOrder") ?: "",
@@ -707,6 +711,8 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("compactInterface", settings.compactInterface.toString())
             setProperty("hiddenShortcuts", settings.hiddenShortcuts)
             setProperty("historySuggestions", settings.historySuggestions.toString())
+            setProperty("browsePresets", settings.browsePresets)
+            setProperty("browseView", settings.browseView)
             setProperty("recoverSession", settings.recoverSession.toString())
             setProperty("playerControlsTimeoutSeconds", settings.playerControlsTimeoutSeconds.toString())
             setProperty("playerButtonOrder", settings.playerButtonOrder)
@@ -860,6 +866,8 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         hiddenShortcuts = hiddenShortcuts.take(256),
         seriesPlaybackPreferences = seriesPlaybackPreferences.takeIf { it.length <= 131072 }.orEmpty(),
         seriesSubtitleOffsets = seriesSubtitleOffsets.takeIf { it.length <= 8192 }.orEmpty(),
+        browsePresets = browsePresets.takeIf { it.length <= 16_384 }.orEmpty(),
+        browseView = browseView.takeIf { it in setOf("SMALL", "MEDIUM", "LARGE", "LIST") } ?: "MEDIUM",
         wallpaperPath = wallpaperPath.take(4096),
         wallpaperBlur = wallpaperBlur.takeIf(Float::isFinite)?.coerceIn(0f, 32f) ?: 8f,
         wallpaperDim = wallpaperDim.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: .55f,

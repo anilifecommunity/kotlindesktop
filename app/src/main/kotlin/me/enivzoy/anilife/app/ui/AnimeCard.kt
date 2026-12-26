@@ -10,6 +10,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -30,6 +31,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,13 +64,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kashif_e.backdrop.backdrops.layerBackdrop
+import com.kashif_e.backdrop.backdrops.rememberLayerBackdrop
+import me.enivzoy.anilife.app.ui.theme.LocalAppearance
 import me.enivzoy.anilife.core.model.AnimeCard
 
  
 
 
 
-@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AnimePosterCard(
     anime: AnimeCard,
@@ -77,6 +81,33 @@ fun AnimePosterCard(
     width: Dp? = 160.dp,
     upscaled: Boolean = false,
     onEditEntry: (() -> Unit)? = null,
+) = AnimePosterTile(anime, onClick, modifier, width, upscaled, onEditEntry)
+
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun Modifier.posterContext(onMenu: (IntOffset) -> Unit): Modifier =
+    onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
+        if (event.buttons.isSecondaryPressed) {
+            val position = event.changes.first().position
+            onMenu(IntOffset(position.x.toInt(), position.y.toInt()))
+            event.changes.forEach { it.consume() }
+        }
+    }.onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown && event.isShiftPressed && event.key == Key.F10) {
+            onMenu(IntOffset.Zero)
+            true
+        } else false
+    }
+
+@Composable
+internal fun AnimePosterTile(
+    anime: AnimeCard,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    width: Dp? = null,
+    upscaled: Boolean = false,
+    onEditEntry: (() -> Unit)? = null,
+    preview: Boolean = false,
+    overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     var menuAt by remember(anime.id) { mutableStateOf<IntOffset?>(null) }
     val interaction = remember { MutableInteractionSource() }
@@ -94,19 +125,7 @@ fun AnimePosterCard(
         modifier = modifier
             .then(if (width != null) Modifier.width(width) else Modifier)
             .clip(RoundedCornerShape(10.dp))
-            .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
-                if (event.buttons.isSecondaryPressed) {
-                    val position = event.changes.first().position
-                    menuAt = IntOffset(position.x.toInt(), position.y.toInt())
-                    event.changes.forEach { it.consume() }
-                }
-            }
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.isShiftPressed && event.key == Key.F10) {
-                    menuAt = IntOffset.Zero
-                    true
-                } else false
-            }
+            .posterContext { menuAt = it }
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -119,11 +138,17 @@ fun AnimePosterCard(
                 .background(tint)
                 .then(if (ring.alpha > 0f) Modifier.edgeOutline(2.dp, 8.dp, ring) else Modifier),
         ) {
+            // Attach a sampling layer only to the inspected poster. Keep the image in the
+            // same composition slot so hovering never restarts artwork requests.
+            val backdrop = if (preview && isGlassTheme && !LocalAppearance.current.performanceMode) {
+                rememberLayerBackdrop()
+            } else null
             RemoteImage(
                 url = anime.cover,
                 contentDescription = anime.title,
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
                     .drawWithContent {
                         scale(zoom) { this@drawWithContent.drawContent() }
                     },
@@ -137,11 +162,14 @@ fun AnimePosterCard(
                 AdultTag(Modifier.align(Alignment.TopStart).padding(6.dp))
             }
             val nextAiring = anime.nextAiring
-            if (nextAiring != null) {
+            if (nextAiring != null && !preview) {
                 NextAiringTag(nextAiring, Modifier.align(Alignment.BottomEnd).padding(6.dp))
             }
             if (upscaled) {
                 UpscaledTag(Modifier.align(Alignment.BottomStart).padding(6.dp))
+            }
+            if (overlay != null) {
+                CompositionLocalProvider(LocalGlassBackdrop provides backdrop) { overlay() }
             }
             menuAt?.let { anchor ->
                 Box(Modifier.offset { anchor }) {
@@ -197,7 +225,7 @@ private fun PosterTitle(title: String, showTooltip: Boolean) {
 }
 
 @Composable
-private fun PosterActions(title: String, onOpen: () -> Unit, onEdit: (() -> Unit)?, dismiss: () -> Unit) {
+internal fun PosterActions(title: String, onOpen: () -> Unit, onEdit: (() -> Unit)?, dismiss: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var copyFailed by remember { mutableStateOf(false) }
     AppDropdownMenu(expanded = true, onDismissRequest = dismiss) {

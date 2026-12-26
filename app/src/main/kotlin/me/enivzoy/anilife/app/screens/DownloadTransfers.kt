@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import me.enivzoy.anilife.app.data.DownloadEngine
 import me.enivzoy.anilife.app.data.DownloadJob
 import me.enivzoy.anilife.app.data.DownloadPause
 import me.enivzoy.anilife.app.data.DownloadQueueManager
@@ -65,6 +66,15 @@ private val DownloadJob.pending get() = status == DownloadStatus.Queued || statu
 internal fun queueTabLabel(jobs: List<DownloadJob>): String {
     val count = jobs.count { it.pending }
     return label("Queue", "队列") + if (count > 0) " · $count" else ""
+}
+
+@Composable
+internal fun runningDownloadLabel(job: DownloadJob): String = when (job.engine) {
+    DownloadEngine.TurboDL -> label("Downloading · TurboDL", "正在下载 · TurboDL")
+    DownloadEngine.Recovering -> label("Recovering · TurboDL", "正在恢复 · TurboDL")
+    DownloadEngine.Fallback -> label("Downloading · Fallback", "正在下载 · 备用引擎")
+    DownloadEngine.FFmpeg -> label("Downloading · FFmpeg", "正在下载 · FFmpeg")
+    null -> if (job.downloaded == 0L) label("Finding video source…", "正在查找视频源…") else label("Downloading", "正在下载")
 }
 
 @Composable
@@ -140,7 +150,7 @@ internal fun DownloadTransfers(queue: DownloadQueueManager, jobs: List<DownloadJ
                             val status = when {
                                 job.pauseReason != null -> downloadPauseHelp(job.pauseReason)
                                 index != null -> label("Queued", "待下载")
-                                else -> label("Downloading", "正在下载")
+                                else -> runningDownloadLabel(job)
                             }
                             val percent = job.progressFraction?.takeIf { it.isFinite() }
                                 ?.let { " · ${(it.coerceIn(0f, 1f) * 100).toInt()}%" }.orEmpty()

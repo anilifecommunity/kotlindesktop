@@ -62,30 +62,65 @@ internal val AppSettings.cinemaEnabled: Boolean
 @Composable
 internal fun PlayerCustomizationSettings(
     settings: AppSettings,
+    anchor: (PlayerSection) -> Modifier = { Modifier },
     onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
 ) {
-    val countdown = settings.autoplayCountdownSeconds.coerceIn(1, 30)
-    SettingsRow(uiText(UiText.PLAYER_COUNTDOWN)) {
-        SettingsStepper(countdown, uiText(UiText.DL_SETTING_SECONDS, countdown), 1..30, 1) { seconds ->
-            onSettingsChange { it.copy(autoplayCountdownSeconds = seconds) }
+    SettingsSection(uiText(PlayerSection.Next.title), anchor(PlayerSection.Next)) {
+        SettingsRow(
+            uiText(UiText.SETTING_AUTOPLAY),
+            uiText(UiText.SETTING_AUTOPLAY_HELP),
+        ) {
+            SettingsSwitch(settings.autoplayNextEpisode) { enabled -> onSettingsChange { it.copy(autoplayNextEpisode = enabled) } }
+        }
+        val countdown = settings.autoplayCountdownSeconds.coerceIn(1, 30)
+        SettingsRow(uiText(UiText.PLAYER_COUNTDOWN)) {
+            SettingsStepper(countdown, uiText(UiText.DL_SETTING_SECONDS, countdown), 1..30, 1) { seconds ->
+                onSettingsChange { it.copy(autoplayCountdownSeconds = seconds) }
+            }
+        }
+        SettingsRow(uiText(UiText.PLAYER_FILLER), uiText(UiText.PLAYER_FILLER_HELP)) {
+            SettingsSwitch(settings.autoSkipFiller) { enabled -> onSettingsChange { it.copy(autoSkipFiller = enabled) } }
         }
     }
-    SettingsRow(uiText(UiText.PLAYER_FILLER), uiText(UiText.PLAYER_FILLER_HELP)) {
-        SettingsSwitch(settings.autoSkipFiller) { enabled -> onSettingsChange { it.copy(autoSkipFiller = enabled) } }
-    }
-    SettingsRow(uiText(UiText.PLAYER_AUTO_QUALITY), uiText(UiText.PLAYER_AUTO_QUALITY_HELP)) {
-        SettingsSwitch(settings.autoQualityOnSlowConnections) { enabled ->
-            onSettingsChange { it.copy(autoQualityOnSlowConnections = enabled) }
+    SettingsSection(uiText(PlayerSection.Streaming.title), anchor(PlayerSection.Streaming)) {
+        SettingsRow(
+            uiText(UiText.SETTING_VOLUME),
+            uiText(UiText.SETTING_VOLUME_HELP),
+        ) {
+            SettingsSliderRow(
+                value = settings.volume.toFloat(),
+                valueRange = 0f..100f,
+                valueLabel = "${settings.volume}%",
+                onChange = { value -> onSettingsChange { it.copy(volume = value.toInt()) } },
+            )
+        }
+        SettingsRow(uiText(UiText.PLAYER_AUTO_QUALITY), uiText(UiText.PLAYER_AUTO_QUALITY_HELP)) {
+            SettingsSwitch(settings.autoQualityOnSlowConnections) { enabled ->
+                onSettingsChange { it.copy(autoQualityOnSlowConnections = enabled) }
+            }
+        }
+        SettingsRow(uiText(UiText.PLAYER_NORMALIZE)) {
+            SettingsSwitch(settings.normalizeVolume) { enabled -> onSettingsChange { it.copy(normalizeVolume = enabled) } }
+        }
+        SettingsRow(uiText(UiText.PLAYER_SERIES), uiText(UiText.PLAYER_SERIES_HELP)) {
+            SettingsSwitch(settings.rememberSeriesPlayback) { enabled ->
+                onSettingsChange { it.copy(rememberSeriesPlayback = enabled) }
+            }
         }
     }
-    SettingsRow(uiText(UiText.PLAYER_NORMALIZE)) {
-        SettingsSwitch(settings.normalizeVolume) { enabled -> onSettingsChange { it.copy(normalizeVolume = enabled) } }
-    }
-    SettingsRow(uiText(UiText.PLAYER_SERIES), uiText(UiText.PLAYER_SERIES_HELP)) {
-        SettingsSwitch(settings.rememberSeriesPlayback) { enabled ->
-            onSettingsChange { it.copy(rememberSeriesPlayback = enabled) }
+    SettingsSection(uiText(PlayerSection.Controls.title), anchor(PlayerSection.Controls)) {
+        SettingsRow(
+            uiText(UiText.SETTING_PAUSE_DETAILS),
+            uiText(UiText.SETTING_PAUSE_DETAILS_HELP),
+        ) {
+            SettingsSwitch(settings.pauseDetails) { enabled -> onSettingsChange { it.copy(pauseDetails = enabled) } }
         }
+        PlayerLayoutSettings(settings, onSettingsChange)
     }
+}
+
+@Composable
+private fun PlayerLayoutSettings(settings: AppSettings, onSettingsChange: ((AppSettings) -> AppSettings) -> Unit) {
     SettingsNote(uiText(UiText.PLAYER_GESTURES))
     val ambientLabel = uiText(UiText.PLAYER_AMBIENT)
     SettingsRow(ambientLabel, uiText(UiText.PLAYER_AMBIENT_HELP)) {

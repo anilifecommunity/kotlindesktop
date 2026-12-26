@@ -10,6 +10,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,11 +33,9 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -113,7 +112,6 @@ import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.EmptyPanel
 import me.enivzoy.anilife.app.ui.GlassButton
 import me.enivzoy.anilife.app.ui.GlassSegmentedControl
-import me.enivzoy.anilife.app.ui.GlassTabBar
 import me.enivzoy.anilife.app.ui.appEnter
 import me.enivzoy.anilife.app.ui.rememberAppFloat
 import me.enivzoy.anilife.app.ui.hoverScale
@@ -276,12 +274,7 @@ fun DownloadsScreen(
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
-        GlassTabBar(
-            labels = listOf(uiText(UiText.DOWNLOADS), uiText(UiText.DOWNLOAD_UPSCALE), queueTabLabel(downloadJobs)),
-            selectedIndex = topTab,
-            onSelect = { topTab = it },
-            modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
-        )
+        DownloadsHeader(topTab, queueTabLabel(downloadJobs)) { topTab = it }
         if (!downloadsEnabled) {
             Box(
                 Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 4.dp)
@@ -591,9 +584,10 @@ internal fun DownloadsHome(
     }
     val savedSize = remember(episodes) { formatBytes(episodes.sumOf(LocalEpisode::bytes)) }
     val shortRoot = remember(root) { shortenDownloadPath(root) }
-    val freeSpace by produceState("...", episodes, root) {
-        value = withContext(Dispatchers.IO) { formatBytes(downloadRootFreeSpace(root)) }
+    val space by produceState<DownloadSpace?>(null, episodes, root) {
+        value = withContext(Dispatchers.IO) { downloadRootSpace(root) }
     }
+    val freeSpace = space?.let { if (it.total > 0) formatBytes(it.free) else "—" } ?: "…"
     val statsText = uiText(UiText.DOWNLOAD_STORAGE, savedSize, freeSpace, shortRoot)
     val chooseFolderTitle = uiText(UiText.DOWNLOAD_CHOOSE_FOLDER)
     val allItems = remember(episodes, downloadJobs, progressByAnime) {
@@ -612,99 +606,52 @@ internal fun DownloadsHome(
         }
     }
 
+    val empty = episodes.isEmpty() && downloadJobs.isEmpty()
     Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                statsText,
-                color = AniLifeColors.MutedForeground,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                onClick = { chooseDownloadDirectory(onSettingsChange, chooseFolderTitle) },
-                modifier = Modifier.hoverScale().pointerHoverIcon(PointerIcon.Hand),
-            ) { Text(uiText(UiText.DOWNLOAD_CHANGE), color = AniLifeColors.Primary, fontSize = 12.sp) }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                placeholder = { Text(uiText(UiText.DOWNLOAD_SEARCH), color = AniLifeColors.MutedForeground, fontSize = 13.sp) },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.weight(1f),
-            )
-            listOf("All" to UiText.ALL, "Unwatched" to UiText.DOWNLOAD_UNWATCHED, "Watched" to UiText.DOWNLOAD_WATCHED).let { filters ->
-                GlassSegmentedControl(
-                    options = filters.map { uiText(it.second) },
-                    selectedIndex = filters.indexOfFirst { it.first == filter }.coerceAtLeast(0),
-                    onSelect = { filter = filters[it].first },
-                    modifier = Modifier.width(276.dp),
-                )
+        DownloadStorage(statsText, space) { chooseDownloadDirectory(onSettingsChange, chooseFolderTitle) }
+        if (!empty) {
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 6.dp)) {
+                val filters = listOf("All" to UiText.ALL, "Unwatched" to UiText.DOWNLOAD_UNWATCHED, "Watched" to UiText.DOWNLOAD_WATCHED)
+                val choices = @Composable { modifier: Modifier ->
+                    GlassSegmentedControl(
+                        options = filters.map { uiText(it.second) },
+                        selectedIndex = filters.indexOfFirst { it.first == filter }.coerceAtLeast(0),
+                        onSelect = { filter = filters[it].first },
+                        modifier = modifier,
+                    )
+                }
+                val search = @Composable { CatalogueSearchField(query, { query = it }, uiText(UiText.DOWNLOAD_SEARCH)) }
+                if (maxWidth < 500.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        search()
+                        choices(Modifier.fillMaxWidth())
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.weight(1f)) { search() }
+                        choices(Modifier.width(290.dp))
+                    }
+                }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            listOf(UiText.DOWNLOAD_AUTO_DETECT to onAutoDetect, UiText.DOWNLOAD_IMPORT to onImportPortable, UiText.DOWNLOAD_DIRECT_URL to onDirectDownload).forEach { (label, action) ->
-                GlassButton(
-                    onClick = action,
-                    enabled = actionsEnabled && (label != UiText.DOWNLOAD_DIRECT_URL || downloadsEnabled),
-                    compact = true,
-                    shape = RoundedCornerShape(50),
-                ) { Text(uiText(label), fontSize = 12.sp) }
-            }
-            GlassButton(
-                onClick = onUpscale,
-                enabled = upscaleEnabled && actionsEnabled,
-                compact = true,
-                accent = true,
-                shape = RoundedCornerShape(50),
-            ) { Text(uiText(UiText.DOWNLOAD_UPSCALE), fontSize = 12.sp) }
-            GlassButton(
-                onClick = { onAudioChange(if (audioTrack == "sub") "dub" else "sub") },
-                compact = true,
-                shape = RoundedCornerShape(50),
-            ) { Text(uiText(UiText.DOWNLOAD_AUDIO, audioTrack.uppercase()), fontSize = 12.sp) }
-            TextButton(
-                onClick = onClearFinishedDownloads,
-                modifier = Modifier.hoverScale().pointerHoverIcon(PointerIcon.Hand),
-            ) { Text(uiText(UiText.DOWNLOAD_CLEAR_FINISHED), color = AniLifeColors.MutedForeground, fontSize = 12.sp) }
-        }
-        if (episodes.isEmpty() && downloadJobs.isEmpty()) {
+        DownloadTools(
+            autoDetect = if (!empty) onAutoDetect else null,
+            onImport = onImportPortable,
+            onDirect = onDirectDownload,
+            onUpscale = onUpscale.takeIf { upscaleEnabled },
+            onClear = onClearFinishedDownloads.takeIf {
+                downloadJobs.any { job ->
+                    job.status == DownloadStatus.Done || job.status == DownloadStatus.Failed || job.status == DownloadStatus.Cancelled
+                }
+            },
+            audioTrack = audioTrack,
+            onAudioChange = onAudioChange,
+            actionsEnabled = actionsEnabled,
+            downloadsEnabled = downloadsEnabled,
+        )
+        if (empty) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                EmptyPanel(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    icon = Icons.Rounded.Download,
-                    title = uiText(UiText.DOWNLOAD_EMPTY),
-                    message = uiText(UiText.DOWNLOAD_EMPTY_HELP),
-                    action = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GlassButton(
-                                onClick = onAutoDetect,
-                                enabled = actionsEnabled,
-                                leadingIcon = Icons.Rounded.AutoAwesome,
-                                accent = true,
-                            ) { Text(uiText(UiText.DOWNLOAD_AUTO_DETECT)) }
-                            GlassButton(
-                                onClick = onBrowse,
-                                enabled = browseEnabled,
-                                leadingIcon = Icons.Rounded.Explore,
-                            ) { Text(uiText(UiText.BROWSE)) }
-                        }
-                    },
-                )
+                DownloadsWelcome(actionsEnabled, onAutoDetect, browseEnabled, onBrowse)
             }
         } else {
             Column(Modifier.weight(1f).fillMaxWidth()) {
@@ -713,7 +660,17 @@ internal fun DownloadsHome(
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             val label = if (query.isNotBlank()) query.trim()
                                 else uiText(if (filter == "Watched") UiText.DOWNLOAD_WATCHED else UiText.DOWNLOAD_UNWATCHED)
-                            Text(uiText(UiText.DOWNLOAD_NO_MATCHES, label), color = AniLifeColors.MutedForeground, fontSize = 13.sp)
+                            Column(
+                                Modifier.padding(horizontal = 32.dp).verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(uiText(UiText.DOWNLOAD_NO_MATCHES, label), color = AniLifeColors.MutedForeground,
+                                    fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = {
+                                    query = ""
+                                    filter = "All"
+                                }) { Text(uiText(UiText.RESET)) }
+                            }
                         }
                     } else {
                         val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -1128,13 +1085,12 @@ private fun shortenDownloadPath(path: String): String {
     return if (parts.size <= 2) normalized else "...${File.separator}${parts.takeLast(2).joinToString(File.separator)}"
 }
 
-private fun downloadRootFreeSpace(path: String): Long {
+private fun downloadRootSpace(path: String): DownloadSpace {
     var root = File(path)
     while (!root.exists()) {
-        val parent = root.parentFile ?: return 0L
-        root = parent
+        root = root.parentFile ?: return DownloadSpace(0L, 0L)
     }
-    return root.usableSpace
+    return DownloadSpace(root.usableSpace, root.totalSpace)
 }
 
 private fun chooseDirectory(title: String, initialDirectory: Path? = null): Path? {
@@ -2175,13 +2131,12 @@ private fun DownloadJobRow(
             Column(Modifier.weight(1f)) {
                 Text(job.title, color = DownloadText, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "Episode ${job.episode.episodeLabel()} · ${when {
+                    uiText(UiText.DOWNLOAD_SCAN_EPISODE, job.episode.episodeLabel()) + " · " + when {
                         job.pauseReason != null -> downloadPauseLabel(job.pauseReason)
-                        job.status == DownloadStatus.Running && job.downloaded == 0L -> "Finding video source…"
-                        job.status == DownloadStatus.Running && fraction != null -> "Downloading · ${(fraction * 100).toInt().coerceIn(0, 100)}%"
-                        job.status == DownloadStatus.Running -> "Downloading"
+                        job.status == DownloadStatus.Running -> runningDownloadLabel(job) +
+                            fraction?.takeIf { it.isFinite() }?.let { " · ${(it * 100).toInt().coerceIn(0, 100)}%" }.orEmpty()
                         else -> job.status.name.lowercase().replaceFirstChar { it.uppercase() }
-                    }}",
+                    },
                     color = DownloadMuted,
                     fontSize = 12.sp,
                 )
@@ -2205,7 +2160,7 @@ private fun DownloadJobRow(
                 when {
                     job.pauseReason != null -> downloadPauseHelp(job.pauseReason)
                     job.status == DownloadStatus.Queued -> "Waiting to start…"
-                    job.downloaded == 0L -> "Finding a video source…"
+                    job.downloaded == 0L -> uiText(UiText.DOWNLOAD_AUDIO, job.audio.uppercase())
                     job.total != null && job.total > 0L -> "${formatBytes(job.downloaded)} of ${formatBytes(job.total)}"
                     fraction != null -> "${formatBytes(job.downloaded)} downloaded · ${(fraction * 100).toInt().coerceIn(0, 100)}% of segments"
                     else -> "${formatBytes(job.downloaded)} downloaded · total size unknown"

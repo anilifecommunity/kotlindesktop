@@ -3,6 +3,7 @@
 import me.enivzoy.anilife.core.model.AiringEntry
 import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.AnimeDetail
+import me.enivzoy.anilife.core.model.BrowseCriteria
 import me.enivzoy.anilife.core.model.Home
 import me.enivzoy.anilife.core.model.HomeCategory
 import me.enivzoy.anilife.core.model.HomeRowPage
@@ -50,7 +51,7 @@ private val EPISODE_TITLE_PATTERN = Regex("""(?:episode|ep\.?)\s*#?\s*(\d+)\s*[:
 const val MAX_LOOKUP_BATCH = 50
 
  
-private const val CARD_FIELDS = """
+internal const val CARD_FIELDS = """
   id idMal isAdult format status episodes averageScore season seasonYear genres
   title { romaji english native userPreferred }
   coverImage { extraLarge large color }
@@ -227,6 +228,27 @@ class AniListClient(
             ?: throw AniListException("Missing homepage category page information")
         return HomeRowPage(cards, hasMore)
     }
+
+    suspend fun browseTags(showAdult: Boolean, hideSpoilers: Boolean): List<String> = withContext(Dispatchers.Default) {
+        val data = execute(
+            "query { MediaTagCollection { name isAdult isGeneralSpoiler } }",
+            maxAgeSeconds = 86_400,
+        )
+        val tags = data["MediaTagCollection"] as? JsonArray ?: throw AniListException("Missing AniList tags")
+        tags.mapNotNull { entry ->
+            val tag = entry as? JsonObject ?: return@mapNotNull null
+            if (!showAdult && tag.bool("isAdult") != false) return@mapNotNull null
+            if (hideSpoilers && tag.bool("isGeneralSpoiler") != false) return@mapNotNull null
+            tag.string("name")?.trim()?.takeIf { it.isNotEmpty() }
+        }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+    }
+
+    suspend fun browse(query: String, criteria: BrowseCriteria, page: Int, showAdult: Boolean = false): SearchPage =
+        withContext(Dispatchers.Default) {
+            val request = BrowseRequest(query.trim(), criteria, page, showAdult, clock())
+            val data = execute(request.query, request.variables, maxAgeSeconds = 300)
+            request.parse(data, titleLanguage) { it.allowed(showAdult) }
+        }
 
     suspend fun search(
         query: String,
@@ -717,6 +739,7 @@ internal fun parseCard(json: JsonObject, titleLanguage: String = "english"): Ani
             .asArray()
             ?.mapNotNull { (it as? JsonObject)?.string("name") }
             .orEmpty(),
+        description = json.string("description")?.let { plainDescription(it, limit = 400) },
     )
 }
 

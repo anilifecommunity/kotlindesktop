@@ -5,6 +5,7 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
@@ -12,6 +13,7 @@ import me.enivzoy.anilife.app.data.AppSettings
 import me.enivzoy.anilife.app.ui.AniLifeTheme
 import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.core.model.AnimeCard
+import me.enivzoy.anilife.core.model.BrowseCriteria
 import me.enivzoy.anilife.core.model.SearchPage
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -20,6 +22,36 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BrowsePaginationTest {
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun browseChangesCategoryAndUsesOnlyVisiblePicks() = runDesktopComposeUiTest(1200, 680) {
+        val session = BrowseSession().apply { filters = BrowseFilters(hide = "LISTED") }
+        val calls = mutableListOf<String>()
+        val library = BrowseLibrary(local = listOf(card(1)))
+        var opened: Long? = null
+        var view = ""
+        setContent {
+            val settings = AppSettings()
+            AniLifeTheme(settings) {
+                BrowseContent({ opened = it }, settings, 0L, session, library, onView = { view = it }) { _, filters, _ ->
+                    calls += filters.category
+                    SearchPage(listOf(card(1), card(2)))
+                }
+            }
+        }
+        onNodeWithText("Top rated").assertIsDisplayed().performClick()
+        onNodeWithText("Surprise me").assertIsDisplayed().performClick()
+        onNodeWithContentDescription("Compact list").assertIsDisplayed().performClick()
+        runOnIdle {
+            assertEquals(listOf("TRENDING", "TOP"), calls)
+            assertEquals(2L, opened)
+            assertEquals("LIST", view)
+        }
+        onNodeWithText("Clear all").performClick()
+        onNodeWithText("Anime 1").assertIsDisplayed()
+        runOnIdle { assertEquals(2, calls.size) }
+    }
+
     @OptIn(ExperimentalTestApi::class)
     @Test
     fun smallWindowKeepsRetryVisibleAndUsable() = runDesktopComposeUiTest(718, 440) {
@@ -63,11 +95,14 @@ class BrowsePaginationTest {
 
     @Test
     fun visibleCardsCanOnlyPageTheirOwnSearch() {
-        val shown = SearchCursor("star", "Action", page = 3)
-        assertNull(shown.next("stars", "Action"))
-        assertNull(shown.next("star", null))
-        assertNull(shown.next("star", "Comedy"))
-        assertEquals(SearchCursor("star", "Action", 4), shown.next("  star  ", "Action"))
+        val action = BrowseCriteria(include = setOf("Action"))
+        val shown = SearchCursor("star", action, page = 3)
+        assertNull(shown.next("stars", action))
+        assertNull(shown.next("star", BrowseCriteria()))
+        assertNull(shown.next("star", BrowseCriteria(include = setOf("Comedy"))))
+        assertNull(shown.next("star", action.copy(sort = "SCORE_DESC")))
+        assertNull(shown.next("star", action.copy(category = "RECENT")))
+        assertEquals(SearchCursor("star", action, 4), shown.next("  star  ", action))
     }
 
     @Test
