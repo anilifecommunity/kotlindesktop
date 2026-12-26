@@ -34,6 +34,7 @@ internal class SmartProviderSelector(
         mode: ProviderSelectionMode,
         onProgress: (attempt: Int, total: Int) -> Unit = { _, _ -> },
         onSource: (AnimeVideoSource) -> Unit = {},
+        earlyMatch: (AnimeVideoSource) -> Boolean = { true },
         acceptSource: (AnimeVideoSource) -> Boolean = { true },
         onAttempt: (String) -> Unit = {},
         onFailure: () -> Unit = {},
@@ -73,6 +74,7 @@ internal class SmartProviderSelector(
         } else candidates.take(maxProviders.coerceAtLeast(0))
         val collected = mutableListOf<AnimeVideoSource>()
         var successes = 0
+        var emitted = false
         var completed = 0
 
         val finished = withTimeoutOrNull(lookupTimeoutMs.coerceAtLeast(1L)) {
@@ -124,7 +126,10 @@ internal class SmartProviderSelector(
                     collected += safe
                     if (accepted.isNotEmpty()) {
                         successes++
-                        if (successes == 1) onSource(accepted.first())
+                        if (!emitted) accepted.firstOrNull(earlyMatch)?.let {
+                            emitted = true
+                            onSource(it)
+                        }
                     }
                     onProgress(++completed, order.size)
                     if (firstMatch && successes > 0) {

@@ -165,6 +165,7 @@ fun PlayerScreen(
     onPresence: (Presence?) -> Unit = {},
     fillerEpisodes: Set<Double> = emptySet(),
     onPlaybackOutcome: (String, Boolean) -> Unit = { _, _ -> },
+    onFirstFrame: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val privacyLatch = remember { me.enivzoy.anilife.app.data.PlaybackPrivacyGate(privatePlayback) }
@@ -196,7 +197,8 @@ fun PlayerScreen(
     }
 
     val aniskip = remember { AniSkipClient() }
-    var skipTimes by remember(title, episode) { mutableStateOf<SkipTimes?>(null) }
+    // The display title changes when a server resolves. Keep the lookup and its result keyed together.
+    var skipTimes by remember(detail?.malId, episode) { mutableStateOf<SkipTimes?>(null) }
     LaunchedEffect(detail?.malId, episode) {
         val malId = detail?.malId ?: return@LaunchedEffect
         val ep = episode?.toInt() ?: return@LaunchedEffect
@@ -550,8 +552,12 @@ fun PlayerScreen(
         if (engine == null || playbackUrl == null || prankActive || isPrivatePlayback || settings.performanceMode) null
         else TimelinePreview(playbackUrl, canProbeTimeline(playbackUrl, headers, settings.proxyMode == "direct"), headers)
     }
-    val previewReady = engine != null && !engine.isLoading && engine.error == null &&
-        !buffering && !isPipMode && engine.currentLoadedUrl == playbackUrl
+    val frameReady = engine != null && !engine.isLoading && engine.error == null &&
+        engine.frames.hasFrame && engine.currentLoadedUrl == playbackUrl && !prankActive
+    LaunchedEffect(engine, frameReady) {
+        if (frameReady) onFirstFrame()
+    }
+    val previewReady = frameReady && !buffering && !isPipMode && !isTransitioningEpisode
     LaunchedEffect(previews, previewReady, isPlaying) {
         if (!previewReady || previews == null || !isPlaying) return@LaunchedEffect
         withContext(Dispatchers.Default) {

@@ -170,6 +170,7 @@ internal fun EpisodePicker(
     onWatchEpisode: (Double) -> Unit,
 ) {
     var newestFirst by remember { mutableStateOf(false) }
+    val spoilers = rememberEpisodeSpoilers()
     var compact by remember { mutableStateOf(false) }
     var selectedRange by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
@@ -219,6 +220,7 @@ internal fun EpisodePicker(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        spoilers.Toggle()
         EpisodeControl(uiText(if (newestFirst) UiText.EPISODE_NEWEST else UiText.EPISODE_OLDEST)) {
             newestFirst = !newestFirst
             selectedRange = 0
@@ -278,7 +280,7 @@ internal fun EpisodePicker(
                 if (compact) {
                     CompactEpisodeButton(episode, progress, downloaded, onWatchEpisode)
                 } else {
-                    EpisodeCard(episode, fallbackArt, progress, downloaded, onWatchEpisode)
+                    EpisodeCard(episode, fallbackArt, progress, downloaded, spoilers.hidden && progress?.watched != true, onWatchEpisode)
                 }
             }
         }
@@ -292,6 +294,7 @@ private fun EpisodeCard(
     fallbackArt: String?,
     progress: EpisodeWatchProgress?,
     downloaded: LocalEpisode?,
+    hidden: Boolean,
     onClick: (Double) -> Unit,
 ) {
     val shape = RoundedCornerShape(12.dp)
@@ -325,7 +328,7 @@ private fun EpisodeCard(
                 RemoteImage(
                     url = art,
                     contentDescription = "Episode ${formatEpisodeNumber(episode.number)}",
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().episodeArtwork(hidden),
                     placeholderColor = Color.Transparent,
                     showMissingLabel = false,
                 )
@@ -383,7 +386,7 @@ private fun EpisodeCard(
             }
         }
         Text(
-            episode.title?.takeIf(String::isNotBlank) ?: "Episode ${formatEpisodeNumber(episode.number)}",
+            episode.title?.takeUnless { hidden || it.isBlank() } ?: episode.label,
             color = AniLifeColors.Foreground,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,

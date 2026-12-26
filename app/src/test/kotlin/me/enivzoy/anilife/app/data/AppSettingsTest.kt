@@ -12,6 +12,23 @@ import xyz.orbitary.perigee.activity.ActivityType
 
 class AppSettingsTest {
     @Test
+    fun spoilerProtectionIsOptInAndPersists() {
+        val root = Files.createTempDirectory("AniLife-spoiler-settings")
+        try {
+            val file = root.resolve("settings.properties").toFile()
+            file.writeText("audio=dub\n")
+            val store = AppSettingsStore(file)
+            assertFalse(store.settings.value.spoilerProtection)
+            store.update { it.copy(spoilerProtection = true) }
+            val restored = AppSettingsStore(file).settings.value
+            assertTrue(restored.spoilerProtection)
+            assertEquals("dub", restored.audio)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun notificationPreferencesPreserveDefaultsAndPersist() {
         val root = Files.createTempDirectory("AniLife-notification-settings")
         try {

@@ -308,10 +308,13 @@ private fun Synopsis(detail: AnimeDetail, modifier: Modifier) {
                 Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.size(18.dp))
             }
         }
-        if (detail.tags.isNotEmpty()) {
+        val tags = if (me.enivzoy.anilife.app.ui.LocalSpoilerProtection.current) {
+            detail.tags.filterNot { it in detail.spoilerTags }
+        } else detail.tags
+        if (tags.isNotEmpty()) {
             Spacer(Modifier.height(if (expanded || truncated) 6.dp else 18.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                detail.tags.take(14).forEach { tag ->
+                tags.take(14).forEach { tag ->
                     Chip(tag, container = AniLifeColors.Foreground.copy(alpha = 0.075f),
                         content = AniLifeColors.Foreground.copy(alpha = 0.75f))
                 }

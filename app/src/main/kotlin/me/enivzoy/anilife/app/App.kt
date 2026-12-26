@@ -139,6 +139,7 @@ import me.enivzoy.anilife.app.ui.liquidGlass
 import me.enivzoy.anilife.app.ui.rememberAppScreenTransition
 import me.enivzoy.anilife.mpv.Mpv
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -147,6 +148,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val logger = KotlinLogging.logger {}
 internal val LocalWindowInactive = androidx.compose.runtime.compositionLocalOf { false }
@@ -645,6 +647,7 @@ private fun AniLifeAppContent(
     fun localPlayerScreen(
         detail: AnimeDetail,
         entry: me.enivzoy.anilife.app.data.LocalEpisode,
+        knownEpisodes: List<Double>? = null,
     ): Screen.Player {
         val all = if (isSillyMode) caveDownloads.episodes.value else repository.localEpisodes.value
         val quality = if (entry.isUpscaled()) "4K" else "Downloaded"
@@ -654,7 +657,7 @@ private fun AniLifeAppContent(
             detail = detail,
             episode = entry.episode,
             episodeTitle = entry.episodeTitle,
-            episodes = if (settings.offlineMode) LocalPlayback.availableEpisodes(all, detail.id, if (isSillyMode) null else detail.title)
+            episodes = knownEpisodes ?: if (settings.offlineMode) LocalPlayback.availableEpisodes(all, detail.id, if (isSillyMode) null else detail.title)
                 else LocalPlayback.seriesEpisodes(all, detail.id, if (isSillyMode) null else detail.title, detail.episodes),
             audioTrack = entry.audio,
         )
@@ -688,9 +691,12 @@ private fun AniLifeAppContent(
         val label = formatPlayerEpisode(episode)
         val localEpisodes = if (isSillyMode) caveDownloads.episodes.value else repository.localEpisodes.value
         val localAudio = playbackAudio(audio, settings.audio)
-        val local = withContext(Dispatchers.IO) {
-            LocalPlayback.find(localEpisodes, anime.id, if (modeAtStart) null else anime.title, episode, localAudio)
+        val offline = settingsStore.settings.value.offlineMode
+        val lookup = withContext(Dispatchers.IO) {
+            LocalPlayback.lookup(localEpisodes, anime.id, if (modeAtStart) null else anime.title,
+                episode, localAudio, anime.episodes, offline)
         }
+        val local = lookup.file
         if (generation != playerResolveGeneration.get() || modeAtStart != isSillyMode) return
         val current = screen as? Screen.Player ?: return
         if (current.detail?.id != anime.id || current.episode != episode) return
@@ -708,16 +714,7 @@ private fun AniLifeAppContent(
                 providerStatus = null,
                 episode = episode,
                 episodeTitle = local.episodeTitle ?: target.episodeTitles[episode],
-                episodes = if (settingsStore.settings.value.offlineMode) {
-                    LocalPlayback.availableEpisodes(localEpisodes, anime.id, if (modeAtStart) null else anime.title)
-                } else LocalPlayback.seriesEpisodes(
-                    localEpisodes,
-                    anime.id,
-                    if (isSillyMode) null else anime.title,
-                    anime.episodes,
-                ).let { localNumbers ->
-                    (target.episodes + localNumbers).distinct().sorted()
-                },
+                episodes = if (offline) lookup.episodes else (target.episodes + lookup.episodes).distinct().sorted(),
             )
             return
         }
@@ -751,13 +748,14 @@ private fun AniLifeAppContent(
             providerStatus = "Connecting to fastest server (attempt 1 of 4)…",
             audioError = null,
         )
+        val resolution = settingsStore.settings.value.preferredResolution
         val resolved = animeVideoProviders.sources(
             anilistId = anime.id,
             malId = anime.malId,
             titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative) + anime.synonyms,
             episode = episode,
             dub = onlineAudio.equals("Dub", ignoreCase = true),
-            mode = if (settingsStore.settings.value.preferredResolution == "auto" &&
+            mode = if (resolution == "auto" &&
                 (resumeEntry != null || !settingsStore.settings.value.expServerSelectionAvailability)
             ) me.enivzoy.anilife.app.data.ProviderSelectionMode.AUTOPLAY
             else me.enivzoy.anilife.app.data.ProviderSelectionMode.PLAYBACK,
@@ -776,6 +774,8 @@ private fun AniLifeAppContent(
                     )
                 }
             },
+            // A provisional stream must not cause a second load when the quality cap is applied.
+            earlyMatch = { source -> matchesEarlyResolution(source, resolution) },
             onPlayable = { early ->
                 scope.launch {
                     val now = screen as? Screen.Player ?: return@launch
@@ -811,13 +811,8 @@ private fun AniLifeAppContent(
         )
         val alreadyPlaying = currentAfterResolve.url
         val preferredResolution = settingsStore.settings.value.preferredResolution
-        val selected = if (preferredResolution == "auto") {
-            matching.firstOrNull { it.url == alreadyPlaying } ?: matching.firstOrNull()
-        } else {
-            pickPlaybackSource(matching, preferredResolution)
-                ?: matching.firstOrNull { it.url == alreadyPlaying }
-                ?: matching.firstOrNull()
-        }
+        val selected = matching.firstOrNull { it.url == alreadyPlaying && matchesEarlyResolution(it, preferredResolution) }
+            ?: pickPlaybackSource(matching, preferredResolution)
         if (selected == null) {
             me.enivzoy.anilife.app.data.ServerLog.warn("No enabled playback server episode=$episode resolved=${resolved.size}")
             logger.warn { "stream resolution found no enabled servers; episode=$episode audio=$audio elapsedMs=$elapsedMs" }
@@ -846,12 +841,7 @@ private fun AniLifeAppContent(
         val now = screen as? Screen.Player ?: return
         if (now.detail?.id != anime.id || now.episode != episode) return
         if (generation != playerResolveGeneration.get()) return
-        val localNumbers = me.enivzoy.anilife.app.data.LocalPlayback.availableEpisodes(
-            localEpisodes,
-            anime.id,
-            if (isSillyMode) null else anime.title,
-        )
-        val numbers = (target.episodes + localNumbers + episode).distinct().sorted()
+        val numbers = (target.episodes + lookup.episodes + episode).distinct().sorted()
         val requestedCode = requestedLanguage?.let {
             me.enivzoy.anilife.app.data.AudioLanguages.parse(it)?.code
         }
@@ -913,6 +903,7 @@ private fun AniLifeAppContent(
 
     fun resumeFromHome(entry: ContinueEntry) {
         if (screen != Screen.Home) return
+        val started = System.nanoTime()
         val card = entry.anime
         val detail = card.toDetail()
         val episode = entry.progress.episode.takeIf { it.isFinite() && it > 0 } ?: 1.0
@@ -921,16 +912,16 @@ private fun AniLifeAppContent(
         val entries = if (cave) caveDownloads.episodes.value else repository.localEpisodes.value
         if (settings.offlineMode) {
             openPlayback(Screen.Home) {
-                val local = withContext(Dispatchers.IO) {
-                    LocalPlayback.find(entries, card.id, if (cave) null else card.title, episode, audio)
+                val lookup = withContext(Dispatchers.IO) {
+                    LocalPlayback.lookup(entries, card.id, if (cave) null else card.title, episode, audio, card.episodes, offline = true)
                 }
-                local?.let { localPlayerScreen(detail, it) }
+                lookup.file?.let { localPlayerScreen(detail, it, lookup.episodes).copy(resumeStartedNanos = started) }
             }
             return
         }
         // The explicit episode picker still honors Server Selection. Continue always tries
         // the exact download and then automatic resolution before offering that picker.
-        val player = continuePlayer(detail, episode, settings, entries, cave)
+        val player = continuePlayer(detail, episode, settings).copy(resumeStartedNanos = started)
         navigateTo(player)
         val generation = playerResolveGeneration.get()
         playerResolveJob = scope.launch {
@@ -1464,16 +1455,20 @@ private fun AniLifeAppContent(
                     )
                     is Screen.Player -> {
                         val routeGeneration = playerNavigationGeneration
+                        val firstFrame = remember(routeGeneration, target.detail?.id, target.episode) { CompletableDeferred<Unit>() }
                         val privatePlayback = isSillyMode && settings.caveIncognito
                         val filler = me.enivzoy.anilife.app.screens.rememberFillerEpisodes(
                             animeVideoProviders, target.detail?.malId, target.episode,
                             settings.autoSkipFiller && !settings.offlineMode && !isSillyMode,
                         )
-                        LaunchedEffect(target.detail?.id, target.episode, target.url?.startsWith("http", true) == true) {
+                        LaunchedEffect(firstFrame, target.url?.startsWith("http", true) == true) {
                             val anime = target.detail ?: return@LaunchedEffect
                             val episodeNumber = target.episode ?: return@LaunchedEffect
                             // downloaded/local playback uses a filesystem path, so there is nothing to resolve
                             if (target.url?.startsWith("http", ignoreCase = true) != true) return@LaunchedEffect
+                            // Let mpv fill its initial buffer before competing for bandwidth with
+                            // the optional alternate audio search. Keep it available on slow starts.
+                            withTimeoutOrNull(3_000L) { firstFrame.await() }
                             val current = screen as? Screen.Player ?: return@LaunchedEffect
                             if (current.detail?.id != anime.id || current.episode != episodeNumber ||
                                 routeGeneration != playerNavigationGeneration) return@LaunchedEffect
@@ -1516,6 +1511,14 @@ private fun AniLifeAppContent(
                         }
                         PlayerScreen(
                             fillerEpisodes = filler,
+                            onFirstFrame = {
+                                if (firstFrame.complete(Unit) && !privatePlayback && routeGeneration == playerNavigationGeneration) {
+                                    target.resumeStartedNanos?.let { start ->
+                                        val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+                                        logger.info { "Continue first frame ready elapsedMs=$elapsedMs" }
+                                    }
+                                }
+                            },
                             onPlaybackOutcome = { url, success ->
                                 val id = target.detail?.id
                                 if (!isSillyMode && !privatePlayback && id != null && routeGeneration == playerNavigationGeneration) {
@@ -1586,7 +1589,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                                 } else false
                             },
                             episode = target.episode,
-                            episodeTitle = target.episodeTitle,
+                            episodeTitle = target.episodeTitle.takeUnless { settings.spoilerProtection },
                             durationMinutes = target.detail?.duration,
                             episodes = target.episodes,
                             episodeTitles = target.episodeTitles,
@@ -1698,6 +1701,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                                     val generation = playerResolveGeneration.incrementAndGet()
                                     val optimistic = target.copy(
                                         episode = episode,
+                                        resumeStartedNanos = null,
                                         episodeTitle = target.episodeTitles[episode],
                                         url = null,
                                         headers = emptyMap(),
@@ -1949,19 +1953,20 @@ internal fun continuePlayer(
     detail: AnimeDetail,
     episode: Double,
     settings: AppSettings,
-    entries: List<me.enivzoy.anilife.app.data.LocalEpisode>,
-    cave: Boolean,
 ): Screen.Player = Screen.Player(
     title = "${detail.title} · Episode ${formatPlayerEpisode(episode)}",
     detail = detail,
     episode = episode,
     audioTrack = if (settings.audio.equals("dub", true)) "Dub" else "Sub",
-    episodes = LocalPlayback.seriesEpisodes(entries, detail.id, if (cave) null else detail.title, detail.episodes),
+    episodes = LocalPlayback.seriesNumbers(emptyList(), detail.episodes),
     providerStatus = "Resuming…",
 )
 
 private fun formatPlayerEpisode(number: Double): String =
     if (number % 1.0 == 0.0) number.toLong().toString() else number.toString()
+
+internal fun matchesEarlyResolution(source: AnimeVideoSource, preferred: String): Boolean =
+    preferred == "auto" || sourceHeight(source.quality).let { it > 0 && "${it}p" == preferred }
 
 internal fun pickPlaybackSource(sources: List<AnimeVideoSource>, preferred: String): AnimeVideoSource? {
     val cap = when (preferred) {

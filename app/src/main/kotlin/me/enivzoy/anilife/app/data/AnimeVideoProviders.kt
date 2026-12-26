@@ -316,6 +316,7 @@ class AnimeVideoProviders(
         fallbackLanguage: String? = null,
         onProgress: (attempt: Int, total: Int) -> Unit = { _, _ -> },
         onPlayable: (AnimeVideoSource) -> Unit = {},
+        earlyMatch: (AnimeVideoSource) -> Boolean = { true },
         findMore: Boolean = false,
         onRemaining: (Int) -> Unit = {},
         onProviderFailures: (Int) -> Unit = {},
@@ -383,6 +384,7 @@ class AnimeVideoProviders(
                         if (!hasPins) onPlayable(source)
                     },
                     acceptSource = ::eligible,
+                    earlyMatch = earlyMatch,
                     onAttempt = { attempted += it.lowercase(); completed++ },
                     onFailure = { failed++ },
                     onBudgetExhausted = { budgetExhausted = true },

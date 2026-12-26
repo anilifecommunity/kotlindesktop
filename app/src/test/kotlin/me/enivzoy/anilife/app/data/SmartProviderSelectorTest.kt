@@ -14,6 +14,26 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SmartProviderSelectorTest {
+    @Test
+    fun fixedQualityStartsOnlyTheFirstExactMatchAndKeepsFallbacks() = runBlocking {
+        val emitted = mutableListOf<String>()
+        val firstChecked = CompletableDeferred<Unit>()
+        val result = SmartProviderSelector().select(
+            "1", listOf("first", "second"), false, ProviderSelectionMode.PLAYBACK,
+            rememberHistory = false,
+            onAttempt = { if (it == "first") firstChecked.complete(Unit) },
+            earlyMatch = { me.enivzoy.anilife.app.matchesEarlyResolution(it, "720p") },
+            onSource = { emitted += it.provider },
+        ) { name ->
+            if (name == "first") listOf(source(name)) else {
+                firstChecked.await()
+                listOf(source("low").copy(quality = "480p"), source(name).copy(quality = "720p"))
+            }
+        }
+        assertEquals(listOf("second"), emitted)
+        assertEquals(setOf("1080p", "720p", "480p"), result.map { it.quality }.toSet())
+    }
+
     private fun source(provider: String) = AnimeVideoSource(
         provider = provider,
         server = "server",

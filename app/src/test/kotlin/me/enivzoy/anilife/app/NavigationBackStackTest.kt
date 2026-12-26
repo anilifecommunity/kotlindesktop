@@ -22,7 +22,7 @@ class NavigationBackStackTest {
     @Test
     fun continueResumesTheRecordedEpisodeEvenWithManualSelectionEnabled() {
         val settings = me.enivzoy.anilife.app.data.AppSettings(audio = "dub", expServerSelectionAvailability = true)
-        val player = continuePlayer(detail.copy(episodes = 12), 9.0, settings, emptyList(), cave = false)
+        val player = continuePlayer(detail.copy(episodes = 12), 9.0, settings)
         assertEquals(9.0, player.episode)
         assertEquals("Dub", player.audioTrack)
         assertEquals((1..12).map(Int::toDouble), player.episodes)

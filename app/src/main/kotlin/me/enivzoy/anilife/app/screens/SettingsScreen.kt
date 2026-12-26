@@ -534,6 +534,7 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("Download notices", SettingsPage.Notifications, "download alerts success failure", UiText.NOTICE_SETTINGS_DOWNLOADS),
     SettingSearchEntry("Desktop pop-ups", SettingsPage.Notifications, "notifications privacy hide playback quiet", UiText.NOTICE_SETTINGS_DESKTOP),
     SettingSearchEntry("Title display language", SettingsPage.Content, "anime name title romaji english native", UiText.TITLE_LANGUAGE),
+    SettingSearchEntry("Spoiler protection", SettingsPage.Content, "spoilers hide unwatched episode titles blur thumbnails tags", UiText.SPOILER_PROTECTION),
     SettingSearchEntry("High Refresh Rate UI", SettingsPage.Appearance, "120fps animation frame rate smooth refresh", UiText.RECOMMENDED_REFRESH),
     SettingSearchEntry("Appearance theme", SettingsPage.Appearance, "default frosted glass liquid glass christmas theme mode look preview", UiText.SETTINGS_SEARCH_THEME),
     SettingSearchEntry("Background", SettingsPage.Appearance, "aurora speed intensity motion wallpaper still solid theme colors", UiText.APPEARANCE_BACKGROUND),
@@ -2197,6 +2198,11 @@ private fun ContentSettings(settings: AppSettings, onSettingsChange: ((AppSettin
             selected = settings.titleLanguage,
             onSelect = { value -> onSettingsChange { it.copy(titleLanguage = value) } },
         )
+    }
+    SettingsRow(uiText(UiText.SPOILER_PROTECTION), uiText(UiText.SPOILER_HELP)) {
+        SettingsSwitch(settings.spoilerProtection) { enabled ->
+            onSettingsChange { it.copy(spoilerProtection = enabled) }
+        }
     }
     SettingsRow(uiText(UiText.SETTINGS_DISCO_DISCO), uiText(UiText.SETTINGS_DISCO_HELP)) {
         SettingsSwitch(settings.showDiscoButton) { enabled ->

@@ -60,6 +60,7 @@ sealed interface Screen {
         val episodeThumbnails: Map<Double, String> = emptyMap(),
         val providerStatus: String? = null,
         val playbackNotice: String? = null,
+        val resumeStartedNanos: Long? = null,
     ) : Screen
 }
 

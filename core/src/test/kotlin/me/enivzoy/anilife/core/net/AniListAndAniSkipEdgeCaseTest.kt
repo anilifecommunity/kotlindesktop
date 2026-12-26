@@ -207,6 +207,7 @@ class AniListAndAniSkipEdgeCaseTest {
                       "id": 10,
                       "idMal": 100,
                       "title": {"english": "Main Show"},
+                      "tags": [{"name":"Comedy","isMediaSpoiler":false},{"name":"Twist","isMediaSpoiler":true},{"name":"Drama"}],
                       "description": "Line 1<br>Line 2",
                       "startDate": {"year": 2026, "month": 4, "day": 5},
                       "endDate": {"year": 2026, "month": 9},
@@ -247,6 +248,8 @@ class AniListAndAniSkipEdgeCaseTest {
             val detail = client.detail(10)
 
             assertEquals("2026-04-05", detail.startDate)
+            assertEquals(listOf("Comedy", "Twist", "Drama"), detail.tags)
+            assertEquals(setOf("Twist"), detail.spoilerTags)
             assertEquals("2026-09", detail.endDate)
             assertEquals("Line 1\nLine 2", detail.description)
             assertEquals(listOf("Madhouse"), detail.studios)

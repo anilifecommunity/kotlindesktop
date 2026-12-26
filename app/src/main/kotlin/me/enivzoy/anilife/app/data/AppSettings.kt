@@ -157,6 +157,7 @@ data class AppSettings(
     val playIntro: Boolean = true,
     val minimizeToTray: Boolean = true,
     val titleLanguage: String = "english",
+    val spoilerProtection: Boolean = false,
     val discordPresenceEnabled: Boolean = true,
     val highRefreshRateUi: Boolean = false,
     val themeMode: String = "DEFAULT",
@@ -482,6 +483,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             autoplayCountdownSeconds = properties.getProperty("autoplayCountdownSeconds")?.toIntOrNull() ?: 8,
             autoQualityOnSlowConnections = properties.getProperty("autoQualityOnSlowConnections")?.toBooleanStrictOrNull() ?: false,
             normalizeVolume = properties.getProperty("normalizeVolume")?.toBooleanStrictOrNull() ?: false,
+            spoilerProtection = properties.getProperty("spoilerProtection")?.toBooleanStrictOrNull() ?: false,
             autoSkipFiller = properties.getProperty("autoSkipFiller")?.toBooleanStrictOrNull() ?: false,
             seriesPlaybackPreferences = properties.getProperty("seriesPlaybackPreferences") ?: "",
             rememberSeriesPlayback = properties.getProperty("rememberSeriesPlayback")?.toBooleanStrictOrNull() ?: true,
@@ -678,6 +680,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("playIntro", settings.playIntro.toString())
             setProperty("minimizeToTray", settings.minimizeToTray.toString())
             setProperty("titleLanguage", settings.titleLanguage)
+            setProperty("spoilerProtection", settings.spoilerProtection.toString())
             setProperty("discordPresenceEnabled", settings.discordPresenceEnabled.toString())
             setProperty("highRefreshRateUi", settings.highRefreshRateUi.toString())
             setProperty("themeMode", settings.themeMode)

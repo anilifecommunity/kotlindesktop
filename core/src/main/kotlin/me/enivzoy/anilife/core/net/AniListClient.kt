@@ -362,9 +362,7 @@ class AniListClient(
             }
             .orEmpty()
 
-        val tags = media["tags"].asArray()
-            ?.mapNotNull { (it as? JsonObject)?.string("name") }
-            .orEmpty()
+        val tags = media["tags"].asArray().orEmpty().filterIsInstance<JsonObject>()
 
         val trailer = (media["trailer"] as? JsonObject)?.let { t ->
             val site = t.string("site") ?: return@let null
@@ -391,7 +389,8 @@ class AniListClient(
             }.filter { it.isNotBlank() && it != "Untitled" }.distinct(),
             recommendations = recommendations,
             characters = characters,
-            tags = tags,
+            tags = tags.mapNotNull { it.string("name") },
+            spoilerTags = tags.filter { it.bool("isMediaSpoiler") == true }.mapNotNull { it.string("name") }.toSet(),
             logo = null,
             title = card.title,
             titleRomaji = card.titleRomaji,

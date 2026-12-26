@@ -13,6 +13,35 @@ class PositionClockTest {
     }
 
     @Test
+    fun loadingTicksAndEarlierSeeksCannotReplaceTheAcceptedTarget() {
+        val clock = FakeClock()
+        val positions = PositionClock(now = clock::millis)
+        positions.seekAccepted(7.5)
+        positions.seekAccepted(3.0)
+        positions.flush()
+        assertFalse(positions.offer(0.0))
+        assertFalse(positions.offer(7.5))
+        clock.advance(350)
+        assertFalse(positions.offer(0.5))
+        assertTrue(positions.offer(3.04))
+        clock.advance(201)
+        assertTrue(positions.offer(3.26))
+    }
+
+    @Test
+    fun impreciseSeeksAndNewFilesRecoverTheirRealClock() {
+        val clock = FakeClock()
+        val positions = PositionClock(now = clock::millis)
+        positions.seekAccepted(50.0)
+        assertFalse(positions.offer(Double.NaN))
+        clock.advance(1500)
+        assertTrue(positions.offer(12.0))
+        positions.seekAccepted(80.0)
+        positions.reset()
+        assertTrue(positions.offer(0.0))
+    }
+
+    @Test
     fun firstOfferIsAlwaysDue() {
         val clock = FakeClock()
         assertTrue(PositionClock(now = clock::millis).offer(0.0))

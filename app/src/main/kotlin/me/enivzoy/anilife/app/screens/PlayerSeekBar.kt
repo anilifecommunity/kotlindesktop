@@ -134,7 +134,11 @@ internal fun PlayerSeekBar(
         (dragging ?: hovering)?.takeIf { enabled && duration > 0 }?.let { preview ->
             val second = preview.coerceIn(0.0, (duration - 0.1).coerceAtLeast(0.0)).toInt()
             var image by remember(previews, second) { mutableStateOf<ImageBitmap?>(previews?.cached(second)) }
-            LaunchedEffect(previews, second) { image = previews?.at(second) }
+            // Cancel a pending decoder even if the drag starts within the same second.
+            val draggingNow = dragging != null
+            LaunchedEffect(previews, second, draggingNow) {
+                image = if (draggingNow) previews?.cached(second) else previews?.at(second)
+            }
             val bubbleWidth = if (image == null) 84.dp else 160.dp
             val thumbX = (6.dp + (maxWidth - 12.dp) * (preview / duration).toFloat() - bubbleWidth / 2)
                 .coerceIn(0.dp, (maxWidth - bubbleWidth).coerceAtLeast(0.dp))

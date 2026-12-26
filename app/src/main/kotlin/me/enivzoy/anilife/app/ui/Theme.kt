@@ -177,6 +177,8 @@ private val AppTypography = Typography(
     labelSmall = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
 )
 
+internal val LocalSpoilerProtection = androidx.compose.runtime.compositionLocalOf { false }
+
 @Composable
 fun AniLifeTheme(settings: AppSettings, content: @Composable () -> Unit) {
     SideEffect { AniLifeColors.update(settings) }
@@ -200,7 +202,9 @@ fun AniLifeTheme(settings: AppSettings, content: @Composable () -> Unit) {
         typography = typography,
     ) {
         ProvideAppearance(settings) {
-            ShimmerHost(settings.visualEffectsEnabled && !settings.reducedMotion && !settings.performanceMode, content)
+            androidx.compose.runtime.CompositionLocalProvider(LocalSpoilerProtection provides settings.spoilerProtection) {
+                ShimmerHost(settings.visualEffectsEnabled && !settings.reducedMotion && !settings.performanceMode, content)
+            }
         }
     }
 }

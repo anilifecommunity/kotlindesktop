@@ -315,7 +315,9 @@ class MpvPlaybackEngine(
             is Event.PropertyChange -> when (event.name) {
                 "time-pos" -> (event.value as? PropertyValue.DoubleValue)?.value?.let {
                     val position = it.coerceAtLeast(0.0)
-                    if (positionClock.offer(position)) positionSeconds = position
+                    synchronized(seekLock) {
+                        if (!isLoading && positionClock.offer(position)) positionSeconds = position
+                    }
                     reportPresence()
                 }
                 "duration" -> (event.value as? PropertyValue.DoubleValue)?.value?.let {
@@ -325,7 +327,7 @@ class MpvPlaybackEngine(
                     }
                 }
                 "pause" -> (event.value as? PropertyValue.Flag)?.value?.let {
-                    positionClock.flush()
+                    synchronized(seekLock) { positionClock.flush() }
                     isPlaying = !it
                     transition(if (it) "idle" else "playing")
                     SillyMode.paused(it)
@@ -341,7 +343,7 @@ class MpvPlaybackEngine(
             }
             Event.FileLoaded -> {
                 val firstLoad = lastGoodSource == null
-                positionClock.reset()
+                synchronized(seekLock) { positionClock.reset() }
                 transition("playing")
                 ActionBreadcrumbs.record("Started playback")
                 if (!externalAudioAttached) {
@@ -387,7 +389,7 @@ class MpvPlaybackEngine(
                 reportPresence(force = true)
             }
             is Event.EndFile -> {
-                positionClock.reset()
+                synchronized(seekLock) { positionClock.reset() }
                 pausedForCache = false
                 bufferedSeconds = 0
                 if (event.reason == EndReason.EOF) {
@@ -535,6 +537,7 @@ class MpvPlaybackEngine(
             logger.warn { "mpv rejected seek: ${failure.message}" }
             return false
         }
+        positionClock.seekAccepted(target)
         positionSeconds = target
         return true
     }

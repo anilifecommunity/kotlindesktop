@@ -120,6 +120,7 @@ fun AnimeWatchScreen(
     onPlay: (String, String, Map<String, String>, List<AnimeVideoSource>, Double, String?, List<Double>, Map<Double, String>, Map<Double, String>) -> Unit,
 ) {
     val anilistId = detail.id
+    val spoilers = rememberEpisodeSpoilers(anilistId)
     val title = detail.title
     val currentServerPriority by rememberUpdatedState(serverPriority)
     val aniListEntries by me.enivzoy.anilife.app.data.TrackingAccount.entries.collectAsState()
@@ -403,7 +404,10 @@ fun AnimeWatchScreen(
                         Text("EPISODES", color = AniLifeColors.MutedForeground, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                         Text("Choose where to start", color = AniLifeColors.Foreground, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    if (episodes.isNotEmpty()) MetaPill("${episodes.size} episodes")
+                    if (episodes.isNotEmpty()) {
+                        spoilers.Toggle()
+                        MetaPill("${episodes.size} episodes")
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 when {
@@ -426,6 +430,7 @@ fun AnimeWatchScreen(
                                     )
                                     EpisodeRow(
                                         episode = episode,
+                                        hideSpoilers = spoilers.hidden,
                                         selected = selectedEpisode == episode.number,
                                         loading = resolving == episode.number,
                                         progress = episodeWatchProgress(episode.number, watchedEpisodes, continueProgress),
@@ -653,6 +658,7 @@ private fun WatchHero(detail: AnimeDetail, onBack: () -> Unit, episodeCount: Int
 @Composable
 private fun EpisodeRow(
     episode: AnimeEpisode,
+    hideSpoilers: Boolean,
     selected: Boolean,
     loading: Boolean,
     progress: EpisodeWatchProgress?,
@@ -690,7 +696,9 @@ private fun EpisodeRow(
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(episode.label, color = AniLifeColors.Foreground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(episode.title?.takeIf(String::isNotBlank) ?: "Episode ${episodeNumber(episode.number)}", color = AniLifeColors.MutedForeground, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!hideSpoilers || progress?.watched == true) {
+                Text(episode.title?.takeIf(String::isNotBlank) ?: episode.label, color = AniLifeColors.MutedForeground, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             progress?.let { EpisodeProgressBar(it.fraction, Modifier.padding(top = 5.dp)) }
         }
         if (downloaded != null) {

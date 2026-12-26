@@ -278,6 +278,8 @@ private fun ColumnScope.EpisodesPanel(
     posterUrl: String?,
     onSelect: (Double) -> Unit,
 ) {
+    val spoilers = rememberEpisodeSpoilers(current)
+    spoilers.Toggle()
     val listState = rememberLazyListState()
     val controller = rememberScrollController()
     LaunchedEffect(episodes, current) {
@@ -289,6 +291,7 @@ private fun ColumnScope.EpisodesPanel(
         LazyColumn(Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(7.dp)) {
             items(episodes, key = { it.number }) { episode ->
                 val selected = episode.number == current
+                val hidden = spoilers.hidden && (current == null || episode.number >= current)
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .background(if (selected) Color(0xFF303034) else Color(0xFF1A1A1A))
@@ -299,12 +302,12 @@ private fun ColumnScope.EpisodesPanel(
                 ) {
                     Text(formatEpisodeNumber(episode.number), Modifier.width(28.dp), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Box(Modifier.size(width = 80.dp, height = 46.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2B2B2B))) {
-                        RemoteImage(episode.thumbnail ?: posterUrl.orEmpty(), null, Modifier.fillMaxSize(), placeholderColor = Color(0xFF2B2B2B))
+                        RemoteImage(episode.thumbnail ?: posterUrl.orEmpty(), null, Modifier.fillMaxSize().episodeArtwork(hidden), placeholderColor = Color(0xFF2B2B2B))
                         if (selected) Icon(Icons.Rounded.Check, null, Modifier.align(Alignment.Center), tint = Color.White)
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(episode.title?.takeIf(String::isNotBlank) ?: uiText(UiText.PLAYER_EPISODE, formatEpisodeNumber(episode.number)), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(episode.title?.takeUnless { hidden || it.isBlank() } ?: uiText(UiText.PLAYER_EPISODE, formatEpisodeNumber(episode.number)), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (selected) Text(uiText(UiText.PLAYER_PLAYING), color = AniLifeColors.MutedForeground, fontSize = 11.sp)
                     }
                 }
