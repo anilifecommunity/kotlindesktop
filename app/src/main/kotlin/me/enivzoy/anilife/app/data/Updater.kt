@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -225,8 +226,9 @@ class Updater(
     suspend fun check(
         currentVersion: String,
         updateChannel: UpdateChannel = UpdateChannel.RELEASE,
+        skippedVersion: String? = null,
     ): Update? = withContext(Dispatchers.IO) {
-        val update = fetchUpdate(currentVersion, updateChannel)
+        val update = fetchUpdate(currentVersion, updateChannel)?.takeUnless { it.version == skippedVersion }
         mutableUpdate.value = update
         update
     }
@@ -239,6 +241,13 @@ class Updater(
         update: Update,
         destination: Path,
         onProgress: (Long, Long?) -> Unit = { _, _ -> },
+    ): Boolean = download(update, destination, { currentCoroutineContext().ensureActive() }, onProgress)
+
+    internal suspend fun download(
+        update: Update,
+        destination: Path,
+        checkpoint: suspend () -> Unit,
+        onProgress: (Long, Long?) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
         logger.info { "download start version=${update.version} url=${redactForLog(update.url)}" }
         val uri = httpUri(update.url)
@@ -262,7 +271,8 @@ class Updater(
         val started = System.nanoTime()
         val total = update.sizeBytes.takeIf { it > 0L }
         try {
-            val copied = fetchToFile(uri, temporary, total, onProgress)
+            val copied = fetchToFile(uri, temporary, total, checkpoint, onProgress)
+            checkpoint()
             if (total != null && copied != total) {
                 logger.error { "size verification failed expected=$total actual=$copied" }
                 throw SizeMismatchException(total, copied)
@@ -270,12 +280,13 @@ class Updater(
             if (update.sha256.isBlank()) {
                 throw UpdateException("refusing to install version ${update.version} without a sha256 digest")
             }
-            val actual = sha256(temporary)
+            val actual = sha256(temporary, checkpoint)
             logger.info { "sha256 expected=${update.sha256} actual=$actual" }
             if (!actual.equals(update.sha256, ignoreCase = true)) {
                 logger.error { "sha256 mismatch expected=${update.sha256} actual=$actual" }
                 throw ChecksumException(update.sha256, actual)
             }
+            checkpoint()
             try {
                 Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {
@@ -284,6 +295,10 @@ class Updater(
             val durationMs = (System.nanoTime() - started) / 1_000_000
             logger.info { "download complete version=${update.version} bytes=$copied durationMs=$durationMs" }
             true
+        } catch (failure: IOException) {
+            // JDK HttpClient reports an interrupted response read as IOException.
+            currentCoroutineContext().ensureActive()
+            throw failure
         } finally {
             runCatching { Files.deleteIfExists(temporary) }
         }
@@ -293,24 +308,27 @@ class Updater(
         uri: URI,
         target: Path,
         total: Long?,
+        checkpoint: suspend () -> Unit,
         onProgress: (Long, Long?) -> Unit,
     ): Long {
         if (total != null && total >= PARALLEL_MIN_BYTES) {
-            val attempt = runCatching { fetchSegmented(uri, target, total, onProgress) }
+            val attempt = runCatching { fetchSegmented(uri, target, total, checkpoint, onProgress) }
             attempt.getOrNull()?.let { return it }
             val failure = attempt.exceptionOrNull()
+            if (failure is CancellationException) throw failure
             currentCoroutineContext().ensureActive()
             logger.warn {
                 "segmented download failed ${failure?.let { it::class.java.simpleName }}; using a single stream"
             }
         }
-        return fetchStreamed(uri, target, total, onProgress)
+        return fetchStreamed(uri, target, total, checkpoint, onProgress)
     }
 
-    private fun fetchStreamed(
+    private suspend fun fetchStreamed(
         uri: URI,
         target: Path,
         total: Long?,
+        checkpoint: suspend () -> Unit,
         onProgress: (Long, Long?) -> Unit,
     ): Long {
         val request = HttpRequest.newBuilder(uri)
@@ -320,11 +338,13 @@ class Updater(
             .header("Accept-Encoding", "identity")
             .GET()
             .build()
+        checkpoint()
         val lease = ResourceTracker.networkOpened(uri.host)
         val response = try {
-            http.send(request, HttpResponse.BodyHandlers.ofInputStream())
+            runInterruptible { http.send(request, HttpResponse.BodyHandlers.ofInputStream()) }
         } catch (failure: Throwable) {
             lease.close()
+            currentCoroutineContext().ensureActive()
             logger.error {
                 "download request failed ${failure::class.java.simpleName}: ${redactForLog(failure.message.orEmpty())}"
             }
@@ -346,8 +366,10 @@ class Updater(
                 Files.newOutputStream(target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { output ->
                     val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                     while (true) {
-                        val read = input.read(buffer)
+                        checkpoint()
+                        val read = runInterruptible { input.read(buffer) }
                         if (read < 0) break
+                        checkpoint()
                         output.write(buffer, 0, read)
                         copied += read
                         val now = System.currentTimeMillis()
@@ -382,6 +404,7 @@ class Updater(
         uri: URI,
         target: Path,
         total: Long,
+        checkpoint: suspend () -> Unit,
         onProgress: (Long, Long?) -> Unit,
     ): Long = coroutineScope {
         val segments = minOf(PARALLEL_SEGMENTS.toLong(), total / MIN_SEGMENT_BYTES)
@@ -417,16 +440,19 @@ class Updater(
                         .header("Range", "bytes=$start-$end")
                         .GET()
                         .build()
+                    checkpoint()
                     ResourceTracker.networkOpened(uri.host).use { lease ->
-                        val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
+                        val response = runInterruptible { http.send(request, HttpResponse.BodyHandlers.ofInputStream()) }
                         lease.track(response.body()).use { input ->
                             if (response.statusCode() != 206) throw RangeUnsupportedException()
                             val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                             var position = start
                             var received = 0L
                             while (true) {
-                                val read = input.read(buffer)
+                                checkpoint()
+                                val read = runInterruptible { input.read(buffer) }
                                 if (read < 0) break
+                                checkpoint()
                                 val bytes = ByteBuffer.wrap(buffer, 0, read)
                                 while (bytes.hasRemaining()) {
                                     val wrote = channel.write(bytes, position)
@@ -447,11 +473,12 @@ class Updater(
         copied.get()
     }
 
-    private fun sha256(file: Path): String {
+    private suspend fun sha256(file: Path, checkpoint: suspend () -> Unit): String {
         val digest = MessageDigest.getInstance("SHA-256")
         Files.newInputStream(file).use { input ->
             val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
             while (true) {
+                checkpoint()
                 val read = input.read(buffer)
                 if (read < 0) break
                 digest.update(buffer, 0, read)
@@ -646,7 +673,7 @@ class Updater(
     }
 
     companion object {
-        const val FALLBACK_VERSION = "1.0.0"
+        const val FALLBACK_VERSION = "1.2.0-HOTFIX"
         const val UPDATES_DIRECTORY = "updates"
         const val RELEASES_URL =
             "https://api.github.com/repos/anilifecommunity/kotlindesktop/releases?per_page=30"

@@ -21,6 +21,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,7 +45,7 @@ internal object TurboDownloadEngine {
     private val _available = MutableStateFlow(true)
     val available: StateFlow<Boolean> = _available.asStateFlow()
 
-    private val bootstrap: TurboBootstrap? by lazy {
+    private val engine = lazy {
         try {
             TurboBootstrap.create(
                 config = turboConfig(),
@@ -54,6 +57,24 @@ internal object TurboDownloadEngine {
             turboLogger.error(failure) { "download engine initialization failed" }
             null
         }
+    }
+
+    private val lifecycle = Any()
+    private var closed = false
+    private val bootstrap: TurboBootstrap?
+        get() = synchronized(lifecycle) { if (closed) null else engine.value }
+
+    /** Process exit only. Never initialize the native backend just to release it. */
+    fun shutdown() {
+        val initialized = synchronized(lifecycle) {
+            if (closed) return
+            closed = true
+            if (engine.isInitialized()) engine.value else null
+        }
+        _available.value = false
+        scope.cancel()
+        // TurboBootstrap shuts down both the plugin host and its client, including native tasks.
+        initialized?.shutdown()
     }
 
     fun ensureInitialized() {
@@ -70,6 +91,8 @@ internal object TurboDownloadEngine {
 
     /** Rebuilds the client config after the DNS/proxy settings change. */
     fun refreshNetwork() {
+        // A new client reads the current configuration when the first download starts.
+        if (!engine.isInitialized()) return
         bootstrap?.let { runCatching { it.client.updateConfig(turboConfig()) }
             .onFailure { failure -> turboLogger.warn(failure) { "download network refresh failed" } } }
     }
@@ -132,7 +155,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         val root = job.downloadRoot ?: DirectMediaDownloader.defaultDownloadDirectory()
         val destination = DirectMediaDownloader.directDestination(url, job.title, job.episode, job.episodeTitle, root)
         val partial = partialFile(destination)
-        val identity = sourceIdentity(url)
+        val identity = sourceIdentity(job, url)
         prepareResume(partial, identity)
         val request = DownloadRequest(
             url = url,
@@ -142,6 +165,15 @@ internal class TurboDownloadRunner : DownloadRunner {
             stableKey = stableKey(job, destination.toPath(), identity),
         )
         val file = transfer(request, onProgress)
+        currentCoroutineContext().ensureActive()
+        // Some CDNs return a login/error page with HTTP 200 and a video filename.
+        // Reject it before replacing a good episode or updating the library index.
+        val invalidContent = nonVideoResponse(file)
+        if (invalidContent != null) {
+            Files.deleteIfExists(file.toPath())
+            Files.deleteIfExists(resumeMarker(partial).toPath())
+            throw SourceException(SourceFailure.NotPlaylist, contentType = invalidContent)
+        }
         try {
             moveReplacing(file, destination)
             Files.deleteIfExists(resumeMarker(partial).toPath())
@@ -169,9 +201,10 @@ internal class TurboDownloadRunner : DownloadRunner {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
-            // A confirmed error page cannot become a playlist by switching download engines.
-            if (failure is SourceException && failure.reason == SourceFailure.NotPlaylist) throw failure
-            TurboDownloadEngine.noteHlsFallback(job.id, failure.message ?: "validation")
+            // Repeating the same request via the legacy engine also repeats expired links
+            // and rate limits. Let the queue select a fresh source instead.
+            if (failure is SourceException && failure.reason.retryWithFreshSource) throw failure
+            TurboDownloadEngine.noteHlsFallback(job.id, "validation-${failure.javaClass.simpleName}")
             return legacy(job, url, headers, onProgress)
         }
         val playlist = validated.playlist
@@ -190,7 +223,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         }
         val extension = if (playlist.isFragmented) "mp4" else "ts"
         val raw = partialFile(destination, ".part.$extension")
-        val identity = sourceIdentity(validated.url)
+        val identity = sourceIdentity(job, validated.url)
         prepareResume(raw, identity)
         val request = DownloadRequest(
             url = validated.url,
@@ -208,7 +241,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         } catch (failure: Throwable) {
             Files.deleteIfExists(raw.toPath())
             Files.deleteIfExists(resumeMarker(raw).toPath())
-            TurboDownloadEngine.noteHlsFallback(job.id, failure.message ?: "transfer")
+            TurboDownloadEngine.noteHlsFallback(job.id, "transfer-${failure.javaClass.simpleName}")
             return legacy(job, url, headers, onProgress)
         }
         try {
@@ -230,7 +263,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Throwable) {
-            TurboDownloadEngine.noteHlsFallback(job.id, failure.message ?: "finalize")
+            TurboDownloadEngine.noteHlsFallback(job.id, "finalize-${failure.javaClass.simpleName}")
             return legacy(job, url, headers, onProgress)
         }
     }
@@ -255,7 +288,9 @@ internal class TurboDownloadRunner : DownloadRunner {
                 client.awaitSettled(taskId.get())
                 throw failureOf(failure)
             }
-            check(file.isFile && file.length() > 0L) { "The video server returned an empty file." }
+            if (!file.isFile || file.length() == 0L) {
+                throw SourceException(SourceFailure.NotPlaylist, contentType = "an empty response")
+            }
             return file
         } catch (cancelled: CancellationException) {
             if (taskId.get() > 0L) {
@@ -283,9 +318,7 @@ internal class TurboDownloadRunner : DownloadRunner {
             val kind = HlsSource.sourceFailureFor(status)
             if (kind.retryWithFreshSource) return SourceException(kind, status)
         }
-        val message = reason.takeIf(String::isNotBlank)?.take(240)?.let { "The video download failed: $it" }
-            ?: "The video download failed."
-        return IllegalStateException(message, failure)
+        return IllegalStateException("The download failed. Check your connection and free disk space, then retry.", failure)
     }
 
     private suspend fun legacy(
@@ -312,19 +345,34 @@ internal class TurboDownloadRunner : DownloadRunner {
 
     private fun resumeMarker(partial: File): File = File(partial.parentFile, partial.name + ".source")
 
-    private fun sourceIdentity(url: String): String = runCatching {
-        val uri = URI(url)
-        "${uri.scheme?.lowercase(Locale.ROOT)}://${uri.host?.lowercase(Locale.ROOT)}${uri.port.takeIf { it > 0 }?.let { ":$it" }.orEmpty()}${uri.path.orEmpty()}"
-    }.getOrElse { url }
+    private fun nonVideoResponse(file: File): String? {
+        val prefix = file.inputStream().use { it.readNBytes(512) }.toString(Charsets.UTF_8)
+            .trimStart { it.isWhitespace() || it == '\uFEFF' }.lowercase(Locale.ROOT)
+        return when {
+            prefix.startsWith("<!doctype html") || prefix.startsWith("<html") || prefix.startsWith("<head") ||
+                prefix.startsWith("<body") -> "an HTML page"
+            prefix.startsWith("<?xml") || prefix.startsWith("<error>") -> "an XML response"
+            prefix.startsWith("{") && prefix.drop(1).trimStart().startsWith("\"") -> "a JSON response"
+            prefix.startsWith("#extm3u") -> "a playlist"
+            else -> null
+        }
+    }
 
-    // why: signed tokens rotate between attempts, so only an unchanged host and path may resume
-    private fun prepareResume(partial: File, identity: String) {
+    // Ignore rotating signed queries. Keep source URLs and credentials out of marker files.
+    internal fun sourceIdentity(job: DownloadJob, url: String): String {
+        val uri = URI(url)
+        val identity = listOf(
+            uri.scheme?.lowercase(Locale.ROOT), uri.host?.lowercase(Locale.ROOT), uri.port,
+            uri.rawPath, job.audio.lowercase(Locale.ROOT), job.provider,
+        ).joinToString("|")
+        return UUID.nameUUIDFromBytes(identity.toByteArray()).toString()
+    }
+
+    internal fun prepareResume(partial: File, identity: String) {
         val marker = resumeMarker(partial)
         val previous = runCatching { marker.takeIf(File::isFile)?.readText() }.getOrNull()
-        if (previous != null && previous != identity && partial.isFile) {
-            Files.deleteIfExists(partial.toPath())
-        }
         if (previous != identity) {
+            if (partial.isFile) Files.deleteIfExists(partial.toPath())
             marker.parentFile?.let { Files.createDirectories(it.toPath()) }
             marker.writeText(identity)
         }

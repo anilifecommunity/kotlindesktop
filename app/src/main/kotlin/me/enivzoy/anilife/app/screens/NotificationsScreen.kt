@@ -78,6 +78,7 @@ private enum class NoticeTab(val label: UiText) {
     All(UiText.ALL),
     Airing(UiText.NOTICE_AIRING),
     Downloads(UiText.DOWNLOADS),
+    Manga(UiText.MANGA),
 }
 
 /**
@@ -91,6 +92,7 @@ fun NotificationsScreen(
     onOpenAnime: (Long) -> Unit,
     pagePollingEnabled: Boolean = true,
     episodeChecksEnabled: Boolean = true,
+    onOpenManga: (() -> Unit)? = null,
 ) {
     val notices by store.notices.collectAsState()
     var tab by remember { mutableStateOf(NoticeTab.All) }
@@ -196,6 +198,7 @@ fun NotificationsScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             NoticeTab.entries.forEach { entry ->
+                if (entry == NoticeTab.Manga && onOpenManga == null && notices.none { it.kind == "manga" }) return@forEach
                 val count = notices.count { !it.read && it.matches(entry) }
                 val label = uiText(entry.label)
                 Chip(
@@ -243,6 +246,7 @@ fun NotificationsScreen(
                                 NoticeCard(
                                     notice = notice,
                                     onOpenAnime = onOpenAnime,
+                                    onOpenManga = onOpenManga,
                                     onToggleRead = { updateHistory { store.setRead(notice.id, !notice.read) } },
                                     onDelete = { updateHistory { store.delete(notice.id) } },
                                 )
@@ -290,12 +294,14 @@ private fun Notice.matches(tab: NoticeTab): Boolean = when (tab) {
     NoticeTab.All -> true
     NoticeTab.Airing -> kind == "airing" || kind == "reminder"
     NoticeTab.Downloads -> kind == "download"
+    NoticeTab.Manga -> kind == "manga"
 }
 
 @Composable
 private fun NoticeCard(
     notice: Notice,
     onOpenAnime: (Long) -> Unit,
+    onOpenManga: (() -> Unit)?,
     onToggleRead: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -310,7 +316,9 @@ private fun NoticeCard(
                     Modifier.border(1.dp, AniLifeColors.Primary, RoundedCornerShape(14.dp))
                 }
             )
-            .clickable(enabled = notice.animeId != null) { notice.animeId?.let(onOpenAnime) }
+            .clickable(enabled = if (notice.kind == "manga") onOpenManga != null else notice.animeId != null) {
+                if (notice.kind == "manga") onOpenManga?.invoke() else notice.animeId?.let(onOpenAnime)
+            }
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

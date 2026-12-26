@@ -86,11 +86,31 @@ object LocalPlayback {
         entries: List<LocalEpisode>,
         animeId: Long,
         title: String?,
-    ): List<Double> = entriesFor(entries, animeId, title)
+    ): List<Double> = numbers(entriesFor(entries, animeId, title))
+
+    private fun numbers(series: List<LocalEpisode>) = series
         .map(LocalEpisode::episode)
         .filter { it.isFinite() && it > 0.0 }
         .distinct()
         .sorted()
+
+    internal data class Lookup(val file: LocalEpisode?, val episodes: List<Double>)
+
+    /** Run on IO. Match aliases once for both the requested file and the episode menu. */
+    internal fun lookup(
+        entries: List<LocalEpisode>,
+        animeId: Long,
+        title: String?,
+        episode: Double,
+        audio: String,
+        total: Int?,
+        offline: Boolean,
+    ): Lookup {
+        val series = entriesFor(entries, animeId, title)
+        val file = findInSeries(series, episode, audio, requireFile = true)
+        val local = numbers(series)
+        return Lookup(file, if (offline) local else seriesNumbers(local, total))
+    }
 
     fun find(
         entries: List<LocalEpisode>,
@@ -99,10 +119,12 @@ object LocalPlayback {
         episode: Double,
         audio: String?,
         requireFile: Boolean = true,
-    ): LocalEpisode? = ranked(
-        entriesFor(entries, animeId, title).filter { it.episode == episode },
-        audio,
-    ).firstOrNull { !requireFile || Files.isRegularFile(it.path) }
+    ): LocalEpisode? = findInSeries(entriesFor(entries, animeId, title), episode, audio, requireFile)
+
+    private fun findInSeries(
+        series: List<LocalEpisode>, episode: Double, audio: String?, requireFile: Boolean,
+    ): LocalEpisode? = ranked(series.filter { it.episode == episode }, audio)
+        .firstOrNull { !requireFile || Files.isRegularFile(it.path) }
 
     fun pick(
         entries: List<LocalEpisode>,
@@ -130,8 +152,9 @@ object LocalPlayback {
         animeId: Long,
         title: String?,
         totalEpisodes: Int?,
-    ): List<Double> {
-        val local = availableEpisodes(entries, animeId, title)
+    ): List<Double> = seriesNumbers(availableEpisodes(entries, animeId, title), totalEpisodes)
+
+    internal fun seriesNumbers(local: List<Double>, totalEpisodes: Int?): List<Double> {
         val listed = if (totalEpisodes != null && totalEpisodes in 1..MAX_CATALOG_EPISODES) {
             (1..totalEpisodes).map { it.toDouble() }
         } else {

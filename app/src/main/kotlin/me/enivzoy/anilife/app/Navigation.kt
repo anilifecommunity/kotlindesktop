@@ -5,6 +5,14 @@ import me.enivzoy.anilife.app.data.AnimeVideoSource
 internal fun shouldPushBackStack(current: Screen, next: Screen): Boolean =
     !(current is Screen.Watch && next is Screen.Player)
 
+internal fun Screen.requiresOnlinePlayback(): Boolean = when (this) {
+    is Screen.Watch -> true
+    is Screen.Player -> listOfNotNull(url, audioUrl).any {
+        it.startsWith("https://", true) || it.startsWith("http://", true)
+    }
+    else -> false
+}
+
 internal fun popBackStackScreen(stack: MutableList<Screen>): Screen? {
     while (stack.isNotEmpty()) {
         val previous = stack.removeLast()
@@ -18,10 +26,12 @@ sealed interface Screen {
     data object Browse : Screen
     data object Schedule : Screen
     data object Spotify : Screen
+    data object Novels : Screen
     data object Library : Screen
     data object Downloads : Screen
     data object Providers : Screen
     data object MangaProviders : Screen
+    data class MangaLibrary(val resumeKey: String? = null) : Screen
     data class Manga(val detail: me.enivzoy.anilife.core.model.AnimeDetail) : Screen
     data object Notifications : Screen
     data object Profile : Screen
@@ -50,6 +60,7 @@ sealed interface Screen {
         val episodeThumbnails: Map<Double, String> = emptyMap(),
         val providerStatus: String? = null,
         val playbackNotice: String? = null,
+        val resumeStartedNanos: Long? = null,
     ) : Screen
 }
 

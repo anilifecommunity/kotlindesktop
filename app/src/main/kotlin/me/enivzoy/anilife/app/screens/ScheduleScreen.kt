@@ -232,7 +232,6 @@ internal fun ScheduleContent(
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
-            .then(if (isGlassTheme) Modifier else Modifier.background(AniLifeColors.Background))
             .padding(horizontal = 24.dp, vertical = 18.dp),
         contentAlignment = Alignment.TopCenter,
     ) {

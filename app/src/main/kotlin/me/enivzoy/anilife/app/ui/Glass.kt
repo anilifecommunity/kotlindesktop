@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import com.kashif_e.backdrop.Backdrop
 import com.kashif_e.backdrop.backdrops.layerBackdrop
 import com.kashif_e.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.ui.platform.LocalWindowInfo
 import me.enivzoy.anilife.app.ui.theme.GlassStyle
 import me.enivzoy.anilife.app.ui.theme.LocalAppearance
 import me.enivzoy.anilife.app.ui.theme.glassStyle
@@ -51,25 +52,19 @@ internal val isGlassTheme: Boolean
  * actual artwork instead.
  */
 @Composable
-fun GlassHost(content: @Composable () -> Unit) {
+fun GlassHost(animate: Boolean = false, content: @Composable () -> Unit) {
     val backdrop = rememberLayerBackdrop()
     val style = LocalAppearance.current.themeMode.glassStyle
-    Box(Modifier.fillMaxSize().background(AniLifeColors.Background)) {
-        Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-            AmbientWallpaper(style)
+    WallpaperHost {
+        Box(Modifier.fillMaxSize().background(AniLifeColors.Background)) {
+            Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+                AmbientWallpaper(style, animate && LocalWindowInfo.current.isWindowFocused)
+            }
+            CompositionLocalProvider(LocalGlassBackdrop provides backdrop) { content() }
         }
-        CompositionLocalProvider(LocalGlassBackdrop provides backdrop) { content() }
     }
 }
 
-@Composable
-internal fun AmbientWallpaper(style: GlassStyle) {
-    when (style) {
-        GlassStyle.LEGACY -> Box(Modifier.fillMaxSize().background(AniLifeColors.Background))
-        GlassStyle.FROSTED -> FrostedWallpaper()
-        GlassStyle.LIQUID -> LiquidWallpaper()
-    }
-}
 
 /**
  * Registers an artwork-rich layer as a local glass source and renders [content] above it.
@@ -157,7 +152,7 @@ fun Modifier.adaptiveGlass(
  *  - [GlassStyle.LEGACY] (Default) draws a flat tint and a rim and never samples the backdrop.
  *  - [GlassStyle.FROSTED] diffuses the backdrop under a matte tint and fine grain.
  *  - [GlassStyle.LIQUID] bends and disperses the sampled colours near the perimeter.
- *    [liquidSurface] also handles the directional rim and pointer reflection.
+ *    [liquidSurface] draws the directional rim. Interactive controls add [liquidGlint].
  */
 @Composable
 fun Modifier.glassSurface(

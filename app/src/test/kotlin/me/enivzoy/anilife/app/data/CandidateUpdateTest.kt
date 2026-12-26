@@ -299,6 +299,11 @@ class CandidateUpdateTest {
                 releasesUrl = "http://127.0.0.1:${server.address.port}/releases",
                 portableInstall = false,
             )
+            val skipped = updater.check("1.0.0-RELEASE", UpdateChannel.CANDIDATE, skippedVersion = "1.0.2-HOTFIX")
+            assertEquals(null, skipped)
+            assertEquals(null, updater.update.value)
+            val newer = updater.check("1.0.0-RELEASE", UpdateChannel.CANDIDATE, skippedVersion = "1.0.1-TESTING")
+            assertEquals("1.0.2-HOTFIX", newer?.version)
             val update = updater.check("1.0.0-RELEASE", UpdateChannel.CANDIDATE)
             assertEquals("1.0.2-HOTFIX", update?.version)
         } finally {

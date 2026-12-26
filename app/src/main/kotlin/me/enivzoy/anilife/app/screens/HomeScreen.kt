@@ -35,14 +35,14 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragHandle
-import androidx.compose.material3.Button
+import me.enivzoy.anilife.app.ui.GlassButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -119,10 +119,12 @@ fun HomeScreen(
     caveMode: Boolean = false,
     continueStore: ContinueStore = ContinueStoreInstance,
     caveLibrary: LocalLibraryStore? = null,
+    onOpenManga: (String?) -> Unit = {},
 ) {
     var attempt by remember(repository, settings.strictFilter, caveMode) { mutableStateOf(0) }
     var state by remember(repository, settings.strictFilter, caveMode) {
-        mutableStateOf<LoadState<Home>>(LoadState.Loading)
+        val cached = repository.cachedHomeFor(caveMode, settings.strictFilter)
+        mutableStateOf<LoadState<Home>>(if (cached != null) LoadState.Ready(cached) else LoadState.Loading)
     }
 
     LaunchedEffect(repository, attempt, settings.strictFilter, caveMode) {
@@ -144,11 +146,11 @@ fun HomeScreen(
     }
 
     when (val current = state) {
-        LoadState.Loading -> HomeSkeleton()
+        LoadState.Loading -> HomeSkeleton(settings.homeFeatured)
         is LoadState.Failed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             ErrorPanel(message = current.message, onRetry = { attempt++ })
         }
-        is LoadState.Ready -> HomeContent(current.value, repository, settings, onSettingsChange, onOpen, onContinue, caveMode, continueStore, caveLibrary)
+        is LoadState.Ready -> HomeContent(current.value, repository, settings, onSettingsChange, onOpen, onContinue, caveMode, continueStore, caveLibrary, onOpenManga)
     }
 }
 
@@ -236,8 +238,9 @@ private fun HomeContent(
     caveMode: Boolean,
     continueStore: ContinueStore,
     caveLibrary: LocalLibraryStore?,
+    onOpenManga: (String?) -> Unit,
 ) {
-    val eventRow = rememberEventRow(repository, caveMode, settings.strictFilter, settings.titleLanguage)
+    val eventRow = if (!settings.homeEvents) null else rememberEventRow(repository, caveMode, settings.strictFilter, settings.titleLanguage)
     val storedEntries by continueStore.entries.collectAsState()
     val continueEntries = remember(storedEntries, caveMode, settings.strictFilter, settings.caveIncognito) {
         if (caveMode && settings.caveIncognito) emptyList() else storedEntries.filter {
@@ -268,36 +271,66 @@ private fun HomeContent(
             .take(6)
     }
     val spotlightItems = remember(home) { home.trending.ifEmpty { home.newest } }
-    var heroAnime by remember { mutableStateOf<AnimeCard?>(spotlightItems.firstOrNull() ?: featured.firstOrNull()) }
+    var heroAnime by remember(spotlightItems, caveMode) { mutableStateOf<AnimeCard?>(spotlightItems.firstOrNull() ?: featured.firstOrNull()) }
 
     var heroDetail by remember(heroAnime?.id) { mutableStateOf<AnimeDetail?>(null) }
-    LaunchedEffect(heroAnime?.id) {
+    LaunchedEffect(heroAnime?.id, settings.homeFeatured, settings.titleLanguage) {
+        if (!settings.homeFeatured) return@LaunchedEffect
         val anime = heroAnime ?: return@LaunchedEffect
         val result = loadState { repository.detail(anime.id) }
         if (result is LoadState.Ready) heroDetail = result.value
     }
 
-    val becauseSeed = libraryEntries.firstOrNull()
-    var becauseItems by remember(becauseSeed?.id, caveMode) { mutableStateOf<List<AnimeCard>>(emptyList()) }
-    LaunchedEffect(becauseSeed?.id, caveMode) {
+    val watched = remember(continueEntries, settings.historySuggestions) {
+        if (settings.historySuggestions) continueEntries.sortedByDescending { it.updatedAt }.map { it.anime }.take(30) else emptyList()
+    }
+    val watchedIds = remember(watched) { watched.mapTo(hashSetOf()) { it.id } }
+    val becauseSeed = watched.firstOrNull()
+        ?.takeUnless { HomeSection.BECAUSE_YOU_WATCHED in settings.hiddenHomeSections }
+    var becauseItems by remember(becauseSeed?.id, caveMode, settings.strictFilter) { mutableStateOf<List<AnimeCard>>(emptyList()) }
+    LaunchedEffect(becauseSeed?.id, caveMode, watched, settings.strictFilter, settings.offlineMode) {
         val seed = becauseSeed ?: return@LaunchedEffect
+        if (settings.offlineMode) return@LaunchedEffect
+        delay(350)
         val result = loadState { repository.detail(seed.id) }
         if (result is LoadState.Ready) {
-            becauseItems = result.value.recommendations.asSequence().filter { it.isAdult == caveMode }.take(12).toList()
+            becauseItems = personalizedSuggestions(result.value.recommendations, watched, caveMode, settings.strictFilter)
         }
     }
 
     val listState = rememberLazyListState()
     // Hoisted out of the lazy item so the event row keeps its scroll position when it leaves the viewport.
-    val eventListState = rememberLazyListState()
+    val eventListState = rememberHomeRowState(eventRow?.event?.id, eventRow?.cards?.firstOrNull()?.id, settings.expInfiniteHome)
     val drag = rememberHomeDragState(listState)
     var showArrangementDialog by remember { mutableStateOf(false) }
+    val heroItems = heroAnime?.let { listOf(it) } ?: featured.take(1)
+    val showFeatured = settings.homeFeatured && heroItems.isNotEmpty()
+    val showReading = settings.homeReading && settings.expManga && !caveMode && !settings.caveIncognito
+    val sections = visibleHomeSections(settings.homeSectionOrder, settings.hiddenHomeSections,
+        continueEntries.isNotEmpty(), becauseSeed != null && becauseItems.isNotEmpty(), libraryEntries.isNotEmpty())
+    val firstKey = when {
+        eventRow != null -> "automatic-event"
+        showFeatured -> "featured"
+        showReading -> "continue-reading"
+        else -> sections.firstOrNull()?.name ?: "footer"
+    }
+    SideEffect {
+        // An asynchronous section arriving above the current top must be visible on a fresh Home.
+        val oldFirst = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key
+        if (oldFirst != null && oldFirst != firstKey && !listState.canScrollBackward && !listState.isScrollInProgress) {
+            listState.requestScrollToItem(0)
+        }
+    }
 
     Box(Modifier.fillMaxSize().clipToBounds()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().homeReorderInput(drag) { from, to ->
-                if (from != to) onSettingsChange { it.copy(homeSectionOrder = moveHomeSection(it.homeSectionOrder, from, to)) }
+                if (from != to) {
+                    // Keep the viewport at its drop position, even if its leading keyed row moved.
+                    listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+                    onSettingsChange { it.copy(homeSectionOrder = moveHomeSection(it.homeSectionOrder, from, to)) }
+                }
             },
             contentPadding = PaddingValues(bottom = 48.dp),
         ) {
@@ -310,8 +343,7 @@ private fun HomeContent(
                     Spacer(Modifier.height(38.dp))
                 }
             }
-            val heroItems = heroAnime?.let { listOf(it) } ?: featured.take(1)
-            if (heroItems.isNotEmpty()) {
+            if (showFeatured) {
                 item(key = "featured") {
                     Hero(
                         items = heroItems,
@@ -323,12 +355,18 @@ private fun HomeContent(
                 }
             }
 
-            settings.homeSectionOrder.forEach { section ->
-                if (section in settings.hiddenHomeSections) return@forEach
+            if (showReading) {
+                item(key = "continue-reading") {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 12.dp)) {
+                        ContinueReadingSection(settings, onOpenManga)
+                    }
+                }
+            }
+            sections.forEach { section ->
                 when (section) {
-                    HomeSection.CONTINUE_WATCHING -> if (continueEntries.isNotEmpty()) {
+                    HomeSection.CONTINUE_WATCHING -> {
                         item(key = section.name) {
-                            LocalHomeRow(uiText(homeSectionKey(section)), continueEntries, { "${it.anime.id}-${it.updatedAt}" }, settings.expInfiniteHome, section, drag) { entry ->
+                            LocalHomeRow(uiText(homeSectionKey(section)), continueEntries, { it.anime.id }, settings.expInfiniteHome, section, drag) { entry ->
                                 ContinueCard(
                                     entry = entry,
                                     onResume = { e -> onContinue(e) },
@@ -341,13 +379,14 @@ private fun HomeContent(
                         }
                     }
 
-                    HomeSection.BECAUSE_YOU_WATCHED -> if (becauseSeed != null && becauseItems.isNotEmpty()) {
+                    HomeSection.BECAUSE_YOU_WATCHED -> if (becauseSeed != null) {
                         item(key = section.name) {
                             HomeCategoryRow(
                                 title = uiText(UiText.BECAUSE_YOU_WATCHED_TITLE, becauseSeed.title), initial = becauseItems,
                                 category = HomeCategory.RECOMMENDED, repository = repository,
                                 infinite = settings.expInfiniteHome, upscaledIds = upscaledIds,
                                 onOpen = onOpen, section = section, drag = drag, seedId = becauseSeed.id,
+                                watchedIds = watchedIds,
                             )
                             Spacer(Modifier.height(38.dp))
                         }
@@ -360,7 +399,7 @@ private fun HomeContent(
                     HomeSection.TOP_RATED -> addHomeRow(section, HomeCategory.TOP_RATED, home.topRated, repository, settings.expInfiniteHome, onOpen, upscaledIds, drag)
                     HomeSection.MOVIES -> addHomeRow(section, HomeCategory.MOVIES, home.movies, repository, settings.expInfiniteHome, onOpen, upscaledIds, drag)
                     HomeSection.COMING_SOON -> addHomeRow(section, HomeCategory.UPCOMING, home.upcoming, repository, settings.expInfiniteHome, onOpen, upscaledIds, drag)
-                    HomeSection.MY_LIBRARY -> if (libraryEntries.isNotEmpty()) {
+                    HomeSection.MY_LIBRARY -> {
                         item(key = section.name) {
                             LocalHomeRow(uiText(homeSectionKey(section)), libraryEntries, { it.id }, settings.expInfiniteHome, section, drag) { anime ->
                                 AnimePosterCard(anime = anime, onClick = { onOpen(anime.id) }, upscaled = anime.id in upscaledIds)
@@ -376,13 +415,7 @@ private fun HomeContent(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    OutlinedButton(onClick = { showArrangementDialog = true }) {
-                        Icon(
-                            Icons.Rounded.DragHandle,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
+                    GlassButton(onClick = { showArrangementDialog = true }, leadingIcon = Icons.Rounded.DragHandle) {
                         Text(uiText(UiText.ARRANGE_HOME), fontSize = 13.sp)
                     }
                 }
@@ -419,12 +452,18 @@ private fun HomeContent(
 
     if (showArrangementDialog) {
         HomeArrangementDialog(
+            settings = settings,
             order = settings.homeSectionOrder,
             hiddenSections = settings.hiddenHomeSections,
             onDismiss = { showArrangementDialog = false },
-            onApply = { order, hidden ->
+            onApply = { order, hidden, featuredEnabled, events, reading ->
+                if (order != settings.homeSectionOrder || hidden != settings.hiddenHomeSections ||
+                    featuredEnabled != settings.homeFeatured || events != settings.homeEvents || reading != settings.homeReading) {
+                    listState.requestScrollToItem(0)
+                }
                 onSettingsChange {
-                    it.copy(homeSectionOrder = order, hiddenHomeSections = hidden)
+                    it.copy(homeSectionOrder = order, hiddenHomeSections = hidden,
+                        homeFeatured = featuredEnabled, homeEvents = events, homeReading = reading)
                 }
                 showArrangementDialog = false
             },
@@ -451,13 +490,17 @@ private fun androidx.compose.foundation.lazy.LazyListScope.addHomeRow(
 
 @Composable
 private fun HomeArrangementDialog(
+    settings: AppSettings,
     order: List<HomeSection>,
     hiddenSections: Set<HomeSection>,
     onDismiss: () -> Unit,
-    onApply: (List<HomeSection>, Set<HomeSection>) -> Unit,
+    onApply: (List<HomeSection>, Set<HomeSection>, Boolean, Boolean, Boolean) -> Unit,
 ) {
     var draftOrder by remember(order) { mutableStateOf(HomeSection.normalizeOrder(order)) }
     var hidden by remember(hiddenSections) { mutableStateOf(hiddenSections) }
+    var featured by remember { mutableStateOf(settings.homeFeatured) }
+    var events by remember { mutableStateOf(settings.homeEvents) }
+    var reading by remember { mutableStateOf(settings.homeReading) }
     val defaultOrder = HomeSection.defaultOrder
     val shape = RoundedCornerShape(18.dp)
 
@@ -504,15 +547,19 @@ private fun HomeArrangementDialog(
                 )
 
                 val sectionScrollState = rememberScrollState()
-                Box(Modifier.fillMaxWidth().heightIn(max = 460.dp)) {
+                Box(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 460.dp)) {
                 Column(
-                    Modifier.fillMaxSize()
+                    Modifier.fillMaxSize().padding(end = 10.dp)
                         .verticalScroll(sectionScrollState),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    HomeOption(UiText.HOME_FEATURED, featured) { featured = !featured }
+                    HomeOption(UiText.HOME_EVENTS, events) { events = !events }
+                    if (settings.expManga) HomeOption(UiText.HOME_READING, reading) { reading = !reading }
+                    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(AniLifeColors.Border))
                     draftOrder.forEachIndexed { index, section ->
                         Row(
-                            Modifier.fillMaxWidth().height(36.dp),
+                            Modifier.fillMaxWidth().heightIn(min = 40.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -574,17 +621,28 @@ private fun HomeArrangementDialog(
                         onClick = {
                             draftOrder = defaultOrder
                             hidden = emptySet()
+                            featured = true
+                            events = true
+                            reading = true
                         },
                     ) {
                         Text(uiText(UiText.RESET), color = AniLifeColors.Foreground)
                     }
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = { onApply(draftOrder, hidden) }) {
+                    GlassButton(accent = true, onClick = { onApply(draftOrder, hidden, featured, events, reading) }) {
                         Text(uiText(UiText.DONE))
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HomeOption(label: UiText, enabled: Boolean, toggle: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(uiText(label), Modifier.weight(1f), color = AniLifeColors.Foreground, fontSize = 14.sp)
+        HomeSectionSwitch(enabled, toggle)
     }
 }
 
@@ -608,7 +666,7 @@ private fun HomeSectionSwitch(checked: Boolean, onCheckedChange: () -> Unit) {
 }
 
 @Composable
-private fun HomeSkeleton() {
+private fun HomeSkeleton(featured: Boolean) {
     val listState = rememberLazyListState()
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -616,13 +674,12 @@ private fun HomeSkeleton() {
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 48.dp),
         ) {
-            item {
-                Shimmer(
-                    modifier = Modifier.fillMaxWidth().height(240.dp),
-                    shape = RoundedCornerShape(0.dp),
-                )
+            if (featured) {
+                item {
+                    Shimmer(Modifier.fillMaxWidth().height(240.dp), RoundedCornerShape(0.dp))
+                    Spacer(Modifier.height(36.dp))
+                }
             }
-            item { Spacer(Modifier.height(36.dp)) }
             items(3, key = { it }) { SkeletonShelf() }
         }
         PageScrollbar(rememberScrollbarAdapter(listState), Modifier.align(Alignment.CenterEnd))

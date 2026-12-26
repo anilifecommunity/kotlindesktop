@@ -95,26 +95,36 @@ internal data class SearchCursor(val query: String, val genre: String?, val page
         if (input.trim() == query && selectedGenre == genre) copy(page = page + 1) else null
 }
 
+class BrowseSession {
+    internal var query by mutableStateOf("")
+    internal var genre by mutableStateOf<String?>(null)
+    internal var cursor by mutableStateOf<SearchCursor?>(null)
+    internal var displayed by mutableStateOf<SearchCursor?>(null)
+    internal var results by mutableStateOf<LoadState<SearchPage>>(LoadState.Loading)
+}
+
 @Composable
 fun BrowseScreen(
     repository: AniListRepository,
     onOpen: (Long) -> Unit,
     settings: AppSettings = AppSettings(),
-) = BrowseContent(onOpen, settings, search = repository::search)
+    session: BrowseSession = remember { BrowseSession() },
+) = BrowseContent(onOpen, settings, session = session, search = repository::search)
 
 @Composable
 internal fun BrowseContent(
     onOpen: (Long) -> Unit,
     settings: AppSettings,
     debounceMillis: Long = if (settings.expDebouncedSearch) 350L else 300L,
+    session: BrowseSession = remember { BrowseSession() },
     search: suspend (String, String?, Int) -> SearchPage,
 ) {
-    var query by remember { mutableStateOf("") }
-    var genre by remember { mutableStateOf<String?>(null) }
+    var query by session::query
+    var genre by session::genre
     var reload by remember { mutableIntStateOf(0) }
-    var state by remember { mutableStateOf<LoadState<SearchPage>>(LoadState.Loading) }
-    var cursor by remember { mutableStateOf<SearchCursor?>(null) }
-    var displayedSearch by remember { mutableStateOf<SearchCursor?>(null) }
+    var state by session::results
+    var cursor by session::cursor
+    var displayedSearch by session::displayed
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreError by remember { mutableStateOf<String?>(null) }
     var asyncRefreshing by remember { mutableStateOf(false) }
@@ -123,7 +133,11 @@ internal fun BrowseContent(
     var loadMoreJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
 
+    var firstVisit by remember { mutableStateOf(true) }
     LaunchedEffect(query, genre, reload) {
+        val cached = firstVisit && cursor?.next(query, genre) != null && state is LoadState.Ready
+        firstVisit = false
+        if (cached) return@LaunchedEffect
         val generation = ++searchGeneration
         // Old cards can remain visible during debounce or a failed refresh. Never page them
         // with the new query until its first page has actually arrived.

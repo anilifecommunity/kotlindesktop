@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Download
@@ -66,6 +67,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.collectAsState
+import me.enivzoy.anilife.app.data.MangaAniList
+import me.enivzoy.anilife.app.data.asMangaDetail
 import me.enivzoy.anilife.app.Screen
 import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.ui.AniLifeColors
@@ -90,7 +94,19 @@ fun CommandPalette(
     onNavigate: (Screen) -> Unit,
     onDismiss: () -> Unit,
     caveMode: Boolean = false,
+    mangaEnabled: Boolean = false,
+    offline: Boolean = false,
+    strict: Boolean = false,
+    novelsEnabled: Boolean = false,
 ) {
+    val library by repository.libraryEntries.collectAsState()
+    val downloads by repository.localEpisodes.collectAsState()
+    val books = LocalMangaLibrary.current?.shelf?.entries?.collectAsState()?.value
+    val local = remember(library, downloads, books, caveMode, strict, mangaEnabled) {
+        if (caveMode) emptyList() else localDestinations(
+            library, downloads.map { it.anime }, if (mangaEnabled) books.orEmpty().values.toList() else emptyList(), strict,
+        )
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnClickOutside = true),
@@ -98,9 +114,14 @@ fun CommandPalette(
         Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 24.dp)) {
             PaletteContent(
                 caveMode = caveMode,
+                mangaEnabled = mangaEnabled,
                 onOpenAnime = { onDismiss(); onOpenAnime(it) },
                 onNavigate = { onDismiss(); onNavigate(it) },
-                search = { repository.search(query = it).results },
+                local = local, novelsEnabled = novelsEnabled,
+                mangaSearch = if (mangaEnabled && !caveMode && !offline) ({ input ->
+                    MangaAniList().search(input).filter { !it.isAdult && (!strict || it.genres.none { genre -> genre.equals("Ecchi", true) }) }
+                }) else null,
+                search = { if (offline) emptyList() else repository.search(query = it).results },
             )
         }
     }
@@ -112,21 +133,50 @@ internal fun PaletteContent(
     onOpenAnime: (Long) -> Unit,
     onNavigate: (Screen) -> Unit,
     debounceMillis: Long = 300L,
+    mangaEnabled: Boolean = false,
+    local: List<PalettePage> = emptyList(),
+    novelsEnabled: Boolean = false,
+    mangaSearch: (suspend (String) -> List<AnimeCard>)? = null,
     search: suspend (String) -> List<AnimeCard>,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val trimmed = query.trim()
-    val searchingTitles = trimmed.length >= 2
+    val destinations = palettePages(caveMode, mangaEnabled, trimmed, LocalUiLanguage.current, novelsEnabled)
+    val searchingTitles = trimmed.length >= 2 && !trimmed.startsWith('>')
     var attempt by remember(trimmed) { mutableIntStateOf(0) }
     // Invalidate the old rows immediately, including during debounce. A cancelled
     // request can only write to the state for its own query.
     var results by remember(trimmed, attempt) { mutableStateOf<List<AnimeCard>>(emptyList()) }
     var searching by remember(trimmed, attempt) { mutableStateOf(searchingTitles) }
     var failed by remember(trimmed, attempt) { mutableStateOf(false) }
-    var selected by remember(trimmed, attempt, caveMode) { mutableIntStateOf(-1) }
+    val nearby = remember(local, trimmed) {
+        if (!searchingTitles) emptyList() else local.filter { it.title?.contains(trimmed, true) == true }.take(8)
+    }
+    var manga by remember(trimmed, attempt, mangaSearch != null) { mutableStateOf(emptyList<PalettePage>()) }
+    var mangaPending by remember(trimmed, attempt, mangaSearch != null) { mutableStateOf(searchingTitles && mangaSearch != null) }
+    LaunchedEffect(trimmed, attempt, mangaSearch != null) {
+        if (!searchingTitles || mangaSearch == null) return@LaunchedEffect
+        try {
+            delay(debounceMillis)
+            manga = mangaSearch(trimmed).distinctBy { it.id }.take(5).map {
+                PalettePage(UiText.MANGA, Icons.AutoMirrored.Rounded.MenuBook, Screen.Manga(it.asMangaDetail()), it.title)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
+        } finally {
+            mangaPending = false
+        }
+    }
+    val pages = destinations + nearby + manga
+    val uniqueResults = remember(results, nearby) {
+        val shown = nearby.mapNotNull { (it.screen as? Screen.Detail)?.id }.toSet()
+        results.filterNot { it.id in shown }
+    }
+    var selected by remember(trimmed, attempt, pages) { mutableIntStateOf(-1) }
     val focus = remember { FocusRequester() }
-    val pages = palettePages(caveMode)
-    val count = if (searchingTitles) results.size else pages.size
+    val count = pages.size + uniqueResults.size
 
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(trimmed, attempt) {
@@ -177,8 +227,8 @@ internal fun PaletteContent(
                             Key.DirectionUp -> selected = if (selected <= 0) count - 1 else selected - 1
                             Key.Enter, Key.NumPadEnter -> {
                                 val index = selected.coerceAtLeast(0)
-                                if (searchingTitles) onOpenAnime(results[index].id)
-                                else onNavigate(pages[index].screen)
+                                if (index < pages.size) onNavigate(pages[index].screen)
+                                else onOpenAnime(uniqueResults[index - pages.size].id)
                             }
                             else -> return@onPreviewKeyEvent false
                         }
@@ -188,8 +238,8 @@ internal fun PaletteContent(
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(AniLifeColors.Border))
-        PaletteBody(searchingTitles, caveMode, results, searching, failed, onOpenAnime, onNavigate,
-            selected = selected, onRetry = { attempt++; focus.requestFocus() })
+        PaletteBody(searchingTitles, caveMode, uniqueResults, searching || mangaPending, failed, onOpenAnime, onNavigate,
+            selected = selected, onRetry = { attempt++; focus.requestFocus() }, pages = pages)
     }
 }
 
@@ -204,17 +254,20 @@ internal fun PaletteBody(
     onNavigate: (Screen) -> Unit,
     selected: Int = -1,
     onRetry: () -> Unit = {},
+    pages: List<PalettePage> = if (searchingTitles) emptyList() else palettePages(caveMode, false, "", LocalUiLanguage.current),
 ) {
     Column(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
         Text(
-            uiText(if (searchingTitles) UiText.PALETTE_TITLES else UiText.PALETTE_PAGES),
+            uiText(if (pages.isNotEmpty() && results.isNotEmpty()) UiText.PALETTE_MATCHES
+                else if (searchingTitles && pages.isEmpty()) UiText.PALETTE_TITLES else UiText.PALETTE_PAGES),
             color = AniLifeColors.MutedForeground,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp),
         )
-        if (searchingTitles && (searching || failed || results.isEmpty())) {
+        if (pages.isEmpty() && results.isEmpty()) {
             val message = when {
+                !searchingTitles -> UiText.PALETTE_NO_PAGE
                 searching -> UiText.PALETTE_SEARCHING
                 failed -> UiText.PALETTE_FAILED
                 else -> UiText.PALETTE_EMPTY
@@ -236,25 +289,25 @@ internal fun PaletteBody(
                 listState.scrollToItem(selected)
             }
         }
-        val pages = palettePages(caveMode)
         Box(Modifier.fillMaxWidth()) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxWidth()) {
-                val count = if (searchingTitles) results.size else pages.size
-                items(count, key = { if (searchingTitles) results[it].id else pages[it].label.name }) { index ->
+                val count = pages.size + results.size
+                items(count, key = { if (it < pages.size) "page:$it" else results[it - pages.size].id }) { index ->
+                    val isTitle = index >= pages.size
                     val active = selected == index
                     Row(
                         Modifier.fillMaxWidth()
                             .background(if (active) AniLifeColors.Primary.copy(alpha = 0.16f) else Color.Transparent)
                             .selectable(selected = active) {
-                                if (searchingTitles) onOpenAnime(results[index].id)
+                                if (isTitle) onOpenAnime(results[index - pages.size].id)
                                 else onNavigate(pages[index].screen)
                             }
-                            .padding(horizontal = 16.dp, vertical = if (searchingTitles) 8.dp else 11.dp),
+                            .padding(horizontal = 16.dp, vertical = if (isTitle) 8.dp else 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        if (searchingTitles) {
-                            val anime = results[index]
+                        if (isTitle) {
+                            val anime = results[index - pages.size]
                             RemoteImage(url = anime.cover, contentDescription = null,
                                 modifier = Modifier.size(width = 30.dp, height = 42.dp).clip(RoundedCornerShape(5.dp)))
                             Column(Modifier.weight(1f)) {
@@ -267,7 +320,11 @@ internal fun PaletteBody(
                             val page = pages[index]
                             Icon(page.icon, contentDescription = null, tint = AniLifeColors.MutedForeground,
                                 modifier = Modifier.size(17.dp))
-                            Text(uiText(page.label), color = AniLifeColors.Foreground, fontSize = 14.sp)
+                            Column(Modifier.weight(1f)) {
+                                Text(page.title ?: uiText(page.label), color = AniLifeColors.Foreground, fontSize = 14.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (page.title != null) Text(uiText(page.label), color = AniLifeColors.MutedForeground, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -277,9 +334,42 @@ internal fun PaletteBody(
     }
 }
 
-private fun palettePages(caveMode: Boolean) = if (caveMode) CAVE_PAGES else PALETTE_PAGES
+internal fun palettePages(
+    caveMode: Boolean, mangaEnabled: Boolean, query: String, language: me.enivzoy.anilife.app.ui.UiLanguage,
+    novelsEnabled: Boolean = false,
+): List<PalettePage> {
+    val pages = when {
+        caveMode -> CAVE_PAGES
+        mangaEnabled -> PALETTE_PAGES.dropLast(1) + MANGA_PAGES + PALETTE_PAGES.last()
+        else -> PALETTE_PAGES
+    } + if (novelsEnabled && !caveMode) listOf(PalettePage(UiText.NOVELS, Icons.AutoMirrored.Rounded.MenuBook, Screen.Novels)) else emptyList()
+    val needle = query.trim().removePrefix(">").trim()
+    if (needle.isEmpty()) return pages
+    return pages.filter { page ->
+        page.label.inLanguage(language).contains(needle, ignoreCase = true) ||
+            page.label.english.contains(needle, ignoreCase = true)
+    }.sortedByDescending { it.label.inLanguage(language).startsWith(needle, ignoreCase = true) }
+}
 
-private data class PalettePage(val label: UiText, val icon: ImageVector, val screen: Screen)
+private val MANGA_PAGES = listOf(
+    PalettePage(UiText.MANGA_LIBRARY, Icons.AutoMirrored.Rounded.MenuBook, Screen.MangaLibrary()),
+    PalettePage(UiText.MANGA_EXTENSIONS, Icons.Rounded.Extension, Screen.MangaProviders),
+)
+
+internal data class PalettePage(val label: UiText, val icon: ImageVector, val screen: Screen, val title: String? = null)
+
+internal fun localDestinations(
+    saved: List<AnimeCard>, downloaded: List<AnimeCard>, books: List<me.enivzoy.anilife.app.data.MangaEntry>, strict: Boolean,
+): List<PalettePage> = buildList {
+    val seen = hashSetOf<Long>()
+    fun offer(card: AnimeCard, label: UiText, icon: ImageVector) {
+        if (card.isAdult || (strict && card.genres.any { it.equals("Ecchi", true) }) || !seen.add(card.id)) return
+        add(PalettePage(label, icon, Screen.Detail(card.id), card.title))
+    }
+    downloaded.forEach { offer(it, UiText.DOWNLOADS, Icons.Rounded.Download) }
+    saved.forEach { offer(it, UiText.LIBRARY, Icons.Rounded.VideoLibrary) }
+    books.forEach { add(PalettePage(UiText.MANGA_LIBRARY, Icons.AutoMirrored.Rounded.MenuBook, Screen.MangaLibrary(it.key), it.title)) }
+}
 
 private val PALETTE_PAGES = listOf(
     PalettePage(UiText.HOME, Icons.Rounded.Home, Screen.Home),

@@ -3,6 +3,8 @@ package me.enivzoy.anilife.app.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import me.enivzoy.anilife.app.player.TimelinePreview
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
@@ -90,9 +93,13 @@ internal fun PlayerControlsScaffold(
     onForward: () -> Unit,
     onNext: () -> Unit,
     onSeek: (Double) -> Unit,
-    topRight: @Composable RowScope.() -> Unit = {},
     bottomLeftActions: @Composable RowScope.(showLabels: Boolean) -> Unit = {},
     bottomActions: @Composable RowScope.(showLabels: Boolean) -> Unit = {},
+    previews: TimelinePreview? = null,
+    bufferedSeconds: Double = 0.0,
+    controlLayout: String = "classic",
+    onScrubbing: (Boolean) -> Unit = {},
+    seekSession: String? = null,
 ) {
     var now by remember { mutableStateOf(LocalTime.now()) }
     var scrubPosition by remember { mutableStateOf<Double?>(null) }
@@ -110,11 +117,13 @@ internal fun PlayerControlsScaffold(
 
     PlayerChromeBox(Modifier.fillMaxSize()) {
         val metrics = playerLayoutMetrics(maxWidth.value.toInt(), maxHeight.value.toInt())
-        val showActionLabels = metrics.showPillLabels
-        val centerGap = metrics.centerGap
-        val sideButton = metrics.sideButtonSize
-        val sideGlyph = metrics.sideGlyphSize
-        val playButton = metrics.playButtonSize
+        val compact = controlLayout == "compact" || maxHeight < 400.dp
+        val docked = controlLayout == "bottom" && maxHeight >= 400.dp
+        val showActionLabels = metrics.showPillLabels && !compact && maxWidth >= 1090.dp
+        val centerGap = if (compact || docked) 8.dp else metrics.centerGap
+        val sideButton = if (compact || docked) 40.dp else metrics.sideButtonSize
+        val sideGlyph = if (compact || docked) 17.dp else metrics.sideGlyphSize
+        val playButton = if (compact || docked) 52.dp else metrics.playButtonSize
         Box(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().height(150.dp)
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.76f), Color.Transparent))),
@@ -154,23 +163,22 @@ internal fun PlayerControlsScaffold(
                     )
                 }
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    endsAt?.let { "${now.format(HHMM_FORMATTER)} · Ends at $it" }
-                        ?: now.format(HHMM_FORMATTER),
-                    Modifier.clip(RoundedCornerShape(9.dp)).background(Color.Black.copy(alpha = 0.48f))
-                        .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(9.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontSize = 11.sp,
-                    lineHeight = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), content = topRight)
-            }
+            Text(
+                endsAt?.let { "${now.format(HHMM_FORMATTER)} · Ends at $it" }
+                    ?: now.format(HHMM_FORMATTER),
+                Modifier.clip(RoundedCornerShape(9.dp)).background(Color.Black.copy(alpha = 0.48f))
+                    .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(9.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+                color = Color.White.copy(alpha = 0.88f),
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
         }
 
         Row(
-            Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = metrics.horizontalPadding),
+            Modifier.align(if (docked) Alignment.BottomCenter else Alignment.Center)
+                .padding(bottom = if (docked) 152.dp else 0.dp)
+                .fillMaxWidth().padding(horizontal = metrics.horizontalPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(centerGap, Alignment.CenterHorizontally),
         ) {
@@ -195,7 +203,7 @@ internal fun PlayerControlsScaffold(
                     if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = null,
                     tint = Color.White.copy(alpha = if (canControl) 1f else 0.35f),
-                    modifier = Modifier.size(metrics.playGlyphSize),
+                    modifier = Modifier.size(if (compact || docked) 24.dp else metrics.playGlyphSize),
                 )
             }
             TransportButton("Forward ten seconds", enabled = canControl, onClick = onForward, size = sideButton) {
@@ -221,15 +229,22 @@ internal fun PlayerControlsScaffold(
                 .padding(start = metrics.horizontalPadding, end = metrics.horizontalPadding, top = metrics.barTopPadding, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(if (metrics.compactHeight) 2.dp else 5.dp),
         ) {
-            PlayerSeekBar(
-                positionSeconds,
-                durationSeconds,
-                onSeek,
-                trackHeight = metrics.seekTrackHeight,
-                touchHeight = metrics.seekTouchHeight,
-                enabled = canControl,
-                onScrubChange = { scrubPosition = it },
-            )
+            androidx.compose.runtime.key(seekSession) {
+                PlayerSeekBar(
+                    positionSeconds,
+                    durationSeconds,
+                    onSeek,
+                    trackHeight = metrics.seekTrackHeight,
+                    touchHeight = metrics.seekTouchHeight,
+                    enabled = canControl,
+                    onScrubChange = {
+                        if ((it != null) != (scrubPosition != null)) onScrubbing(it != null)
+                        scrubPosition = it
+                    },
+                    previews = previews,
+                    bufferedSeconds = bufferedSeconds,
+                )
+            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TimePill(formatPlayerTime(shownPosition), metrics.timeTextSize)
                 Spacer(Modifier.weight(1f))
@@ -241,9 +256,9 @@ internal fun PlayerControlsScaffold(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, content = { bottomLeftActions(showActionLabels) })
-                Spacer(Modifier.weight(1f))
                 Row(
-                    horizontalArrangement = if (showActionLabels) Arrangement.spacedBy(4.dp) else Arrangement.spacedBy(0.dp),
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(if (showActionLabels) 4.dp else 0.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                     content = { bottomActions(showActionLabels) },
                 )

@@ -2,7 +2,6 @@ package me.enivzoy.anilife.app.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -49,9 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -204,7 +200,7 @@ internal fun AccountLibrary(
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     var busyEntry by remember { mutableStateOf<Long?>(null) }
-    var statusFilter by remember { mutableStateOf<AniListListStatus?>(null) }
+    var statusFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<AniListListStatus?>(null) }
     val counts = remember(entries) { entries.groupingBy { it.status }.eachCount() }
     val activeFilter = statusFilter?.takeIf { it in counts }
     LaunchedEffect(statusFilter, activeFilter, syncing) {
@@ -285,37 +281,23 @@ internal fun AccountLibrary(
                 ) {
                     items(filteredEntries, key = { "${it.provider.name}-${it.entryId}" }) { entry ->
                         var showEditor by remember(entry.entryId) { mutableStateOf(false) }
-                        Box(
-                            Modifier.pointerInput(entry.entryId) {
-                                // Right-click opens the entry editor; primary clicks stay with the card.
-                                awaitEachGesture {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.buttons.isSecondaryPressed) {
-                                        showEditor = true
-                                        do {
-                                            val follow = awaitPointerEvent(PointerEventPass.Initial)
-                                        } while (follow.changes.any { it.pressed })
+                        AnimePosterCard(
+                            anime = entry.anime,
+                            onEditEntry = { showEditor = true },
+                            onClick = {
+                                if (entry.anime.id > 0L) {
+                                    onOpen(entry.anime.id)
+                                } else {
+                                    scope.launch {
+                                        val resolved = TrackingAccount.anilistIdFor(entry)
+                                        if (resolved != null) onOpen(resolved)
+                                        else error = "Couldn't find ${entry.anime.title} on AniList."
                                     }
                                 }
                             },
-                        ) {
-                            AnimePosterCard(
-                                anime = entry.anime,
-                                onClick = {
-                                    if (entry.anime.id > 0L) {
-                                        onOpen(entry.anime.id)
-                                    } else {
-                                        scope.launch {
-                                            val resolved = TrackingAccount.anilistIdFor(entry)
-                                            if (resolved != null) onOpen(resolved)
-                                            else error = "Couldn't find ${entry.anime.title} on AniList."
-                                        }
-                                    }
-                                },
-                                width = null,
-                                upscaled = entry.anime.id in upscaledIds,
-                            )
-                        }
+                            width = null,
+                            upscaled = entry.anime.id in upscaledIds,
+                        )
                         if (showEditor) {
                             ListEntryEditorDialog(
                                 entry = entry.toEditorEntry(),

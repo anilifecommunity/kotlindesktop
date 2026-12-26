@@ -104,16 +104,19 @@ internal class WasmAnimeProviders(
 ) {
     private val engine: ComponentEngine by lazy { runtime.createComponentEngine() }
 
-    internal fun providerNames(includeAdult: Boolean): List<String> = synchronized(COMPONENT_LOCK) {
+    // One directory snapshot per search. Only recheck the selected file when its probe starts.
+    internal fun providerIndex(includeAdult: Boolean): Map<String, Path> = synchronized(COMPONENT_LOCK) {
         val priority = providerPriority().map { it.lowercase() }
         importedProviders(includeAdult)
-            .map { it.name }
-            .distinct()
-            .sortedBy { name -> priority.indexOf(name.lowercase()).let { if (it < 0) Int.MAX_VALUE else it } }
+            .filter { includeAdult || !isAdultProvider(it) }
+            .distinctBy { it.name.lowercase() }
+            .sortedBy { provider -> priority.indexOf(provider.name.lowercase()).let { if (it < 0) Int.MAX_VALUE else it } }
+            .associate { it.name to it.path }
     }
 
     internal fun sourcesFor(
         providerName: String,
+        path: Path,
         probe: Job,
         title: WasmAnimeTitle,
         episode: Double,
@@ -124,8 +127,9 @@ internal class WasmAnimeProviders(
     ): List<AnimeVideoSource> {
         val provider = synchronized(COMPONENT_LOCK) {
             probe.ensureActive()
-            importedProviders(includeAdult = true)
-                .firstOrNull { it.name.equals(providerName, ignoreCase = true) }
+            if (!ExtensionIndexer.isProviderSystemEnabled || path.parent != files.directory() ||
+                !Files.isRegularFile(path)) return emptyList()
+            loadImported(path)?.takeIf { it.name == providerName }
         } ?: return emptyList()
         ResourceTracker.webViewCreated(title.titles.firstOrNull() ?: "video provider")
         try {
@@ -187,12 +191,16 @@ internal class WasmAnimeProviders(
         }
     }
 
-    private fun loadModule(label: String, bytes: ByteArray, imported: Boolean = false): LoadedProvider {
+    private fun loadModule(path: Path): LoadedProvider {
+        val label = path.fileName.toString()
+        val bytes = Files.readAllBytes(path)
+        require(bytes.size.toLong() in 8..MAX_PROVIDER_MODULE_BYTES)
         val component = engine.compileComponent(bytes, label)
         try {
-            if (imported) rejectUnsafeImports(label, component)
+            // Validate the exact compiled component that will run, before any guest export.
+            rejectUnsafeImports(label, component)
             val info = invokeInfo(component)
-            return LoadedProvider(component, info.first, info.second)
+            return LoadedProvider(path, component, info.first, info.second)
         } catch (failure: Throwable) {
             component.close()
             throw failure
@@ -272,16 +280,19 @@ internal class WasmAnimeProviders(
             importedCache.put(key, stamp to null)?.second?.close()
             return null
         }
-        val validation = validateImported(path)
-        if (validation.state != ImportedProviderState.Ready) {
+        val validation = validationCache[key]?.takeIf { it.first == stamp }?.second
+        if (validation != null && validation.state != ImportedProviderState.Ready) {
             ProviderLog.warn("Could not initialize imported provider ${path.fileName}: ${validation.reason}")
             importedCache.put(key, stamp to null)?.second?.close()
             return null
         }
-        val loaded = runCatching { loadModule(path.fileName.toString(), Files.readAllBytes(path), imported = true) }
+        val loaded = runCatching { loadModule(path) }
             .onFailure { ProviderLog.warn("Could not initialize imported provider ${path.fileName}", it) }
             .getOrNull()
-        if (loaded != null) ProviderLog.info("Initialized imported provider ${path.fileName} as ${loaded.name}")
+        if (loaded != null) {
+            validationCache[key] = stamp to ProviderValidation(ImportedProviderState.Ready)
+            ProviderLog.info("Initialized imported provider ${path.fileName} as ${loaded.name}")
+        }
         importedCache.put(key, stamp to loaded)?.second?.close()
         return loaded
     }
@@ -374,6 +385,7 @@ internal class WasmAnimeProviders(
     }
 
     private inner class LoadedProvider(
+        val path: Path,
         private val component: Component,
         val name: String,
         private val hosts: Set<String>,
@@ -540,7 +552,9 @@ internal class WasmAnimeProviders(
             val httpRequest = builder.method(method, publisher).build()
             val lease = ResourceTracker.networkOpened("provider ${uri.host}")
             val response = try {
-                http.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream())
+                providerRead(method, probe) {
+                    http.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream())
+                }
             } catch (failure: Throwable) {
                 lease.close()
                 throw failure

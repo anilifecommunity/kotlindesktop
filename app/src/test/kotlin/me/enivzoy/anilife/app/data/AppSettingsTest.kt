@@ -12,6 +12,23 @@ import xyz.orbitary.perigee.activity.ActivityType
 
 class AppSettingsTest {
     @Test
+    fun spoilerProtectionIsOptInAndPersists() {
+        val root = Files.createTempDirectory("AniLife-spoiler-settings")
+        try {
+            val file = root.resolve("settings.properties").toFile()
+            file.writeText("audio=dub\n")
+            val store = AppSettingsStore(file)
+            assertFalse(store.settings.value.spoilerProtection)
+            store.update { it.copy(spoilerProtection = true) }
+            val restored = AppSettingsStore(file).settings.value
+            assertTrue(restored.spoilerProtection)
+            assertEquals("dub", restored.audio)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun notificationPreferencesPreserveDefaultsAndPersist() {
         val root = Files.createTempDirectory("AniLife-notification-settings")
         try {
@@ -128,8 +145,10 @@ class AppSettingsTest {
         val root = Files.createTempDirectory("AniLife-settings-candidate")
         try {
             val file = root.resolve("settings.properties").toFile()
-            AppSettingsStore(file).update { it.copy(updateChannel = UpdateChannel.CANDIDATE) }
-            assertEquals(UpdateChannel.CANDIDATE, AppSettingsStore(file).settings.value.updateChannel)
+            AppSettingsStore(file).update { it.copy(updateChannel = UpdateChannel.CANDIDATE, skippedUpdateVersion = "1.2.0-HOTFIX") }
+            val restored = AppSettingsStore(file).settings.value
+            assertEquals(UpdateChannel.CANDIDATE, restored.updateChannel)
+            assertEquals("1.2.0-HOTFIX", restored.skippedUpdateVersion)
         } finally {
             root.toFile().deleteRecursively()
         }
@@ -187,6 +206,9 @@ class AppSettingsTest {
             store.update {
                 it.copy(
                     themeMode = "LIQUID_GLASS",
+                    backgroundMode = BackgroundMode.STILL,
+                    auroraSpeed = 1.5f,
+                    auroraIntensity = .75f,
                     smoothScrolling = false,
                     scrollbarVisibility = "ALWAYS",
                     scrollAnimationDuration = "LONG",
@@ -199,6 +221,14 @@ class AppSettingsTest {
 
             val persisted = AppSettingsStore(file).settings.value
             assertEquals("LIQUID_GLASS", persisted.themeMode)
+            assertEquals(BackgroundMode.STILL, persisted.backgroundMode)
+            assertEquals(1.5f, persisted.auroraSpeed)
+            assertEquals(.75f, persisted.auroraIntensity)
+            store.update { it.copy(auroraSpeed = Float.NaN, auroraIntensity = 8f) }
+            assertEquals(1f, store.settings.value.auroraSpeed)
+            assertEquals(1.5f, store.settings.value.auroraIntensity)
+            assertEquals(BackgroundMode.AURORA, BackgroundMode.parse("UNKNOWN"))
+            assertEquals(BackgroundMode.AURORA, BackgroundMode.parse(null))
             assertEquals(false, persisted.smoothScrolling)
             assertEquals("ALWAYS", persisted.scrollbarVisibility)
             assertEquals("LONG", persisted.scrollAnimationDuration)

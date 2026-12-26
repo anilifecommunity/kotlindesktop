@@ -5,7 +5,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -41,6 +40,8 @@ import me.enivzoy.anilife.app.ui.GlassHost
 import me.enivzoy.anilife.app.ui.GlassShowcase
 import me.enivzoy.anilife.app.ui.ProvideHighRefresh
 import me.enivzoy.anilife.app.ui.FrameProbe
+import me.enivzoy.anilife.app.ui.ErrorPanel
+import me.enivzoy.anilife.app.ui.LoadState
 import me.enivzoy.anilife.app.data.AppSettingsStore
 import me.enivzoy.anilife.app.data.AppSettings
 import me.enivzoy.anilife.app.data.NetworkSettingsController
@@ -81,10 +82,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import java.util.Properties
 
-private val logger = KotlinLogging.logger {}
+private val logger by lazy { KotlinLogging.logger {} }
 
 internal fun forwardedJvmProperties(properties: Properties): List<String> =
     properties.stringPropertyNames()
@@ -124,12 +128,24 @@ fun main() {
     // Install this before opening stores or migrating data so an early failure is logged and
     // reported instead of dying silently.
     installFatalExceptionHandler()
+    // A configured installation can start the managed JVM before opening any stores.
+    if (relaunchWithSetupJre { instance?.close() }) return
     runCatching { DiagnosticsPaths.ensure() }
-    val splash = showStartupSplash()
     try {
-        PortableUserDataMigration.migrate()
-        if (roaming != null && local != null) {
-            migrateMachineData(File(roaming, "AniLife").toPath(), File(local, "AniLife").toPath())
+        scheduleMigrationSplash().use {
+            PortableUserDataMigration.migrate()
+            if (roaming != null && local != null) {
+                migrateMachineData(File(roaming, "AniLife").toPath(), File(local, "AniLife").toPath())
+            }
+            // A locked legacy binary must not prevent the app from using its current runtime.
+            runCatching {
+                migrateLegacyDependencyDirectory(
+                    legacyDependencyDirectory(roaming, File(System.getProperty("user.home"))),
+                    dependencyDirectory(),
+                )
+            }.onFailure { failure ->
+                logger.warn(failure) { "Legacy dependency migration skipped; continuing with the new runtime directory." }
+            }
         }
     } catch (failure: IOException) {
         instance?.close()
@@ -141,16 +157,16 @@ fun main() {
             javax.swing.JOptionPane.ERROR_MESSAGE,
         )
         return
-    } finally {
-        EventQueue.invokeLater { runCatching { splash?.dispose() } }
     }
+    // Migration can install the managed JRE. Hand off before loading settings, logging
+    // the session or starting network services in a JVM that is about to exit.
+    if (relaunchWithSetupJre { instance?.close() }) return
     val settingsStore = AppSettingsStore()
     val startupSettings = settingsStore.settings.value
     configureUiRenderer(startupSettings.softwareUiRendering, System.getProperties(), System.getenv("SKIKO_RENDER_API"))
     NetworkSettingsController.prepare(startupSettings)
     DiagnosticLogging.syncWith(settingsStore.settings.value)
-    DiagnosticLogging.logSessionContext(settingsStore.settings.value, Updater.currentVersion())
-    runCatching { DiagnosticsPaths.ensure() }
+    if (DiagnosticLogging.active) DiagnosticLogging.logSessionContext(startupSettings, Updater.currentVersion())
     try {
         DirectMediaDownloader.ensureDownloadDirectory()
     } catch (failure: IOException) {
@@ -164,39 +180,31 @@ fun main() {
         )
         return
     }
-    // Moving legacy binaries is best-effort: a locked DLL or a cross-volume copy must not make
-    // every future launch fail before the window exists.
-    val dependencySplash = showStartupSplash()
-    try {
-        runCatching {
-            migrateLegacyDependencyDirectory(
-                legacyDependencyDirectory(
-                    System.getenv("APPDATA")?.takeIf(String::isNotBlank)?.let(::File),
-                    File(System.getProperty("user.home")),
-                ),
-                dependencyDirectory(),
-            )
-        }.onFailure { failure ->
-            logger.warn(failure) { "Legacy dependency migration skipped; continuing with the new runtime directory." }
-        }
-    } finally {
-        EventQueue.invokeLater { runCatching { dependencySplash?.dispose() } }
-    }
     // The managed copy is only a default: an explicit -DAniLife.mpv.library always wins.
     if (System.getProperty("AniLife.mpv.library").isNullOrBlank()) {
         File(dependencyDirectory(), "mpv/libmpv-2.dll").takeIf(File::isFile)?.let {
             System.setProperty("AniLife.mpv.library", it.absolutePath)
         }
     }
-    if (relaunchWithSetupJre { instance?.close() }) return
     instance?.let { acquired -> Runtime.getRuntime().addShutdownHook(Thread { acquired.close() }) }
     val windowStateStore = WindowStateStore()
     val savedWindow = windowStateStore.read()
-    ExtensionIndexer.start()
+    Runtime.getRuntime().addShutdownHook(Thread({
+        try {
+            ExtensionIndexer.shutdown()
+        } finally {
+            me.enivzoy.anilife.app.data.TurboDownloadEngine.shutdown()
+        }
+    }, "anilife-runtime-stop"))
+    val setupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val dependencyManager = DependencyManager(setupScope, dependencyDirectory())
+    val startup = DesktopStartup(setupScope, settingsStore, dependencyManager, skipSetup(), showcaseRequested())
     application {
-    val setupScope = rememberCoroutineScope()
-    val dependencyManager = remember { DependencyManager(setupScope, dependencyDirectory()) }
+    DisposableEffect(setupScope) { onDispose { setupScope.cancel() } }
     val appSettings by settingsStore.settings.collectAsState()
+    LaunchedEffect(appSettings.offlineMode) {
+        if (!appSettings.offlineMode) ExtensionIndexer.start()
+    }
     var dopaminePopup by remember { mutableStateOf<DopaminePopupState?>(null) }
     LaunchedEffect(appSettings.effectiveDiagnosticsEnabled) {
         DiagnosticLogging.syncWith(appSettings)
@@ -215,9 +223,6 @@ fun main() {
                 NetworkSettingsController.apply(current)
             }
         }
-    }
-    LaunchedEffect(Unit) {
-        StreakConfigManager.ensureLoaded()
     }
     LaunchedEffect(Unit) {
         val today = SecureTime.today()
@@ -241,7 +246,8 @@ fun main() {
             }
         }
         if (before.dopamineEnabled && update.newDay) {
-            StreakConfigManager.ensureLoaded()
+            // Only the new-day popup needs the remote tier config and artwork.
+            if (!before.offlineMode) StreakConfigManager.ensureLoaded(update.current)
             dopaminePopup = DopaminePopupState(
                 streak = update.current,
                 longest = update.longest,
@@ -264,6 +270,7 @@ fun main() {
     // Keep the main composition (and its playback engine) alive, but remove the
     // full-size frame from the taskbar while the independent PiP window is visible.
     val playerWindow = remember { PlayerWindowState() }
+    var ambientMotion by remember { mutableStateOf(false) }
     val previousPlacement = remember { androidx.compose.runtime.mutableStateOf(state.placement) }
     val windowedBounds = remember { androidx.compose.runtime.mutableStateOf<Rectangle?>(null) }
     val windowedWorkArea = remember { androidx.compose.runtime.mutableStateOf<Rectangle?>(null) }
@@ -323,12 +330,23 @@ fun main() {
             }
         },
         title = "AniLife",
-        visible = !playerWindow.pipMode.value,
-        onPreviewKeyEvent = playerWindow.keys::preview,
+        visible = playerWindow.mainVisible,
+        onPreviewKeyEvent = playerWindow::previewMain,
         state = state,
         icon = icon,
     ) {
         FrameProbe()
+        var showing by remember(window) { mutableStateOf(window.isVisible) }
+        DisposableEffect(window) {
+            val listener = object : java.awt.event.ComponentAdapter() {
+                override fun componentHidden(e: java.awt.event.ComponentEvent) { showing = false }
+                override fun componentShown(e: java.awt.event.ComponentEvent) { showing = true }
+            }
+            window.addComponentListener(listener)
+            showing = window.isVisible
+            onDispose { window.removeComponentListener(listener) }
+        }
+        val inactive = state.isMinimized || !showing || playerWindow.pipMode.value
         DisposableEffect(window) {
             val handle = MainWindowHandle(window, playerWindow)
             mainWindow = handle
@@ -375,37 +393,26 @@ fun main() {
             applyDarkTitleBar(window)
         }
         AniLifeTheme(appSettings) {
-            GlassHost {
+            GlassHost(animate = ambientMotion && !inactive) {
                 ProvideHighRefresh(
-                    enabled = appSettings.highRefreshRateUi,
-                    reducedMotion = appSettings.reducedMotion,
+                    enabled = appSettings.highRefreshRateUi && !appSettings.performanceMode && !inactive,
+                    reducedMotion = appSettings.reducedMotion || appSettings.performanceMode || inactive,
                 ) {
-                    var setupComplete by remember { mutableStateOf<Boolean?>(null) }
-                    LaunchedEffect(dependencyManager) {
-                        setupComplete = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            dependencyManager.configurePaths()
-                            dependencyManager.isSetupComplete() || skipSetup()
-                        }
-                    }
-                    if (setupComplete == null) {
+                    val result = startup.state.collectAsState().value
+                    val target = (result as? LoadState.Ready)?.value
+                    if (target is StartupTarget.Setup) {
+                        SetupScreen(manager = dependencyManager, onContinue = startup::retry)
+                    } else if (target is StartupTarget.Showcase) {
+                        GlassShowcase()
+                    } else if (result is LoadState.Loading) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             androidx.compose.material3.CircularProgressIndicator()
                         }
-                    } else if (setupComplete == false) {
-                        SetupScreen(
-                            manager = dependencyManager,
-                            onContinue = {
-                                setupScope.launch {
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        dependencyManager.configurePaths()
-                                    }
-                                    setupComplete = true
-                                }
-                            },
-                        )
-                    } else if (showcaseRequested()) {
-                        GlassShowcase()
-                    } else AniLifeApp(settingsStore = settingsStore, onPlayerFullscreen = { fullscreen ->
+                    } else if (result is LoadState.Failed) {
+                        ErrorPanel(result.message, onRetry = startup::retry)
+                    } else if (target is StartupTarget.Home) androidx.compose.runtime.CompositionLocalProvider(
+                        LocalWindowInactive provides inactive,
+                    ) { AniLifeApp(settingsStore = settingsStore, stores = target.stores, onPlayerFullscreen = { fullscreen ->
                     val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("windows")
                     if (isWindows) {
                         if (fullscreen && windowedStyle.value == null) {
@@ -486,10 +493,11 @@ fun main() {
                         state.placement = previousPlacement.value.takeUnless { it == WindowPlacement.Fullscreen }
                             ?: WindowPlacement.Floating
                     }
-            }, playerWindow = playerWindow, onExitApplication = ::exitApplication)
-                    }
-                    dopaminePopup?.let { popup ->
-                        DopaminePopup(popup, onDismiss = { dopaminePopup = null })
+            }, playerWindow = playerWindow, onAmbientMotion = { ambientMotion = it }, homeOverlay = {
+                dopaminePopup?.let { popup ->
+                    DopaminePopup(popup, onDismiss = { dopaminePopup = null })
+                }
+            }, onExitApplication = ::exitApplication) }
                     }
                 }
             }
@@ -524,27 +532,29 @@ private fun installFatalExceptionHandler() {
 }
 
 private fun relaunchWithSetupJre(beforeRelaunch: () -> Unit): Boolean {
-    if (System.getProperty("AniLife.usingSetupJre") == "true") return false
-    val launcher = System.getProperty("jpackage.app-path") ?: return false
-    val directory = dependencyDirectory()
+    val command = setupJreCommand(dependencyDirectory(), System.getProperties()) ?: return false
+    beforeRelaunch()
+    ProcessBuilder(command).inheritIO().start()
+    return true
+}
+
+internal fun setupJreCommand(directory: File, properties: Properties): List<String>? {
+    if (properties.getProperty("AniLife.usingSetupJre") == "true") return null
+    val launcher = properties.getProperty("jpackage.app-path") ?: return null
     val java = File(directory, "jre/bin/java.exe")
-    if (!File(directory, "use-jre").isFile || !java.isFile) return false
-    val classpath = System.getProperty("java.class.path")?.takeIf(String::isNotBlank) ?: return false
+    if (!File(directory, "use-jre").isFile || !java.isFile) return null
+    val classpath = properties.getProperty("java.class.path")?.takeIf(String::isNotBlank) ?: return null
     val appDir = File(launcher).parentFile.resolve("app")
-    val forwarded = forwardedJvmProperties(System.getProperties())
-    val command = buildList {
+    return buildList {
         add(java.absolutePath)
         add("-DAniLife.usingSetupJre=true")
         add("-DAniLife.install.dir=${File(launcher).parentFile.absolutePath}")
-        addAll(forwarded)
+        addAll(forwardedJvmProperties(properties))
         add("-Djava.library.path=${appDir.absolutePath}")
         add("-cp")
         add(classpath)
         add("me.enivzoy.anilife.app.MainKt")
     }
-    beforeRelaunch()
-    ProcessBuilder(command).inheritIO().start()
-    return true
 }
 
 private class MainWindowHandle(val window: java.awt.Window, val playerWindow: PlayerWindowState)
@@ -644,12 +654,13 @@ private fun loadWindowIcon(): BitmapPainter? = AniLifeIcon.load(64)?.let(::Bitma
 private fun awtColor(color: androidx.compose.ui.graphics.Color) =
     Color(color.red, color.green, color.blue)
 
-private fun showStartupSplash(): java.awt.Window? {
-    if (GraphicsEnvironment.isHeadless()) return null
-    return runCatching {
-        var created: java.awt.Window? = null
-        EventQueue.invokeAndWait {
+private fun scheduleMigrationSplash(): AutoCloseable {
+    // Most launches only check migration markers. Avoid constructing Swing windows for those.
+    var splash: java.awt.Window? = null
+    val timer = javax.swing.Timer(400) {
+        if (!GraphicsEnvironment.isHeadless()) runCatching {
             val window = javax.swing.JWindow()
+            splash = window
             val panel = javax.swing.JPanel(java.awt.BorderLayout())
             panel.background = Color(0x0A0F0A)
             val label = javax.swing.JLabel("AniLife", javax.swing.SwingConstants.CENTER)
@@ -661,10 +672,15 @@ private fun showStartupSplash(): java.awt.Window? {
             window.setLocationRelativeTo(null)
             window.isAlwaysOnTop = true
             window.isVisible = true
-            created = window
         }
-        created
-    }.getOrNull()
+    }.apply {
+        isRepeats = false
+        start()
+    }
+    return AutoCloseable {
+        timer.stop()
+        EventQueue.invokeLater { splash?.dispose() }
+    }
 }
 
 private fun applyDarkTitleBar(window: java.awt.Window) {

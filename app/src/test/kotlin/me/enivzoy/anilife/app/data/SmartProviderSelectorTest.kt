@@ -14,6 +14,26 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SmartProviderSelectorTest {
+    @Test
+    fun fixedQualityStartsOnlyTheFirstExactMatchAndKeepsFallbacks() = runBlocking {
+        val emitted = mutableListOf<String>()
+        val firstChecked = CompletableDeferred<Unit>()
+        val result = SmartProviderSelector().select(
+            "1", listOf("first", "second"), false, ProviderSelectionMode.PLAYBACK,
+            rememberHistory = false,
+            onAttempt = { if (it == "first") firstChecked.complete(Unit) },
+            earlyMatch = { me.enivzoy.anilife.app.matchesEarlyResolution(it, "720p") },
+            onSource = { emitted += it.provider },
+        ) { name ->
+            if (name == "first") listOf(source(name)) else {
+                firstChecked.await()
+                listOf(source("low").copy(quality = "480p"), source(name).copy(quality = "720p"))
+            }
+        }
+        assertEquals(listOf("second"), emitted)
+        assertEquals(setOf("1080p", "720p", "480p"), result.map { it.quality }.toSet())
+    }
+
     private fun source(provider: String) = AnimeVideoSource(
         provider = provider,
         server = "server",
@@ -23,6 +43,36 @@ class SmartProviderSelectorTest {
         url = "https://cdn.example/$provider.m3u8",
         headers = emptyMap(),
     )
+
+    @Test
+    fun preloadRacesOnlyTwoEligibleProvidersWithoutChangingTheirHistory() = runBlocking {
+        val root = Files.createTempDirectory("AniLife-selector-preload")
+        try {
+            val store = SeriesProviderPerformanceStore(root.resolve("performance.properties").toFile())
+            store.recordFailure("1", "cooling", false, 10)
+            val before = store.snapshot()
+            val calls = mutableListOf<String>()
+            val result = SmartProviderSelector(store).select(
+                "1", listOf("cooling", "slow", "winner", "spare"), false, ProviderSelectionMode.PRELOAD,
+                lookupTimeoutMs = 1_000L,
+                onBudgetExhausted = { error("Waited for a slow source") },
+            ) {
+                calls += it
+                if (it == "slow") delay(10_000)
+                listOf(source(it))
+            }
+            assertEquals(listOf("slow", "winner"), calls)
+            assertEquals("winner", result.single().provider)
+            val missed = SmartProviderSelector(store).select(
+                "1", listOf("cooling", "empty"), false, ProviderSelectionMode.PRELOAD,
+            ) { calls += it; emptyList() }
+            assertTrue(missed.isEmpty())
+            assertEquals(listOf("slow", "winner", "empty"), calls)
+            assertEquals(before, store.snapshot())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
 
     @Test
     fun aCancelledTransportDoesNotLeaveTheSearchWaitingForAMissingOutcome() = runBlocking {

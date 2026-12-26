@@ -7,8 +7,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import me.enivzoy.anilife.core.diagnostics.ActionBreadcrumbs
 import me.enivzoy.anilife.core.diagnostics.ResourceTracker
 import kotlinx.serialization.json.Json
@@ -16,7 +14,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -174,7 +171,7 @@ private fun primaryLanguageCode(raw: String): String? {
 
 /** Miruro's public catalog API, following the same AniList-id → episode → provider flow as AniLife. */
 class AnimeVideoProviders(
-    private val http: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NORMAL).build(),
+    http: HttpClient? = null,
     private val onSourcesDiscovered: (List<AnimeVideoSource>) -> Unit = {},
     private val manualOnly: Boolean = false,
     private val files: WasmProviderFileStore = WasmProviderFileStore(),
@@ -184,12 +181,30 @@ class AnimeVideoProviders(
     private val maxLookupMillis: Long = Long.MAX_VALUE,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val titleIds = ConcurrentHashMap<Long, String>()
-    private val malEpisodeTitleCache = ConcurrentHashMap<Long, Map<Int, String>>()
-    private data class CachedSources(val sources: List<AnimeVideoSource>, val expiresAt: Long, val attempted: Set<String>)
+    private val http by lazy {
+        http ?: HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NORMAL).build()
+    }
+    private fun <V> catalogCache(limit: Int) = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<Long, V>(limit, .75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, V>?) = size > limit
+        },
+    )
+    private val titleIds = catalogCache<String>(256)
+    private val episodePages = MalEpisodePages { malId, page ->
+        json.parseToJsonElement(getExternalJson(
+            "https://api.jikan.moe/v4/anime/$malId/episodes?page=$page",
+        )) as? JsonObject ?: throw IOException("Invalid episode metadata.")
+    }
+    private data class CachedSources(
+        val sources: List<AnimeVideoSource>,
+        val expiresAt: Long,
+        val attempted: Set<String>,
+        val preloaded: Boolean,
+    )
     private val sourceCache = ConcurrentHashMap<String, CachedSources>()
-    private val requestMutexes = ConcurrentHashMap<String, Mutex>()
-    private val selector = SmartProviderSelector()
+    private val requests = ProviderRequests()
+    private val selector by lazy { SmartProviderSelector() }
     private val wasmProviders by lazy {
         WasmAnimeProviders(
             files = files,
@@ -202,78 +217,53 @@ class AnimeVideoProviders(
     suspend fun hasProviders(): Boolean =
         ExtensionIndexer.isProviderSystemEnabled && files.hasModules()
 
+    internal fun recordPlayback(seriesId: Long, source: AnimeVideoSource, succeeded: Boolean) {
+        if (!manualOnly) SeriesProviderPerformanceStoreInstance.recordPlayback(seriesId, source, succeeded)
+    }
+
+    internal fun orderForPlayback(
+        seriesId: Long, dub: Boolean, language: String?, enabled: List<AnimeVideoSource>,
+    ): List<AnimeVideoSource> {
+        if (manualOnly || enabled.size < 2) return enabled
+        val pinned = serverPreferences().filter { it.pinnedPosition != null }
+        val key = providerAudioKey(seriesId.toString(), dub, language)
+        fun fixed(source: AnimeVideoSource) = pinned.any { it.matches(source) }
+        val free = SeriesProviderPerformanceStoreInstance.orderServers(key, enabled.filterNot(::fixed)).iterator()
+        return enabled.map { if (fixed(it)) it else free.next() }
+    }
+
+    private val episodeCatalog = EpisodeCatalog(::fetchCatalog, ::episodeTitles)
+
+    internal fun episodeCount(detail: me.enivzoy.anilife.core.model.AnimeDetail): Int? =
+        if (manualOnly) detail.episodes else detail.knownEpisodeCount()
+
+    internal fun initialEpisodes(anilistId: Long, knownCount: Int?): List<AnimeEpisode> =
+        if (manualOnly) numberedEpisodes((knownCount ?: 1).coerceIn(1, MAX_FALLBACK_EPISODES))
+        else episodeCatalog.cached(anilistId) ?: numberedEpisodes(knownCount)
+
+    private suspend fun fetchCatalog(anilistId: Long): List<AnimeEpisode> = withContext(Dispatchers.IO) {
+        val title = title(anilistId) ?: return@withContext emptyList()
+        val root = json.parseToJsonElement(
+            get("v1/anime/${path(title)}/episodes", mapOf("limit" to MAX_CATALOG_EPISODES.toString())),
+        ) as? JsonObject ?: return@withContext emptyList()
+        parseAnimeEpisodes(root)
+    }
+
     suspend fun episodes(
         anilistId: Long,
         expectedCount: Int? = null,
         malId: Long? = null,
-    ): List<AnimeEpisode> = withContext(Dispatchers.IO) {
-        if (manualOnly) return@withContext (1..(expectedCount ?: 1).coerceIn(1, MAX_FALLBACK_EPISODES)).map { AnimeEpisode(it.toDouble(), null) }
-        val catalogEpisodes = runCatching {
-            val title = title(anilistId) ?: return@runCatching emptyList()
-            val root = json.parseToJsonElement(get("v1/anime/${path(title)}/episodes", mapOf("limit" to MAX_CATALOG_EPISODES.toString()))) as? JsonObject
-                ?: return@runCatching emptyList()
-            parseAnimeEpisodes(root)
-        }.getOrElse { failure ->
-            if (failure is CancellationException) throw failure
-            ProviderLog.warn("Episode catalog unavailable, using the expected episode count", failure)
-            emptyList()
-        }
-        val episodes = catalogEpisodes.ifEmpty {
-            (1..expectedCount.orZero().coerceIn(0, MAX_FALLBACK_EPISODES)).map { AnimeEpisode(it.toDouble(), null) }
-        }
-        val missingTitleNumbers = episodes
-            .filter { it.title.isNullOrBlank() && it.number % 1.0 == 0.0 }
-            .map { it.number.toInt() }
-            .toSet()
-        if (malId == null || missingTitleNumbers.isEmpty()) return@withContext episodes
-
-        val titles = runCatching { episodeTitles(malId, missingTitleNumbers.maxOrNull() ?: return@runCatching emptyMap()) }
-            .onFailure {
-                if (it is CancellationException) throw it
-                ProviderLog.warn("MyAnimeList episode-title lookup failed", it)
-            }
-            .getOrDefault(emptyMap())
-        episodes.map { episode ->
-            if (episode.title.isNullOrBlank() && episode.number % 1.0 == 0.0) {
-                episode.copy(title = titles[episode.number.toInt()])
-            } else {
-                episode
-            }
-        }
+        onNumbers: (List<AnimeEpisode>) -> Unit = {},
+    ): List<AnimeEpisode> {
+        if (manualOnly) return initialEpisodes(anilistId, expectedCount)
+        return episodeCatalog.load(anilistId, expectedCount, malId, onNumbers)
     }
 
-    suspend fun episodeTitles(malId: Long, throughEpisode: Int): Map<Int, String> = withContext(Dispatchers.IO) {
-        runInterruptible { malEpisodeTitles(malId, throughEpisode) }
-    }
+    suspend fun episodeTitles(malId: Long, throughEpisode: Int): Map<Int, String> =
+        episodePages.titles(malId, throughEpisode)
 
-    private fun malEpisodeTitles(malId: Long, throughEpisode: Int): Map<Int, String> {
-        if (throughEpisode !in 1..MAX_CATALOG_EPISODES) return emptyMap()
-        val cached = malEpisodeTitleCache[malId].orEmpty()
-        if ((1..throughEpisode).all(cached::containsKey)) return cached
-
-        val titles = cached.toMutableMap()
-        var page = 1
-        var hasNextPage: Boolean
-        do {
-            val root = json.parseToJsonElement(getExternalJson(
-                "https://api.jikan.moe/v4/anime/$malId/episodes?page=$page",
-            )) as? JsonObject ?: break
-            root.array("data").orEmpty().forEach { item ->
-                val episode = item as? JsonObject ?: return@forEach
-                val number = episode["mal_id"].asInt() ?: return@forEach
-                val title = sequenceOf("title", "title_romanji", "title_japanese")
-                    .mapNotNull { episode.string(it) }
-                    .firstOrNull(String::isNotBlank)
-                if (title != null) titles[number] = title
-            }
-            hasNextPage = (root.obj("pagination")?.get("has_next_page") as? JsonPrimitive)
-                ?.booleanOrNull ?: false
-            page++
-        } while (hasNextPage && page <= (throughEpisode - 1) / MAL_EPISODES_PER_PAGE + 1)
-
-        malEpisodeTitleCache[malId] = titles
-        return titles
-    }
+    suspend fun fillerEpisodes(malId: Long, episode: Int): Set<Double> =
+        if (manualOnly) emptySet() else episodePages.fillers(malId, episode)
 
     private fun getExternalJson(url: String): String {
         try {
@@ -326,6 +316,7 @@ class AnimeVideoProviders(
         fallbackLanguage: String? = null,
         onProgress: (attempt: Int, total: Int) -> Unit = { _, _ -> },
         onPlayable: (AnimeVideoSource) -> Unit = {},
+        earlyMatch: (AnimeVideoSource) -> Boolean = { true },
         findMore: Boolean = false,
         onRemaining: (Int) -> Unit = {},
         onProviderFailures: (Int) -> Unit = {},
@@ -333,51 +324,67 @@ class AnimeVideoProviders(
         downloadExclusions: DownloadSourceExclusions = DownloadSourceExclusions(),
     ): List<AnimeVideoSource> = withContext(Dispatchers.IO) {
         val reload = refresh || (mode == ProviderSelectionMode.DOWNLOAD && downloadExclusions.needsRefresh)
+        val historyKey = providerAudioKey(anilistId.toString(), dub, language)
+        val rememberHistory = !manualOnly && !adult
+        val hasPins = serverPreferences().any { it.enabled && it.pinnedPosition != null }
         // Find More must continue from the providers already tried by autoplay.
         val cacheMode = if (mode == ProviderSelectionMode.DOWNLOAD) mode else ProviderSelectionMode.PLAYBACK
         val cacheKey = "$anilistId|$episode|$dub|$adult|$cacheMode|${language.orEmpty()}|${fallbackLanguage.orEmpty()}|${malId ?: 0}|${titles.distinct().joinToString("\u0001")}"
-        val mutex = requestMutexes.computeIfAbsent("$anilistId|$episode|$dub|$adult|${malId ?: 0}") { Mutex() }
-        mutex.withLock {
+        requests.withLock("$anilistId|$episode|$dub|$adult|${malId ?: 0}") {
+            if (!ExtensionIndexer.isProviderSystemEnabled) {
+                onRemaining(0)
+                return@withLock emptyList()
+            }
             if (reload) sourceCache.remove(cacheKey)
             val cached = sourceCache[cacheKey]
             val fresh = cached?.takeIf { it.expiresAt > System.currentTimeMillis() }
-            val cachedEnabled = fresh?.sources?.any { source ->
-                matchesRequestedAudio(source, dub) &&
+            fun eligible(source: AnimeVideoSource): Boolean =
+                isLikelyPlayableStream(source) &&
+                    matchesRequestedAudio(source, dub) &&
                     (mode != ProviderSelectionMode.DOWNLOAD || downloadExclusions.accepts(source)) &&
                     serverPreferences().none { !it.enabled && it.matches(source) }
-            } == true
-            if (!reload && !findMore && fresh != null && cachedEnabled) return@withLock fresh.sources
-            val continueSearch = findMore || (fresh != null && !cachedEnabled)
-            val attempted = if (continueSearch) cached?.attempted.orEmpty().toMutableSet() else mutableSetOf()
+            val cachedEnabled = fresh?.sources?.any(::eligible) == true
+            if (!reload && !findMore && fresh != null && cachedEnabled) {
+                if (fresh.preloaded && mode != ProviderSelectionMode.PRELOAD) {
+                    onSourcesDiscovered(fresh.sources)
+                    sourceCache.replace(cacheKey, fresh, fresh.copy(preloaded = false))
+                }
+                return@withLock if (rememberHistory) orderForPlayback(anilistId, dub, language, fresh.sources)
+                    else fresh.sources
+            }
+            val continueSearch = findMore || (fresh != null && fresh.sources.isNotEmpty() && !cachedEnabled)
+            val attempted = if (continueSearch) fresh?.attempted.orEmpty().toMutableSet() else mutableSetOf()
             val previousSources = if (continueSearch) fresh?.sources.orEmpty() else emptyList()
             val startedAt = System.nanoTime()
             ActionBreadcrumbs.record("Resolving stream URL for episode: $episode")
             val title = WasmAnimeTitle(anilistId, malId, titles.filter(String::isNotBlank).distinct())
-            val names = try {
-                wasmProviders.providerNames(adult)
+            val index = try {
+                wasmProviders.providerIndex(adult)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 ProviderLog.warn("Could not list WebAssembly providers episode=$episode dub=$dub", failure)
                 throw IllegalStateException("Could not list video providers.", failure)
             }
+            val names = index.keys.toList()
             var completed = 0
             var failed = 0
             var budgetExhausted = false
             val selected = try {
                 selector.select(
-                    seriesId = anilistId.toString(),
+                    seriesId = historyKey,
+                    rememberHistory = rememberHistory,
                     providers = names.filterNot { it.lowercase() in attempted },
                     isNsfw = adult,
                     preferAdultProviders = preferAdultProviders,
-                    mode = mode,
+                    mode = if (hasPins && mode == ProviderSelectionMode.AUTOPLAY) ProviderSelectionMode.PLAYBACK else mode,
                     onProgress = onProgress,
-                    onSource = onPlayable,
-                    acceptSource = { source ->
-                        isLikelyPlayableStream(source) && matchesRequestedAudio(source, dub) &&
-                            (mode != ProviderSelectionMode.DOWNLOAD || downloadExclusions.accepts(source)) &&
-                            serverPreferences().none { !it.enabled && it.matches(source) }
+                    onSource = { source ->
+                        // Let the final selection apply explicit pins before opening a player.
+                        if (!hasPins) onPlayable(source)
                     },
+                    acceptSource = ::eligible,
+                    earlyMatch = earlyMatch,
                     onAttempt = { attempted += it.lowercase(); completed++ },
                     onFailure = { failed++ },
                     onBudgetExhausted = { budgetExhausted = true },
@@ -388,6 +395,7 @@ class AnimeVideoProviders(
                     runInterruptible(Dispatchers.IO) {
                         wasmProviders.sourcesFor(
                             providerName = provider,
+                            path = index.getValue(provider),
                             probe = probe,
                             title = title,
                             episode = episode,
@@ -417,7 +425,9 @@ class AnimeVideoProviders(
                 }, language, fallbackLanguage,
             )
             onRemaining(names.count { (adult || !isNsfwProviderName(it)) && it.lowercase() !in attempted })
-            onSourcesDiscovered(combined)
+            val preloading = mode == ProviderSelectionMode.PRELOAD
+            if (preloading && combined.none(::eligible)) return@withLock emptyList()
+            if (!preloading) onSourcesDiscovered(combined)
             val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
             logger.info { "stream lookup completed episode=$episode dub=$dub servers=${combined.size} elapsedMs=$elapsedMs" }
             ProviderLog.info("Lookup completed episode=$episode dub=$dub merged=${combined.size} elapsedMs=$elapsedMs")
@@ -426,7 +436,7 @@ class AnimeVideoProviders(
             if (sourceCache.size >= MAX_SOURCE_CACHE_ENTRIES && !sourceCache.containsKey(cacheKey)) {
                 sourceCache.entries.minByOrNull { it.value.expiresAt }?.let { sourceCache.remove(it.key) }
             }
-            sourceCache[cacheKey] = CachedSources(combined, System.currentTimeMillis() + SOURCE_CACHE_TTL_MS, attempted)
+            sourceCache[cacheKey] = CachedSources(combined, System.currentTimeMillis() + SOURCE_CACHE_TTL_MS, attempted, preloading)
             combined
         }
     }
@@ -444,7 +454,7 @@ class AnimeVideoProviders(
             try {
                 val suffix = query.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }.let { if (it.isEmpty()) "" else "?$it" }
                 val request = HttpRequest.newBuilder(URI.create("$origin/api/$path$suffix"))
-                    .timeout(Duration.ofSeconds(22))
+                    .timeout(Duration.ofSeconds(4))
                     .header("User-Agent", USER_AGENT)
                     .header("Referer", "$origin/")
                     .header("Sec-Fetch-Site", "same-origin")
@@ -489,8 +499,6 @@ class AnimeVideoProviders(
         else -> "mp4"
     }
 
-    private fun Int?.orZero() = this ?: 0
-
     private fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.obj(name: String): JsonObject? = this[name] as? JsonObject
     private fun JsonObject.array(name: String): JsonArray? = this[name] as? JsonArray
@@ -501,7 +509,6 @@ class AnimeVideoProviders(
         val CATALOG_KEY = "miruro/catalog".toByteArray(Charsets.US_ASCII)
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MAX_FALLBACK_EPISODES = 300
-        const val MAL_EPISODES_PER_PAGE = 100
         const val SOURCE_CACHE_TTL_MS = 60_000L
         const val MAX_SOURCE_CACHE_ENTRIES = 40
     }

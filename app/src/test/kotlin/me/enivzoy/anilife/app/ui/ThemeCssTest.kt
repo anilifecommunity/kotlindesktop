@@ -10,6 +10,34 @@ import kotlin.test.assertTrue
 
 class ThemeCssTest {
     @Test
+    fun editsEffectiveInlineTokenAndPreservesComments() {
+        val css = ":root{--primary:#000;--secondary:#ccc;--primary:#123;} /* --primary: #fff; */"
+        assertEquals(css.replace("--primary:#123;", "--primary: #ABCDEF;"), setToken(css, "primary", "#ABCDEF"))
+    }
+
+    @Test
+    fun typingCoalescesAndNewBranchesDiscardRedo() {
+        val edits = ThemeHistory(2)
+        edits.record("first", true)
+        edits.record("firs", true)
+        edits.endTyping()
+        edits.record("second")
+        assertEquals("second", edits.undo("third"))
+        assertEquals("first", edits.undo("second"))
+        assertEquals(false, edits.canUndo)
+        assertEquals("second", edits.redo("first"))
+        edits.record("second")
+        assertEquals(false, edits.canRedo)
+        edits.record("alternative")
+        assertEquals("alternative", edits.undo("last"))
+        assertEquals("second", edits.undo("alternative"))
+        assertEquals(false, edits.canUndo)
+        edits.clear()
+        assertEquals(false, edits.canRedo)
+        assertEquals(false, edits.canUndo)
+    }
+
+    @Test
     fun secondaryActionsInheritThePresetUnlessExplicitlyOverridden() {
         val mono = ThemeCss.colorPresets.single { it.name == "Mono" }
         val css = ThemeCss.presetStylesheet(mono)

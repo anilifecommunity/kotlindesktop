@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.file.Files
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -15,6 +16,20 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DependencyManagerTest {
+    // configurePaths mutates process-wide properties. Preserve the test runner's
+    // native library selection for subsequent playback integration tests.
+    private val previousPaths = listOf(
+        "AniLife.mpv.library", "AniLife.ffmpeg.dir", "AniLife.jre.home",
+        "AniLife.jre.java", "AniLife.upscaler.dir",
+    ).associateWith { System.getProperty(it) }
+
+    @AfterTest
+    fun restoreRuntimePaths() {
+        previousPaths.forEach { (key, value) ->
+            if (value == null) System.clearProperty(key) else System.setProperty(key, value)
+        }
+    }
+
     @Test
     fun configurePathsDoesNotThrowOnFreshInstall() {
         val dir = Files.createTempDirectory("anilife-fresh-install")
@@ -24,10 +39,6 @@ class DependencyManagerTest {
             DependencyManager(CoroutineScope(Dispatchers.Unconfined), dir.toFile()).configurePaths()
             assertNull(System.getProperty("AniLife.mpv.library"))
         } finally {
-            System.clearProperty("AniLife.mpv.library")
-            System.clearProperty("AniLife.ffmpeg.dir")
-            System.clearProperty("AniLife.jre.home")
-            System.clearProperty("AniLife.upscaler.dir")
             dir.toFile().deleteRecursively()
         }
     }
@@ -47,10 +58,6 @@ class DependencyManagerTest {
             DependencyManager(CoroutineScope(Dispatchers.Unconfined), dir.toFile()).configurePaths()
             assertEquals(userLib.absolutePath, System.getProperty("AniLife.mpv.library"))
         } finally {
-            System.clearProperty("AniLife.mpv.library")
-            System.clearProperty("AniLife.ffmpeg.dir")
-            System.clearProperty("AniLife.jre.home")
-            System.clearProperty("AniLife.upscaler.dir")
             dir.toFile().deleteRecursively()
         }
     }
@@ -66,10 +73,6 @@ class DependencyManagerTest {
             DependencyManager(CoroutineScope(Dispatchers.Unconfined), dir.toFile()).configurePaths()
             assertEquals(managed.toString(), System.getProperty("AniLife.mpv.library"))
         } finally {
-            System.clearProperty("AniLife.mpv.library")
-            System.clearProperty("AniLife.ffmpeg.dir")
-            System.clearProperty("AniLife.jre.home")
-            System.clearProperty("AniLife.upscaler.dir")
             dir.toFile().deleteRecursively()
         }
     }

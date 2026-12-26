@@ -116,6 +116,9 @@ class RemoteImageDecodeTest {
         assertSame(retained, loader.cached(first))
         assertNull(loader.cached(second))
         assertNotNull(loader.cached(third))
+        loader.setBudget(32L * 32 * 4)
+        assertNull(loader.cached(first))
+        assertNotNull(loader.cached(third))
         Unit
     }
 

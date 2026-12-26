@@ -149,6 +149,12 @@ object AniListSync {
         api.profile(auth.accessToken)
     }
 
+    internal suspend fun syncMangaChapter(userId: Long, mangaId: Long, chapter: Int) = mutex.withLock {
+        val (account, auth) = requireConnected()
+        check(account.id == userId)
+        MangaAniList().sync(auth.accessToken, mangaId, chapter)
+    }
+
     suspend fun addToList(anime: AnimeCard, status: AniListListStatus = AniListListStatus.PLANNING) =
         mutex.withLock {
             val (account, auth) = requireConnected()

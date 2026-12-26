@@ -111,23 +111,34 @@ internal fun MangaScreen(
     onBack: () -> Unit,
     onProviders: () -> Unit,
     onReading: ((Instant, DiscordReading?) -> Unit)? = null,
+    fromLibrary: MangaEntry? = null,
 ) {
-    val enabled by ExtensionIndexer.enabled.collectAsState()
+    val indexEnabled by ExtensionIndexer.enabled.collectAsState()
+    val enabled = indexEnabled && !settings.offlineMode
+    val library = LocalMangaLibrary.current.takeUnless { settings.caveIncognito }
     val runtime = rememberSuwayomiRuntime()
     val status by runtime.status.collectAsState()
     val server = remember(settings.mangaPort) { MangaServer(settings.mangaPort) }
+    // Keep a per-title selection separate from the global default in Providers.
+    var sourceOverride by remember(detail.id, server) { mutableStateOf<String?>(null) }
+    val preferred = sourceOverride ?: settings.mangaSource
     var local by remember(detail.id) { mutableStateOf<File?>(null) }
-    var title by remember(detail.id, enabled, server, settings.mangaSource) { mutableStateOf<MangaChoice?>(null) }
-    var chapter by remember(title) { mutableStateOf<Int?>(null) }
+    var title by remember(detail.id, enabled, server, preferred) { mutableStateOf<MangaChoice?>(null) }
+    var chapter by remember(title) {
+        val match = title?.takeIf { fromLibrary != null && it.book.id == fromLibrary.bookId &&
+            it.source.id == fromLibrary.sourceId && it.book.title == fromLibrary.title }
+        mutableStateOf(match?.chapters?.indexOfFirst { it.index == fromLibrary?.chapterId }?.takeIf { it >= 0 })
+    }
     val queries = remember(detail) { discoveryQueries(detail) }
     var query by remember(detail.id) { mutableStateOf(queries.firstOrNull().orEmpty()) }
     var submitted by remember(detail.id) { mutableStateOf(query) }
     var searchVersion by remember(detail.id) { mutableIntStateOf(0) }
-    val lookup = remember(detail.id, server, settings.mangaSource, settings.uiLanguage, enabled, submitted, searchVersion) {
+    val lookup = remember(detail.id, server, preferred, settings.uiLanguage, enabled, submitted, searchVersion) {
         MangaLookup()
     }
-    var autoOpen by remember(detail.id, server, settings.mangaSource) { mutableStateOf(true) }
+    var autoOpen by remember(detail.id, server) { mutableStateOf(true) }
     fun changeSource() {
+        sourceOverride = ""
         autoOpen = false
         title = null
         searchVersion++
@@ -138,6 +149,7 @@ internal fun MangaScreen(
         when {
             local != null -> local = null
             chapter != null -> chapter = null
+            fromLibrary != null -> onBack()
             title != null -> {
                 if (lookup.results.isEmpty()) searchVersion++
                 autoOpen = false
@@ -155,7 +167,7 @@ internal fun MangaScreen(
     }.focusRequester(focus).focusable()) {
         val file = local
         val selected = title
-        val reading = settings.expManga && settings.discordPresenceEnabled && !detail.isAdult &&
+        val reading = settings.expManga && !settings.caveIncognito && settings.discordPresenceEnabled && !detail.isAdult &&
             (file != null || (selected != null && enabled && chapter != null))
         val report: ((Double?, Int, Int) -> Unit)? = if (reading && onReading != null) {
             // Keep one session across chapter changes, including the next chapter's loading screen.
@@ -173,13 +185,22 @@ internal fun MangaScreen(
         } else if (file != null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 MangaLoad(file, UiText.MANGA_LOCAL_HELP, { MangaBook.open(file) }, ::back) { book ->
+                    val entry = remember(file) { MangaEntry.local(file, book.title) }
                     MangaReader(book.title, book.pageCount, settings, update, ::back,
+                        entry = entry,
+                        initialPage = library?.shelf?.entries?.value?.get(entry.key)?.page ?: 0,
+                        onProgress = { page -> library?.recordPage(entry, 0, "", null, page, book.pageCount, settings) },
                         onVisiblePage = report?.let { send -> { page -> send(null, page, book.pageCount) } },
                         load = book::page)
                 }
             }
         } else if (selected != null && enabled) {
-            ChapterBrowser(server, selected, chapter, { chapter = it }, settings, update, ::back, ::changeSource, report) {
+            val mangaId = detail.mangaForPresence(selected.book.title)?.id ?: fromLibrary?.takeIf {
+                it.bookId == selected.book.id && it.sourceId == selected.source.id && it.title == selected.book.title
+            }?.mangaId
+            val animeId = if (detail.format in setOf("MANGA", "ONE_SHOT")) 0 else detail.id
+            ChapterBrowser(animeId, mangaId, server, selected, chapter, { chapter = it }, settings, update,
+                ::back, ::changeSource, report, automatic = preferred.isBlank() || preferred == "0") {
                 update { it.rememberMatch(detail.id, selected) }
             }
         } else {
@@ -194,17 +215,31 @@ internal fun MangaScreen(
                         Text(uiText(UiText.MANGA_LOCAL))
                     }
                 }
-                if (!enabled) {
+                if (settings.offlineMode) {
+                    MangaNote(shelfText("Open downloaded chapters in your manga library.", "请到漫画书架打开已下载的章节。"))
+                } else if (!enabled) {
                     MangaNote(uiText(UiText.PROVIDER_DISABLED_DETAIL))
                 } else {
                     SuwayomiSetup(runtime, status, settings, update, compact = true)
                     if (status.phase != ServerPhase.Connected || status.port != server.port) return@Column
                     val sources = status.sources
                     if (sources.all { it.id == "0" }) MangaNote(uiText(UiText.MANGA_NO_SOURCE))
-                    val source = preferredMangaSource(sources, settings)
-                    MangaSourceSelector(sources, source, update)
-                    val targets = remember(sources, source, settings.uiLanguage) {
-                        if (source == null) automaticMangaSources(sources, settings.uiLanguage) else listOf(source)
+                    val source = preferredMangaSource(sources, settings.copy(mangaSource = preferred))
+                    MangaSourceSelector(sources, source, update, onChoose = { id ->
+                        sourceOverride = id
+                        autoOpen = false
+                        searchVersion++
+                        update { it.rememberMatch(detail.id, null) }
+                    })
+                    val saved = if (settings.caveIncognito || !autoOpen || sourceOverride != null) null else
+                        fromLibrary?.let { "${it.port}:${detail.id}:${it.sourceId}:${it.bookId}" }
+                            ?: settings.mangaMatches.lastOrNull { it.startsWith("${server.port}:${detail.id}:") }
+                    val targets = remember(sources, source, settings.uiLanguage, saved) {
+                        // Verify a known match even if a different global language/source is selected.
+                        val defaults = if (source == null) automaticMangaSources(sources, settings.uiLanguage) else listOf(source)
+                        val match = saved?.substringBeforeLast(':')?.substringAfterLast(':')
+                        val savedSource = sources.firstOrNull { it.id == match && it.eligible }
+                        (listOfNotNull(savedSource) + defaults).distinctBy { it.id }
                     }
                     fun search() {
                         if (query.isNotBlank()) {
@@ -230,9 +265,6 @@ internal fun MangaScreen(
                         }
                     }
                     if (submitted.isNotBlank()) {
-                        val saved = if (settings.caveIncognito) null else settings.mangaMatches.lastOrNull {
-                            it.startsWith("${server.port}:${detail.id}:")
-                        }
                         MangaSearchResults(server.port, targets,
                             if (searchVersion == 0 || submitted == queries.firstOrNull()) queries else listOf(submitted),
                             lookup, saved, autoOpen, query.trim() == submitted, onProviders) { choice ->
@@ -307,6 +339,7 @@ internal fun MangaSourceSelector(
     sources: List<MangaSource>,
     source: MangaSource?,
     update: ((AppSettings) -> AppSettings) -> Unit,
+    onChoose: ((String) -> Unit)? = null,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         MangaNote(uiText(UiText.MANGA_SOURCES))
@@ -314,13 +347,13 @@ internal fun MangaSourceSelector(
             (if (it.id == "0") LOCAL_ONLY else it.id) to it.label()
         }
         SettingsDropdown(choices, if (source?.id == "0") LOCAL_ONLY else source?.id.orEmpty()) { id ->
-            update { it.copy(mangaSource = id) }
+            if (onChoose != null) onChoose(id) else update { it.copy(mangaSource = id) }
         }
     }
 }
 
 @Composable
-private fun MangaHeading(title: String, caption: String, back: () -> Unit) {
+internal fun MangaHeading(title: String, caption: String, back: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         GlassIconButton(back, Icons.AutoMirrored.Rounded.ArrowBack, uiText(UiText.DETAIL_BACK))
         Column {
@@ -349,6 +382,8 @@ private fun MangaRow(title: String, subtitle: String?, click: () -> Unit) {
 
 @Composable
 private fun ChapterBrowser(
+    animeId: Long,
+    mangaId: Long?,
     server: MangaServer,
     choice: MangaChoice,
     selected: Int?,
@@ -358,10 +393,16 @@ private fun ChapterBrowser(
     back: () -> Unit,
     changeSource: () -> Unit,
     report: ((Double?, Int, Int) -> Unit)?,
+    automatic: Boolean,
     onVerified: () -> Unit,
 ) {
     val book = choice.book
+    val library = LocalMangaLibrary.current.takeUnless { settings.caveIncognito }
+    val entry = remember(server, choice, mangaId) {
+        MangaEntry(animeId, book.title, choice.source.label(), server.port, choice.source.id, book.id, mangaId = mangaId)
+    }
     var filter by remember(book) { mutableStateOf("") }
+    var markedOnly by remember(book) { mutableStateOf(false) }
     val progress = remember(book) { mutableStateMapOf<Int, MangaChapter>() }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -373,7 +414,7 @@ private fun ChapterBrowser(
                     MangaHeading(book.title, uiText(UiText.MANGA_CHAPTERS), back)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (chapters.isNotEmpty()) {
-                            val current = chapters.indices.map { progress[it] ?: chapters[it] }
+                            val current = chapters.map { progress[it.index] ?: it }
                             val resume = current.indexOfFirst { !it.read && it.lastPageRead > 0 }
                             val index = if (resume >= 0) resume else current.indexOfFirst { !it.read }.coerceAtLeast(0)
                             GlassButton({ select(index) }, accent = true, leadingIcon = Icons.AutoMirrored.Rounded.MenuBook) {
@@ -381,44 +422,82 @@ private fun ChapterBrowser(
                             }
                         }
                         TextButton(onClick = changeSource) { Text(uiText(UiText.MANGA_CHANGE)) }
-                        Text(choice.source.label(), color = AniLifeColors.MutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(choice.source.label(), Modifier.weight(1f), color = AniLifeColors.MutedForeground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (library != null) ShelfControls(library, entry, chapters)
                     }
+                    if (library != null) ChapterTransferStatus(library)
                     if (chapters.isEmpty()) MangaNote(uiText(UiText.MANGA_NO_CHAPTERS))
                     else {
-                        OutlinedTextField(filter, { filter = it }, label = { Text(uiText(UiText.MANGA_CHAPTER_SEARCH)) }, singleLine = true)
-                        val visible = remember(chapters, filter) {
-                            chapters.withIndex().filter { it.value.name.contains(filter.trim(), true) || it.value.number.toString().contains(filter.trim()) }
+                        val record = library?.shelf?.entries?.collectAsState()?.value?.get(entry.key)
+                        val marks = record?.bookmarks.orEmpty()
+                        val visible = remember(chapters, filter, markedOnly, marks, library) {
+                            chapters.withIndex().filter { (_, item) ->
+                                (library == null || !markedOnly || item.index in marks) &&
+                                    (item.name.contains(filter.trim(), true) || item.number.toString().contains(filter.trim()))
+                            }
+                        }
+                        Row(Modifier.widthIn(max = 1100.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedTextField(filter, { filter = it }, Modifier.weight(1f),
+                                label = { Text(uiText(UiText.MANGA_CHAPTER_SEARCH)) }, singleLine = true,
+                                trailingIcon = {
+                                    if (filter.isNotEmpty()) GlassIconButton({ filter = "" }, Icons.Rounded.Close,
+                                        shelfText("Clear search", "清除搜索"))
+                                })
+                            if (library != null) {
+                                GlassIconButton({ markedOnly = !markedOnly }, Icons.Rounded.Bookmarks,
+                                    if (markedOnly) shelfText("Show all chapters", "显示全部章节")
+                                    else shelfText("Show bookmarks", "只显示书签"), selected = markedOnly, alwaysGlass = true)
+                                ChapterDownloadMenu(library, entry, visible, progress, record?.finished.orEmpty())
+                            }
                         }
                         if (visible.isEmpty()) MangaNote(uiText(UiText.MANGA_NO_MATCH))
                         LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(visible, key = { it.index }) { (i, item) ->
                                 val saved = progress[item.index] ?: item
                                 val note = when {
-                                    saved.read -> uiText(UiText.MANGA_READ)
+                                    saved.read || record?.finished?.contains(item.index) == true -> uiText(UiText.MANGA_READ)
                                     saved.lastPageRead > 0 -> uiText(UiText.MANGA_RESUME, saved.lastPageRead + 1)
                                     else -> null
                                 }
-                                MangaRow(item.name, note) { select(i) }
+                                if (library == null) MangaRow(item.name, note) { select(i) }
+                                else Row(Modifier.widthIn(max = 1100.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Box(Modifier.weight(1f)) { MangaRow(item.name, note) { select(i) } }
+                                    ChapterBookmark(library, entry, item.index)
+                                    ChapterDownloadButton(library, entry, item)
+                                }
                             }
                         }
                     }
                 }
             } else {
-                MangaLoad(chapter, UiText.MANGA_FAILED, { server.pageCount(book.id, chapter.index).also { require(it > 0) } }, back) { total ->
+                val allowFallback by rememberUpdatedState(automatic && !settings.caveIncognito)
+                val session = remember(server, chapter) {
+                    MangaChapterSession(server, choice, chapter) { allowFallback }
+                }
+                MangaLoad(session, UiText.MANGA_FAILED, session::pageCount, back) { total ->
                     val saved = progress[chapter.index] ?: chapter
+                    val fallback by session.source.collectAsState()
                     MangaReader("${book.title}  ·  ${chapter.name}", total, settings, update, back,
-                        initialPage = if (saved.read) 0 else saved.lastPageRead,
+                        entry = entry, chapterId = chapter.index, fallbackSource = fallback,
+                        initialPage = library?.shelf?.entries?.value?.get(entry.key)
+                            ?.takeIf { it.chapterId == chapter.index && it.page < total - 1 }?.page
+                            ?: if (saved.read) 0 else saved.lastPageRead,
                         onVisiblePage = report?.let { send -> { page -> send(chapter.number, page, total) } },
                         onProgress = { page ->
+                            library?.recordPage(entry, chapter.index, chapter.name, chapter.number, page, total, settings)
                             val read = saved.read || page == total - 1
                             if (page != saved.lastPageRead || read != saved.read) {
-                                server.progress(book.id, chapter.index, page, read)
+                                if (!settings.caveIncognito && session.source.value == null) {
+                                    server.progress(book.id, chapter.index, page, read)
+                                }
                                 progress[chapter.index] = saved.copy(lastPageRead = page, read = read)
                             }
                         },
                         previousChapter = if (selected > 0) ({ select(selected - 1) }) else null,
                         nextChapter = if (selected < chapters.lastIndex) ({ select(selected + 1) }) else null,
-                        load = { server.page(book.id, chapter.index, it) })
+                        load = { session.page(it, total) })
                 }
             }
         }

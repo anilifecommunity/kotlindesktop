@@ -29,9 +29,11 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.material.icons.automirrored.rounded.Article
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -78,11 +80,15 @@ fun AppSidebar(
     onSearch: () -> Unit = { onNavigate(Screen.Browse) },
     downloadProgress: Float? = null,
     sillyMode: Boolean = false,
+    mangaEnabled: Boolean = false,
+    novelsEnabled: Boolean = false,
+    hiddenShortcuts: String = "",
     showDisco: Boolean = true,
     hasUnreadNotifications: Boolean = false,
     onSillyMode: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val hidden = androidx.compose.runtime.remember(hiddenShortcuts) { hiddenShortcuts.split(',').toSet() }
     val style = LocalAppearance.current.themeMode.glassStyle
     val rail = when (style) {
         GlassStyle.LEGACY -> Modifier.background(AniLifeColors.Sidebar)
@@ -106,7 +112,8 @@ fun AppSidebar(
                 )
             },
     ) {
-        val compact = maxHeight < if (style == GlassStyle.LIQUID) 664.dp else 608.dp
+        val compact = maxHeight < (if (style == GlassStyle.LIQUID) 664.dp else 608.dp) +
+            (if (mangaEnabled && !sillyMode) 42.dp else 0.dp) + (if (novelsEnabled && !sillyMode) 42.dp else 0.dp)
         val iconSize = 40.dp
         val gap = 2.dp
         val scrollState = rememberScrollState()
@@ -133,28 +140,37 @@ fun AppSidebar(
             NavIcon(Icons.Rounded.Search, UiText.SEARCH, selected = false, size = iconSize) { onSearch() }
             Spacer(Modifier.height(gap))
             NavIcon(Icons.Rounded.Home, UiText.HOME, selected = current is Screen.Home, size = iconSize) { onNavigate(Screen.Home) }
-            Spacer(Modifier.height(gap))
-            NavIcon(Icons.Rounded.Explore, UiText.BROWSE, selected = current is Screen.Browse, size = iconSize) { onNavigate(Screen.Browse) }
-            Spacer(Modifier.height(gap))
-            NavIcon(Icons.Rounded.CalendarMonth, UiText.SCHEDULE, selected = current is Screen.Schedule, size = iconSize) { onNavigate(Screen.Schedule) }
-            Spacer(Modifier.height(gap))
-            NavIcon(Icons.Rounded.VideoLibrary, UiText.LIBRARY, selected = current is Screen.Library, size = iconSize) { onNavigate(Screen.Library) }
-            Spacer(Modifier.height(gap))
-            NavIcon(
-                Icons.Rounded.Download,
-                if (downloadProgress == null) UiText.DOWNLOADS else UiText.DOWNLOADS_IN_PROGRESS,
-                selected = current is Screen.Downloads,
-                size = iconSize,
-                progress = downloadProgress,
-            ) { onNavigate(Screen.Downloads) }
-            Spacer(Modifier.height(gap))
-            if (!sillyMode) {
-                NavIcon(Icons.Rounded.Extension, UiText.PROVIDERS, selected = current is Screen.Providers || current is Screen.MangaProviders, size = iconSize) { onNavigate(Screen.Providers) }
+            @Composable
+            fun Shortcut(icon: ImageVector, text: UiText, active: Boolean, action: () -> Unit) {
+                if (text.name in hidden) return
                 Spacer(Modifier.height(gap))
-                NavIcon(Icons.Rounded.MusicNote, UiText.SPOTIFY, selected = current is Screen.Spotify, size = iconSize) { onNavigate(Screen.Spotify) }
-                Spacer(Modifier.height(gap))
+                NavIcon(icon, text, active, size = iconSize, onClick = action)
             }
-            NavIcon(Icons.Rounded.Casino, UiText.RANDOM_PICK, selected = false, size = iconSize) { onRandom() }
+            Shortcut(Icons.Rounded.Explore, UiText.BROWSE, current is Screen.Browse) { onNavigate(Screen.Browse) }
+            Shortcut(Icons.Rounded.CalendarMonth, UiText.SCHEDULE, current is Screen.Schedule) { onNavigate(Screen.Schedule) }
+            Shortcut(Icons.Rounded.VideoLibrary, UiText.LIBRARY, current is Screen.Library) { onNavigate(Screen.Library) }
+            if (mangaEnabled && !sillyMode) {
+                Shortcut(Icons.AutoMirrored.Rounded.MenuBook, UiText.MANGA_LIBRARY,
+                    current is Screen.MangaLibrary || current is Screen.Manga) { onNavigate(Screen.MangaLibrary()) }
+            }
+            if (novelsEnabled && !sillyMode) {
+                Shortcut(Icons.AutoMirrored.Rounded.Article, UiText.NOVELS, current is Screen.Novels) { onNavigate(Screen.Novels) }
+            }
+            if (UiText.DOWNLOADS.name !in hidden) {
+                Spacer(Modifier.height(gap))
+                NavIcon(
+                    Icons.Rounded.Download,
+                    if (downloadProgress == null) UiText.DOWNLOADS else UiText.DOWNLOADS_IN_PROGRESS,
+                    selected = current is Screen.Downloads, size = iconSize, progress = downloadProgress,
+                ) { onNavigate(Screen.Downloads) }
+            }
+            if (!sillyMode) {
+                Shortcut(Icons.Rounded.Extension, UiText.PROVIDERS, current is Screen.Providers || current is Screen.MangaProviders) {
+                    onNavigate(Screen.Providers)
+                }
+                Shortcut(Icons.Rounded.MusicNote, UiText.SPOTIFY, current is Screen.Spotify) { onNavigate(Screen.Spotify) }
+            }
+            Shortcut(Icons.Rounded.Casino, UiText.RANDOM_PICK, false, onRandom)
 
             if (compact) Spacer(Modifier.height(6.dp)) else Spacer(Modifier.weight(1f))
 
@@ -189,6 +205,7 @@ fun AppSidebar(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun NavIcon(
     icon: ImageVector,
@@ -200,21 +217,35 @@ private fun NavIcon(
     onClick: () -> Unit,
 ) {
     val anchored = isGlassTheme && selected && !isToggle
-    GlassIconButton(
-        modifier = if (anchored) Modifier.glassAnchor() else Modifier,
-        selectionBehind = anchored,
-        onClick = onClick,
-        icon = icon,
-        contentDescription = uiText(label),
-        progress = progress,
-        progressColor = AniLifeColors.DownloadProgress,
-        size = size,
-        iconSize = 20.dp,
-        selected = selected,
-        accent = if (isGlassTheme && selected && !AniLifeColors.SidebarIconBackgroundEnabled) {
-            AniLifeColors.Primary
-        } else AniLifeColors.SidebarAccent,
-        shape = if (isLiquidGlass) RoundedCornerShape(50) else RoundedCornerShape(10.dp),
-    )
+    androidx.compose.foundation.TooltipArea(
+        tooltip = {
+            androidx.compose.material3.Text(
+                uiText(label),
+                Modifier.background(AniLifeColors.Card, RoundedCornerShape(8.dp)).padding(8.dp),
+                color = AniLifeColors.Foreground,
+            )
+        },
+        tooltipPlacement = androidx.compose.foundation.TooltipPlacement.ComponentRect(
+            anchor = Alignment.CenterEnd, alignment = Alignment.CenterEnd,
+            offset = androidx.compose.ui.unit.DpOffset(10.dp, 0.dp),
+        ),
+    ) {
+        GlassIconButton(
+            modifier = if (anchored) Modifier.glassAnchor() else Modifier,
+            selectionBehind = anchored,
+            onClick = onClick,
+            icon = icon,
+            contentDescription = uiText(label),
+            progress = progress,
+            progressColor = AniLifeColors.DownloadProgress,
+            size = size,
+            iconSize = 20.dp,
+            selected = selected,
+            accent = if (isGlassTheme && selected && !AniLifeColors.SidebarIconBackgroundEnabled) {
+                AniLifeColors.Primary
+            } else AniLifeColors.SidebarAccent,
+            shape = if (isLiquidGlass) RoundedCornerShape(50) else RoundedCornerShape(10.dp),
+        )
+    }
 }
 

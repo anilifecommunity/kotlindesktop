@@ -24,6 +24,7 @@ class MangaReaderTest {
         assertFalse(store.settings.value.expManga)
         assertFalse(store.settings.value.mangaAutoStart)
         store.update { it.copy(expManga = true, mangaPort = 6123, mangaRtl = false, mangaFitWidth = true,
+            mangaCropMargins = true, mangaDoublePage = true, mangaAutoCleanup = true,
             mangaZoom = 150, mangaLayout = MangaLayout.HORIZONTAL, mangaSource = "900000000000001", mangaIndex = "books/index.pb", mangaAutoStart = true,
             mangaMatches = listOf("6123:51:900000000000001:123")) }
         val settings = AppSettingsStore(file).settings.value
@@ -60,6 +61,47 @@ class MangaReaderTest {
         assertEquals(1, readerPageStep(Key.DirectionRight, false))
         assertEquals(1, readerPageStep(Key.PageDown, true))
         assertEquals(1, readerPageStep(Key.PageDown, false))
+    }
+
+    @Test
+    fun croppingTrimsOnlySolidMarginsAndKeepsBlankPagesIntact() {
+        val book = BufferedImage(100, 120, BufferedImage.TYPE_INT_RGB)
+        fun encoded() = ByteArrayOutputStream().use { ImageIO.write(book, "png", it); it.toByteArray() }
+        decodeMangaPage(encoded(), crop = true).use { assertEquals(100, it.width) }
+        for (y in 10 until 110) for (x in 10 until 90) book.setRGB(x, y, 0xffffff)
+        decodeMangaPage(encoded(), crop = true).use {
+            assertEquals(84, it.width)
+            assertEquals(104, it.height)
+        }
+        decodeMangaPage(encoded()).use { assertEquals(120, it.height) }
+    }
+
+    @Test
+    fun doublePageResumesThePairAndTurnsToTheUnpairedLastPage() = runDesktopComposeUiTest(840, 610) {
+        val image = ByteArrayOutputStream().use {
+            ImageIO.write(BufferedImage(120, 180, BufferedImage.TYPE_INT_RGB), "png", it)
+            it.toByteArray()
+        }
+        val settings = AppSettings(reducedMotion = true, expManga = true, mangaDoublePage = true, mangaRtl = true)
+        setContent {
+            AniLifeTheme(settings) {
+                MangaReader("Test", 3, settings, {}, {}, initialPage = 1, load = { image })
+            }
+        }
+        fun page(number: Int) {
+            val label = "Page $number of 3"
+            waitUntil(timeoutMillis = 5000) { onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty() }
+            onNodeWithContentDescription(label).assertIsDisplayed()
+        }
+        page(1)
+        page(2)
+        onNodeWithContentDescription("Previous").assertIsNotEnabled()
+        onNodeWithContentDescription("Next").performClick()
+        page(3)
+        onNodeWithContentDescription("Next").assertIsNotEnabled()
+        onNodeWithContentDescription("Previous").performClick()
+        page(1)
+        page(2)
     }
 
     @Test

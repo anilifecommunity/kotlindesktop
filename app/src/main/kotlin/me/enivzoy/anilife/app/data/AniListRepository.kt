@@ -107,6 +107,10 @@ class AniListRepository internal constructor(
 
     fun cachedHome(): Home? = homeCache
 
+    internal fun cachedHomeFor(disco: Boolean, strict: Boolean): Home? = synchronized(homeModeLock) {
+        if (onlyAdult == disco && strictRequested == strict) homeCache else null
+    }
+
     suspend fun home(force: Boolean = false): Home {
         if (!force) loadCachedHome()?.let { return it }
         return homeMutex.withLock {

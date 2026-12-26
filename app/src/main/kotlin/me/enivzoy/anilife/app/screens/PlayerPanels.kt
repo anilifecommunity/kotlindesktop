@@ -3,6 +3,10 @@ package me.enivzoy.anilife.app.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +54,7 @@ import me.enivzoy.anilife.app.data.AnimeVideoSource
 import me.enivzoy.anilife.app.data.AudioLanguages
 import me.enivzoy.anilife.app.player.PlayerAudioChoice
 import me.enivzoy.anilife.app.player.PlayerSubtitleTrack
+import me.enivzoy.anilife.app.player.detectedLanguage
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.RemoteImage
@@ -89,6 +95,12 @@ internal fun PlayerPanelLayer(
     onSourceSelect: (AnimeVideoSource) -> Unit,
     onEpisodeSelect: (Double) -> Unit,
     onSubtitleSelect: (Int?, AnimeSubtitleSource?) -> Unit,
+    controlLayout: String = "classic",
+    onControlLayoutChange: (String) -> Unit = {},
+    subtitleDelay: Double = 0.0,
+    onSubtitleDelay: (Double) -> Unit = {},
+    sleepRemaining: Int = 0,
+    onSleepTimer: (Int) -> Unit = {},
 ) {
     if (panel == null) return
     val title = uiText(panelTitleKey(panel))
@@ -115,8 +127,12 @@ internal fun PlayerPanelLayer(
                 "sources" -> SourcesPanel(sources, selectedSourceUrl, subtitles, canFindMore, searchingServers, serverSearchStatus, onFindMore, onCancelFindMore, onSourceSelect)
                 "audio" -> AudioPanel(audioChoices, audioResolving, audioError, onAudioChoice)
                 "episodes" -> EpisodesPanel(episodes, currentEpisode, posterUrl, onEpisodeSelect)
-                "subtitles" -> SubtitlesPanel(subtitles, subtitleSources, onSubtitleSelect)
-                "settings" -> SettingsPanel(volume, onVolumeChange, speed, onSpeedChange, screenSize, onScreenSizeChange, resolution, onResolutionChange, autoplayNext, onAutoplayNextChange)
+                "subtitles" -> SubtitlesPanel(subtitles, subtitleSources, onSubtitleSelect, subtitleDelay, onSubtitleDelay)
+                "settings" -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    SettingsPanel(volume, onVolumeChange, speed, onSpeedChange, screenSize, onScreenSizeChange,
+                        resolution, onResolutionChange, autoplayNext, onAutoplayNextChange, controlLayout, onControlLayoutChange,
+                        sleepRemaining, onSleepTimer)
+                }
             }
         }
     }
@@ -262,6 +278,8 @@ private fun ColumnScope.EpisodesPanel(
     posterUrl: String?,
     onSelect: (Double) -> Unit,
 ) {
+    val spoilers = rememberEpisodeSpoilers(current)
+    spoilers.Toggle()
     val listState = rememberLazyListState()
     val controller = rememberScrollController()
     LaunchedEffect(episodes, current) {
@@ -273,6 +291,7 @@ private fun ColumnScope.EpisodesPanel(
         LazyColumn(Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(7.dp)) {
             items(episodes, key = { it.number }) { episode ->
                 val selected = episode.number == current
+                val hidden = spoilers.hidden && (current == null || episode.number >= current)
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .background(if (selected) Color(0xFF303034) else Color(0xFF1A1A1A))
@@ -283,12 +302,12 @@ private fun ColumnScope.EpisodesPanel(
                 ) {
                     Text(formatEpisodeNumber(episode.number), Modifier.width(28.dp), color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Box(Modifier.size(width = 80.dp, height = 46.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF2B2B2B))) {
-                        RemoteImage(episode.thumbnail ?: posterUrl.orEmpty(), null, Modifier.fillMaxSize(), placeholderColor = Color(0xFF2B2B2B))
+                        RemoteImage(episode.thumbnail ?: posterUrl.orEmpty(), null, Modifier.fillMaxSize().episodeArtwork(hidden), placeholderColor = Color(0xFF2B2B2B))
                         if (selected) Icon(Icons.Rounded.Check, null, Modifier.align(Alignment.Center), tint = Color.White)
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(episode.title?.takeIf(String::isNotBlank) ?: uiText(UiText.PLAYER_EPISODE, formatEpisodeNumber(episode.number)), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(episode.title?.takeUnless { hidden || it.isBlank() } ?: uiText(UiText.PLAYER_EPISODE, formatEpisodeNumber(episode.number)), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (selected) Text(uiText(UiText.PLAYER_PLAYING), color = AniLifeColors.MutedForeground, fontSize = 11.sp)
                     }
                 }
@@ -303,7 +322,20 @@ private fun ColumnScope.SubtitlesPanel(
     tracks: List<PlayerSubtitleTrack>,
     serverSubtitles: List<AnimeSubtitleSource>,
     onSelect: (Int?, AnimeSubtitleSource?) -> Unit,
+    delaySeconds: Double,
+    onDelay: (Double) -> Unit,
 ) {
+    PanelSection(uiText(UiText.PLAYER_DELAY), String.format(java.util.Locale.ROOT, "%+.1f s", delaySeconds))
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(-0.5, -0.1, 0.0, 0.1, 0.5).forEach { delta ->
+            val label = if (delta == 0.0) uiText(UiText.RESET) else String.format(java.util.Locale.ROOT, "%+.1f", delta)
+            Box(
+                Modifier.weight(1f).clip(CircleShape).background(Color.White.copy(alpha = 0.09f))
+                    .clickable { onDelay(if (delta == 0.0) 0.0 else delaySeconds + delta) }.height(32.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(label, color = Color.White, fontSize = 12.sp) }
+        }
+    }
     Text(uiText(UiText.SUBTITLES).uppercase(), color = AniLifeColors.MutedForeground, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
     Spacer(Modifier.height(8.dp))
     val subtitleListState = rememberLazyListState()
@@ -333,7 +365,7 @@ private fun ColumnScope.SubtitlesPanel(
             items(unlisted, key = { "provider:${it.url}" }) { source ->
                 PanelChoice(
                     title = source.label,
-                    subtitle = uiText(UiText.PLAYER_SUB_AVAILABLE, source.language),
+                    subtitle = uiText(UiText.PLAYER_SUB_AVAILABLE, source.detectedLanguage ?: source.language),
                     selected = false,
                     onClick = { onSelect(null, source) },
                 )
@@ -358,16 +390,47 @@ private fun SettingsPanel(
     onResolutionChange: (String) -> Unit,
     autoplayNext: Boolean,
     onAutoplayNextChange: (Boolean) -> Unit,
+    controlLayout: String,
+    onControlLayoutChange: (String) -> Unit,
+    sleepRemaining: Int,
+    onSleepTimer: (Int) -> Unit,
 ) {
     PanelSection(uiText(UiText.PLAYER_VOLUME), "${volume.toInt()}%")
     Slider(value = volume, onValueChange = onVolumeChange, valueRange = 0f..100f)
     Spacer(Modifier.height(12.dp))
     PanelSection(uiText(UiText.PLAYER_SPEED), "${speed}×")
-    Slider(value = speed, onValueChange = onSpeedChange, valueRange = 0.5f..2.5f)
+    Slider(value = speed, onValueChange = onSpeedChange, valueRange = 0.25f..3f)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { value ->
             Text("${value}×", Modifier.clip(CircleShape).clickable { onSpeedChange(value) }.padding(horizontal = 7.dp, vertical = 5.dp), color = if (speed == value) Color.White else AniLifeColors.MutedForeground, fontSize = 11.sp)
         }
+    }
+    Spacer(Modifier.height(20.dp))
+    PanelSection(uiText(UiText.PLAYER_SLEEP), if (sleepRemaining > 0) "${sleepRemaining}m" else uiText(UiText.PLAYER_OFF))
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(0, 15, 30, 60, 90).forEach { minutes ->
+            Box(
+                Modifier.weight(1f).clip(CircleShape).background(Color.White.copy(alpha = 0.09f))
+                    .clickable { onSleepTimer(minutes) }.height(32.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(if (minutes == 0) uiText(UiText.PLAYER_OFF) else "${minutes}m", color = Color.White, fontSize = 12.sp)
+            }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    PanelSection(uiText(UiText.PLAYER_LAYOUT))
+    Row(Modifier.fillMaxWidth().selectableGroup().clip(CircleShape).background(Color(0xFF1A1A1A)).padding(4.dp)) {
+        listOf("classic" to UiText.PLAYER_CLASSIC, "compact" to UiText.PLAYER_COMPACT, "bottom" to UiText.PLAYER_BOTTOM)
+            .forEach { (layout, label) ->
+                val selected = controlLayout == layout
+                Box(
+                    Modifier.weight(1f).clip(CircleShape).background(if (selected) Color(0xFF343434) else Color.Transparent)
+                        .selectable(selected, role = Role.RadioButton, onClick = { onControlLayoutChange(layout) })
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(uiText(label), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+            }
     }
     Spacer(Modifier.height(20.dp))
     PanelSection(uiText(UiText.PLAYER_SCREEN_SIZE))
