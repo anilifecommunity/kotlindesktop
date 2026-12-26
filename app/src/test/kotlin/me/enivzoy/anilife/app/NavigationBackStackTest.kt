@@ -11,6 +11,15 @@ class NavigationBackStackTest {
     private val detail = AnimeDetail(id = 1, title = "Example")
 
     @Test
+    fun lateDailyStreakCannotCoverContinueOrTheServerPicker() {
+        assertTrue(canShowHomeOverlay(Screen.Home, intro = false, privateMode = false))
+        assertFalse(canShowHomeOverlay(Screen.Home, intro = true, privateMode = false))
+        assertFalse(canShowHomeOverlay(Screen.Home, intro = false, privateMode = true))
+        assertFalse(canShowHomeOverlay(Screen.Player("Resuming"), intro = false, privateMode = false))
+        assertFalse(canShowHomeOverlay(Screen.Watch(detail), intro = false, privateMode = false))
+    }
+
+    @Test
     fun continueResumesTheRecordedEpisodeEvenWithManualSelectionEnabled() {
         val settings = me.enivzoy.anilife.app.data.AppSettings(audio = "dub", expServerSelectionAvailability = true)
         val player = continuePlayer(detail.copy(episodes = 12), 9.0, settings, emptyList(), cave = false)

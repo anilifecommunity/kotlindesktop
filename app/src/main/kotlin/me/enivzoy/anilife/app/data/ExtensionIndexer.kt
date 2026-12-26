@@ -8,6 +8,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.Json
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.IOException
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -30,7 +32,21 @@ import java.util.concurrent.TimeUnit
 
 internal data class IndexAsset(val name: String, val url: String)
 
+internal enum class ProviderAccess { ENABLED, DISABLED, UNAVAILABLE }
+
 internal fun isIndexStatusOk(body: String): Boolean = body.trim() == "OK"
+
+// Both paths read the same file on main. Only a transport failure permits another
+// attempt. A response other than OK is authoritative, including an empty file.
+internal fun readIndexStatus(raw: () -> String, api: () -> String): Boolean {
+    val body = try {
+        raw()
+    } catch (failure: IOException) {
+        ProviderLog.warn("ExtIndex status connection failed, retrying via GitHub API", failure)
+        api()
+    }
+    return isIndexStatusOk(body)
+}
 
 internal fun parseIndexAssets(body: String): List<IndexAsset> {
     val root = runCatching { Json.parseToJsonElement(body) as? JsonArray }.getOrNull() ?: return emptyList()
@@ -57,6 +73,7 @@ internal fun parseIndexAssets(body: String): List<IndexAsset> {
  */
 object ExtensionIndexer {
     private const val STATUS_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/check.status"
+    private const val STATUS_API_URL = "https://api.github.com/repos/Enivzoy/extindex/contents/check.status?ref=main"
     private const val SCRIPT_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/run.java"
     private const val INDEX_URL = "https://api.github.com/repos/Enivzoy/extindex/contents/data"
     private const val USER_AGENT = "AniLife-ExtensionIndex"
@@ -81,6 +98,7 @@ object ExtensionIndexer {
     val enabled = mutableEnabled.asStateFlow()
     private val mutableChecked = MutableStateFlow(false)
     val checked = mutableChecked.asStateFlow()
+    @Volatile private var statusUnavailable = false
     private val mutableMangaIndexes = MutableStateFlow<List<IndexAsset>>(emptyList())
     internal val mangaIndexes = mutableMangaIndexes.asStateFlow()
 
@@ -89,7 +107,28 @@ object ExtensionIndexer {
         private set
 
     fun start() {
-        scope.launch { sync() }
+        if (beginSync()) scope.launch { syncClaimed(null) }
+    }
+
+    private fun beginSync(): Boolean {
+        if (!mutableSyncing.compareAndSet(false, true)) return false
+        mutableChecked.value = false
+        return true
+    }
+
+    // Join the startup check without waiting for the bootstrap script or module downloads.
+    // A new playback request after a network failure can retry without restarting AniLife.
+    internal suspend fun awaitPlaybackAccess(): ProviderAccess {
+        if (isProviderSystemEnabled) return ProviderAccess.ENABLED
+        if (!checked.value || statusUnavailable) start()
+        return kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+            checked.first { it }
+            when {
+                isProviderSystemEnabled -> ProviderAccess.ENABLED
+                statusUnavailable -> ProviderAccess.UNAVAILABLE
+                else -> ProviderAccess.DISABLED
+            }
+        } ?: ProviderAccess.UNAVAILABLE
     }
 
     /** Process exit only. Hiding the window must leave the indexer and its helper running. */
@@ -137,21 +176,31 @@ object ExtensionIndexer {
     }
 
     suspend fun sync(statusBodyOverride: String? = null) {
-        if (!mutableSyncing.compareAndSet(false, true)) return
+        if (beginSync()) syncClaimed(statusBodyOverride)
+    }
+
+    private suspend fun syncClaimed(statusBodyOverride: String?) {
         try {
             runInterruptible(Dispatchers.IO) {
                 checkRunning()
                 val ok = if (statusBodyOverride != null) {
                     isIndexStatusOk(statusBodyOverride)
                 } else {
-                    attempt("Provider status check failed") { isIndexStatusOk(getText(STATUS_URL, MAX_STATUS_BYTES)) } ?: false
+                    attempt("Provider status check failed") {
+                        readIndexStatus(
+                            raw = { getText(STATUS_URL, MAX_STATUS_BYTES) },
+                            api = { getText(STATUS_API_URL, MAX_STATUS_BYTES) },
+                        )
+                    }
                 }
-                setEnabled(ok)
+                statusUnavailable = ok == null
+                setEnabled(ok == true)
                 mutableChecked.value = true
-                if (!ok) {
+                if (ok != true) {
                     // check.status is the documented kill switch: when it does not return
                     // exactly OK, no remote script or module may be fetched or executed.
-                    ProviderLog.warn("Provider system disabled by check.status; skipping extension sync")
+                    ProviderLog.warn(if (ok == null) "ExtIndex status unavailable; skipping extension sync"
+                        else "Provider system disabled by check.status; skipping extension sync")
                     return@runInterruptible
                 }
                 attempt("Extension bootstrap script failed") { installScript() }
@@ -289,7 +338,7 @@ object ExtensionIndexer {
         require(uri.scheme == "https") { "Extension index requests must use HTTPS." }
         val host = uri.host?.lowercase() ?: error("Extension index URL has no host.")
         when (host) {
-            "api.github.com" -> require(uri.path == "/repos/Enivzoy/extindex/contents/data") {
+            "api.github.com" -> require(url == INDEX_URL || url == STATUS_API_URL) {
                 "Extension index request has an unexpected API path."
             }
             "raw.githubusercontent.com" -> require(uri.path.orEmpty().startsWith("/Enivzoy/extindex/")) {
@@ -298,9 +347,9 @@ object ExtensionIndexer {
             else -> error("Extension index host is not allowed: $host")
         }
         val request = HttpRequest.newBuilder(uri)
-            .timeout(Duration.ofSeconds(30))
+            .timeout(Duration.ofSeconds(if (url == STATUS_URL || url == STATUS_API_URL) 3 else 30))
             .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/vnd.github+json, text/plain, */*")
+            .header("Accept", if (url == STATUS_API_URL) "application/vnd.github.raw+json" else "application/vnd.github+json, text/plain, */*")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .GET()
             .build()

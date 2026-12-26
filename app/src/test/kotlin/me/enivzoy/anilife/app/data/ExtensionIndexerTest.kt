@@ -4,9 +4,28 @@ import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class ExtensionIndexerTest {
+    @Test
+    fun statusTimeoutRetriesTheSameFileAndStillRequiresOk() {
+        fun timeout(): String = throw java.net.http.HttpConnectTimeoutException("test timeout")
+        assertTrue(readIndexStatus(::timeout) { "OK\n" })
+        assertFalse(readIndexStatus(::timeout) { "NOTOK" })
+        assertFailsWith<java.net.http.HttpConnectTimeoutException> {
+            readIndexStatus(::timeout, ::timeout)
+        }
+    }
+
+    @Test
+    fun explicitStatusIsFinalEvenWhenTheOtherEndpointWouldEnableProviders() {
+        for (status in listOf("NOTOK", "", "ok", "OFF")) {
+            assertFalse(readIndexStatus({ status }) { error("must not retry a returned status") })
+        }
+        assertTrue(readIndexStatus({ "OK" }) { error("unnecessary API request") })
+    }
+
     @Test
     fun statusMustBeExactlyOkAfterTrimming() {
         assertTrue(isIndexStatusOk("OK"))
@@ -24,6 +43,7 @@ class ExtensionIndexerTest {
         assertFalse(ExtensionIndexer.isProviderSystemEnabled)
         assertFalse(ExtensionIndexer.enabled.value)
         assertTrue(ExtensionIndexer.checked.value)
+        assertEquals(ProviderAccess.DISABLED, ExtensionIndexer.awaitPlaybackAccess())
     }
 
     @Test

@@ -493,10 +493,11 @@ fun main() {
                         state.placement = previousPlacement.value.takeUnless { it == WindowPlacement.Fullscreen }
                             ?: WindowPlacement.Floating
                     }
-            }, playerWindow = playerWindow, onAmbientMotion = { ambientMotion = it }, onExitApplication = ::exitApplication) }
-                    }
-                    dopaminePopup?.let { popup ->
-                        DopaminePopup(popup, onDismiss = { dopaminePopup = null })
+            }, playerWindow = playerWindow, onAmbientMotion = { ambientMotion = it }, homeOverlay = {
+                dopaminePopup?.let { popup ->
+                    DopaminePopup(popup, onDismiss = { dopaminePopup = null })
+                }
+            }, onExitApplication = ::exitApplication) }
                     }
                 }
             }

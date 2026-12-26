@@ -90,6 +90,8 @@ import me.enivzoy.anilife.app.screens.SpotifyScreen
 import me.enivzoy.anilife.app.data.SpotifyController
 import me.enivzoy.anilife.app.screens.rememberSuwayomiRuntime
 import me.enivzoy.anilife.app.data.ExtensionIndexer
+import me.enivzoy.anilife.app.data.ContinueEntry
+import me.enivzoy.anilife.app.data.ProviderAccess
 import me.enivzoy.anilife.app.screens.DownloadsScreen
 import me.enivzoy.anilife.app.screens.HomeScreen
 import me.enivzoy.anilife.app.screens.LibraryScreen
@@ -140,7 +142,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -197,6 +198,7 @@ internal fun AniLifeApp(
     onPlayerFullscreen: (Boolean) -> Unit = {},
     playerWindow: PlayerWindowState = remember { PlayerWindowState() },
     onAmbientMotion: (Boolean) -> Unit = {},
+    homeOverlay: @Composable () -> Unit = {},
     onExitApplication: () -> Unit = {},
 ) {
     val settings by settingsStore.settings.collectAsState()
@@ -223,7 +225,7 @@ internal fun AniLifeApp(
             if (settings.compactInterface) androidx.compose.ui.unit.Density(current.density * .92f, current.fontScale) else current
         },
     ) {
-        AniLifeAppContent(settingsStore, stores, onPlayerFullscreen, playerWindow, onAmbientMotion, onExitApplication)
+        AniLifeAppContent(settingsStore, stores, onPlayerFullscreen, playerWindow, onAmbientMotion, homeOverlay, onExitApplication)
     }
 }
 
@@ -234,6 +236,7 @@ private fun AniLifeAppContent(
     onPlayerFullscreen: (Boolean) -> Unit,
     playerWindow: PlayerWindowState,
     onAmbientMotion: (Boolean) -> Unit,
+    homeOverlay: @Composable () -> Unit,
     onExitApplication: () -> Unit,
 ) {
     var isSillyMode by remember { mutableStateOf(false) }
@@ -396,6 +399,7 @@ private fun AniLifeAppContent(
     }
     val updateState by updateSession.state.collectAsState()
     var showProviderPrompt by remember { mutableStateOf(false) }
+    var blockedResume by remember { mutableStateOf<Pair<ContinueEntry, ProviderAccess>?>(null) }
     var showOfflinePrompt by remember { mutableStateOf(false) }
     val offlineMissing = uiText(UiText.OFFLINE_MISSING)
     var shareNotice by remember { mutableStateOf(false) }
@@ -676,7 +680,7 @@ private fun AniLifeAppContent(
         episode: Double,
         audio: String,
         generation: Long,
-        resuming: Boolean = false,
+        resumeEntry: ContinueEntry? = null,
     ) {
         val modeAtStart = isSillyMode
         val anime = target.detail ?: return
@@ -724,9 +728,20 @@ private fun AniLifeAppContent(
         }
         val startedAt = System.nanoTime()
         // A restored player can be ready before the startup status check. Local files never wait.
-        if (!ExtensionIndexer.checked.value) {
-            kotlinx.coroutines.withTimeoutOrNull(4_000L) { ExtensionIndexer.checked.first { it } }
+        if (!ExtensionIndexer.isProviderSystemEnabled) {
+            screen = current.copy(providerStatus = "Checking provider access…")
+            val access = ExtensionIndexer.awaitPlaybackAccess()
             if (generation != playerResolveGeneration.get() || modeAtStart != isSillyMode) return
+            if (access != ProviderAccess.ENABLED) {
+                if (resumeEntry != null) {
+                    // The manual picker depends on the same index and cannot fix a failed check.
+                    goBack()
+                    blockedResume = resumeEntry to access
+                } else {
+                    screen = current.copy(providerStatus = null, audioError = access.playbackMessage())
+                }
+                return
+            }
         }
         val onlineAudio = playbackAudio(audio, settings.audio)
         val fallbackLanguage = settingsStore.settings.value.preferredAudioLanguage
@@ -743,7 +758,7 @@ private fun AniLifeAppContent(
             episode = episode,
             dub = onlineAudio.equals("Dub", ignoreCase = true),
             mode = if (settingsStore.settings.value.preferredResolution == "auto" &&
-                (resuming || !settingsStore.settings.value.expServerSelectionAvailability)
+                (resumeEntry != null || !settingsStore.settings.value.expServerSelectionAvailability)
             ) me.enivzoy.anilife.app.data.ProviderSelectionMode.AUTOPLAY
             else me.enivzoy.anilife.app.data.ProviderSelectionMode.PLAYBACK,
             preferAdultProviders = isSillyMode || anime.isAdult,
@@ -896,7 +911,7 @@ private fun AniLifeAppContent(
         )
     }
 
-    fun resumeFromHome(entry: me.enivzoy.anilife.app.data.ContinueEntry) {
+    fun resumeFromHome(entry: ContinueEntry) {
         if (screen != Screen.Home) return
         val card = entry.anime
         val detail = card.toDetail()
@@ -920,7 +935,7 @@ private fun AniLifeAppContent(
         val generation = playerResolveGeneration.get()
         playerResolveJob = scope.launch {
             try {
-                resolvePlayerEpisode(player, episode, player.audioTrack, generation, resuming = true)
+                resolvePlayerEpisode(player, episode, player.audioTrack, generation, resumeEntry = entry)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1846,10 +1861,34 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
         )
     }
 
-    if (!showIntro && !isSillyMode && screen is Screen.Home && availableUpdate == null &&
+    blockedResume?.let { (entry, access) ->
+        AlertDialog(
+            onDismissRequest = { blockedResume = null },
+            title = { Text("Can’t resume playback") },
+            text = { Text(access.playbackMessage()) },
+            confirmButton = {
+                TextButton(onClick = {
+                    blockedResume = null
+                    if (access == ProviderAccess.UNAVAILABLE) resumeFromHome(entry)
+                }) { Text(if (access == ProviderAccess.UNAVAILABLE) "Try again" else "Close") }
+            },
+            dismissButton = {
+                if (access == ProviderAccess.UNAVAILABLE) {
+                    TextButton(onClick = { blockedResume = null }) { Text("Cancel") }
+                }
+            },
+            containerColor = AniLifeColors.Card,
+            titleContentColor = AniLifeColors.Foreground,
+            textContentColor = AniLifeColors.MutedForeground,
+        )
+    }
+
+    if (canShowHomeOverlay(screen, showIntro, isSillyMode) && blockedResume == null && availableUpdate == null &&
         !paletteOpen && !showProviderPrompt && !showOfflinePrompt && pickError == null
     ) {
         me.enivzoy.anilife.app.screens.WhatsNew(settings, ::updateSettings)
+        val installed = remember { Updater.currentVersion() }
+        if (settings.lastSeenVersion == installed && settings.dopamineEnabled) homeOverlay()
     }
     availableUpdate?.let { update ->
         UpdateDialog(
@@ -1895,6 +1934,15 @@ private fun Screen.animatedContentKey(): String = when (this) {
 // PlayerScreen disposes the old engine before creating the next one.
     is Screen.Player -> "player:${detail?.id ?: title}"
     else -> this::class.simpleName ?: toString()
+}
+
+internal fun canShowHomeOverlay(screen: Screen, intro: Boolean, privateMode: Boolean) =
+    !intro && !privateMode && screen == Screen.Home
+
+private fun ProviderAccess.playbackMessage() = if (this == ProviderAccess.DISABLED) {
+    "ExtIndex has disabled online providers. Downloaded episodes are still available."
+} else {
+    "AniLife couldn’t reach ExtIndex to check provider access. Check your connection and try again."
 }
 
 internal fun continuePlayer(
