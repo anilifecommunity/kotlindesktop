@@ -108,6 +108,7 @@ internal fun GlassChoiceRow(
                     Modifier.weight(1f).height(height)
                         .controlMotion(true, hovered, pressed, 0.96f)
                         .clip(itemShape)
+                        .liquidGlint(itemShape)
                         .background(AniLifeColors.Foreground.copy(alpha = fill))
                         .then(if (focused) Modifier.border(1.dp, AniLifeColors.Primary, itemShape) else Modifier)
                         .selectable(
@@ -227,6 +228,7 @@ fun GlassButton(
         modifier = modifier
             .controlMotion(enabled, hovered, pressed, 0.97f)
             .clip(shape)
+            .liquidGlint(shape, enabled)
             .liquidGlass(
                 shape = shape,
                 alpha = if (isGlassTheme) 0.76f else 0.48f,
@@ -324,6 +326,7 @@ fun GlassIconButton(
             .size(size)
             .controlMotion(enabled, hovered, pressed, 0.94f)
             .clip(shape)
+            .liquidGlint(shape, enabled)
             .glassIconSurface(
                 shape = shape,
                 lit = lit,
@@ -483,6 +486,7 @@ fun GlassTabBar(
                         modifier = Modifier
                             .weight(1f)
                             .height(34.dp)
+                            .liquidGlint(CircleShape)
                             .selectable(
                                 selected = selected,
                                 interactionSource = interaction,
@@ -561,6 +565,7 @@ fun GlassSegmentedControl(
                         modifier = Modifier
                             .weight(1f)
                             .height(30.dp)
+                            .liquidGlint(CircleShape)
                             .selectable(
                                 selected = selected,
                                 interactionSource = interaction,

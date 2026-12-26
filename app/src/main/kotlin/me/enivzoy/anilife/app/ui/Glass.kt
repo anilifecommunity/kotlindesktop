@@ -152,7 +152,7 @@ fun Modifier.adaptiveGlass(
  *  - [GlassStyle.LEGACY] (Default) draws a flat tint and a rim and never samples the backdrop.
  *  - [GlassStyle.FROSTED] diffuses the backdrop under a matte tint and fine grain.
  *  - [GlassStyle.LIQUID] bends and disperses the sampled colours near the perimeter.
- *    [liquidSurface] also handles the directional rim and pointer reflection.
+ *    [liquidSurface] draws the directional rim. Interactive controls add [liquidGlint].
  */
 @Composable
 fun Modifier.glassSurface(
