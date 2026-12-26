@@ -12,17 +12,16 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -30,6 +29,32 @@ import java.util.UUID
 private val downloadLogger = KotlinLogging.logger {}
 
 enum class DownloadStatus { Queued, Running, Done, Failed, Cancelled }
+
+enum class DownloadPause { User, LowStorage, Playback }
+
+/** Inherited only by this queue's download coroutines, including HLS segment workers. */
+internal class DownloadPlaybackGate : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<DownloadPlaybackGate>
+    private val held = MutableStateFlow(false)
+    var buffering: Boolean
+        get() = held.value
+        set(value) { held.value = value }
+
+    suspend fun awaitBandwidth() {
+        if (held.value) held.first { !it }
+    }
+}
+
+// A new episode's directory might not exist yet. Query the nearest existing
+// directory on its actual volume, never the process working directory by default.
+private fun downloadUsableBytes(root: Path): Long? = try {
+    val parent = generateSequence(root.toAbsolutePath()) { it.parent }.firstOrNull(Files::isDirectory)
+    parent?.let { Files.getFileStore(it).usableSpace }
+} catch (_: java.io.IOException) {
+    null
+} catch (_: SecurityException) {
+    null
+}
 
 enum class DownloadEventOutcome { Success, Failure }
 
@@ -78,6 +103,7 @@ data class DownloadJob(
     val sourceFormat: String? = null,
     val preferredServer: String = "Auto",
     val audioLanguage: String? = null,
+    val pauseReason: DownloadPause? = null,
 )
 
 internal fun downloadProgressFraction(downloaded: Long, total: Long?): Float =
@@ -124,15 +150,19 @@ class DownloadQueueManager(
     private val concurrency: Int = 3,
     private val runner: DownloadRunner? = null,
     private val performance: SeriesProviderPerformanceStore = SeriesProviderPerformanceStoreInstance,
+    private val freeBytes: (Path) -> Long? = ::downloadUsableBytes,
     private val onTerminalEvent: ((DownloadTerminalEvent) -> Unit)? = null,
 ) {
     private val _jobs = MutableStateFlow<List<DownloadJob>>(emptyList())
     val jobs: StateFlow<List<DownloadJob>> = _jobs.asStateFlow()
 
-    private val semaphore = Semaphore(concurrency.coerceAtLeast(1))
     private val handles = mutableMapOf<String, Job>()
     private val enqueueLock = Any()
-    private val writers = mutableMapOf<Destination, MutableSet<Job>>()
+    private val writers = mutableSetOf<Destination>()
+    private val refresh = mutableSetOf<String>()
+    private val playbackGate = DownloadPlaybackGate()
+    private val buffering get() = playbackGate.buffering
+    private var playbackHold: Job? = null
     private val recoveryLock = Mutex()
     private var store: DownloadQueueStore? = null
     private var deferredDownloads = emptyList<DownloadJob>()
@@ -196,7 +226,7 @@ class DownloadQueueManager(
                 }
             }
             coroutineContext.ensureActive()
-            val handlesToStart = synchronized(enqueueLock) {
+            synchronized(enqueueLock) {
                 deferredDownloads = emptyList()
                 // A later queued replacement takes precedence over a stale failed row.
                 val existing = _jobs.value
@@ -205,11 +235,11 @@ class DownloadQueueManager(
                 val restored = missing.sortedBy { it.status == DownloadStatus.Failed }.filter {
                     it.id !in ids && occupied.add(it.destination() to it.audio.lowercase())
                 }
-                _jobs.update { it + restored }
+                _jobs.update { it + restored.map { row -> row.pendingForPlayback() } }
+                restored.filter { it.status == DownloadStatus.Queued }.mapTo(refresh) { it.id }
                 checkpoint()
-                restored.filter { it.status == DownloadStatus.Queued }.map { prepareJob(it, forceRefresh = true) }
             }
-            handlesToStart.forEach { it.start() }
+            dispatch()
         }
     }
 
@@ -253,17 +283,20 @@ class DownloadQueueManager(
             preferredServer = preferredServer,
             audioLanguage = audioLanguage,
         )
-        val handle = synchronized(enqueueLock) {
+        synchronized(enqueueLock) {
             // Check and insert under the same lock: two callers must not both observe "no job"
             // and enqueue the same episode.
             activeDuplicate(job)?.let { return it.id }
-            _jobs.update { it + job }
+            _jobs.update { it + job.pendingForPlayback() }
             checkpoint()
-            prepareJob(job)
         }
-        handle.start()
+        dispatch()
         return job.id
     }
+
+    private fun DownloadJob.pendingForPlayback(): DownloadJob =
+        if (buffering && status == DownloadStatus.Queued && pauseReason == null)
+            copy(pauseReason = DownloadPause.Playback) else this
 
     // Both enqueue and retry check the destination while holding enqueueLock.
     private fun activeDuplicate(job: DownloadJob): DownloadJob? {
@@ -274,34 +307,43 @@ class DownloadQueueManager(
         }
     }
 
-    // Called under enqueueLock. Publish the handle before starting it so an immediate
-    // cancel always targets this attempt, including on a manual retry.
+    // Reserve only runnable jobs in current queue order. A paused, removed or cancelled
+    // transfer still owns its output until the backend finishes settling.
+    private fun dispatch() {
+        val ready = synchronized(enqueueLock) {
+            if (!scope.isActive || buffering || handles.size >= concurrency.coerceAtLeast(1)) return
+            val pending = mutableListOf<Job>()
+            for (row in _jobs.value) {
+                if (row.status != DownloadStatus.Queued || row.pauseReason != null || row.id in handles) continue
+                if (!writers.add(row.destination())) continue
+                pending += prepareJob(row, refresh.remove(row.id))
+                if (handles.size >= concurrency.coerceAtLeast(1)) break
+            }
+            pending
+        }
+        ready.forEach { it.start() }
+    }
+
     private fun prepareJob(job: DownloadJob, forceRefresh: Boolean = false): Job {
         val destination = job.destination()
-        val pending = writers.getOrPut(destination) { mutableSetOf() }
-        val predecessors = pending.toList()
-        val handle = scope.launch(start = CoroutineStart.LAZY) {
-            // A removed job can still own its partial file while the backend settles.
-            // Wait before taking a slot so unrelated episodes can start in the meantime.
-            predecessors.joinAll()
-            semaphore.withPermit {
+        val handle = scope.launch(playbackGate, start = CoroutineStart.LAZY) {
                 synchronized(enqueueLock) {
-                    if (handles[job.id] !== coroutineContext[Job]) return@withPermit
+                    if (handles[job.id] !== coroutineContext[Job] || !isActive) return@launch
                     _jobs.update { list ->
                         list.map {
-                            if (it.id == job.id && it.status == DownloadStatus.Queued) {
+                            if (it.id == job.id && it.status == DownloadStatus.Queued && it.pauseReason == null) {
                                 it.copy(status = DownloadStatus.Running, downloaded = 0L, total = null, progressFraction = null, error = null)
                             } else it
                         }
                     }
                 }
-                if (_jobs.value.none { it.id == job.id && it.status == DownloadStatus.Running }) return@withPermit
+                if (_jobs.value.none { it.id == job.id && it.status == DownloadStatus.Running }) return@launch
                 val startedAt = System.nanoTime()
                 // Resolution can replace the initial provider before the very first byte.
                 var activeProvider: String? = null
                 try {
                     val (result, transferMs) = try {
-                        download(job, forceRefresh) { activeProvider = it }
+                        guardedDownload(job, forceRefresh) { activeProvider = it }
                     } catch (timeout: TimeoutCancellationException) {
                         coroutineContext.ensureActive()
                         throw IllegalStateException("The download timed out. Retry or choose another server.", timeout)
@@ -392,37 +434,142 @@ class DownloadQueueManager(
                     }
                     if (failed != null) notifyTerminal(failed, DownloadEventOutcome.Failure)
                 }
-            }
         }
         handles[job.id] = handle
-        pending.add(handle)
-        handle.invokeOnCompletion { cause ->
+        handle.invokeOnCompletion {
             synchronized(enqueueLock) {
-                pending.remove(handle)
-                if (pending.isEmpty()) writers.remove(destination)
-                if (handles.remove(job.id, handle) && cause is kotlinx.coroutines.CancellationException) {
-                    // A job cancelled while waiting for a permit never enters the runner's catch.
+                writers.remove(destination)
+                handles.remove(job.id, handle)
+                if (!scope.isActive) {
+                    // Transient shutdown state only. Keep the checkpoint for the next launch.
                     _jobs.update { list ->
                         list.map {
-                            if (it.id == job.id && it.status == DownloadStatus.Queued) it.copy(status = DownloadStatus.Cancelled) else it
+                            if (it.status == DownloadStatus.Queued && it.pauseReason == null) it.copy(status = DownloadStatus.Cancelled) else it
                         }
                     }
                 }
             }
+            dispatch()
         }
         return handle
     }
 
-    private fun finishJob(id: String, terminal: (DownloadJob) -> DownloadJob): DownloadJob? {
-        while (true) {
-            val jobs = _jobs.value
-            val current = jobs.firstOrNull { it.id == id && it.status == DownloadStatus.Running } ?: return null
-            val finished = terminal(current)
-            if (_jobs.compareAndSet(jobs, jobs.map { if (it.id == id) finished else it })) {
-                synchronized(enqueueLock) { checkpoint() }
-                return finished
+    private fun finishJob(id: String, terminal: (DownloadJob) -> DownloadJob): DownloadJob? = synchronized(enqueueLock) {
+        val current = _jobs.value.firstOrNull { it.id == id && it.status == DownloadStatus.Running } ?: return null
+        val finished = terminal(current)
+        _jobs.update { rows -> rows.map { if (it.id == id) finished else it } }
+        checkpoint()
+        finished
+    }
+
+    private suspend fun guardedDownload(
+        job: DownloadJob,
+        forceRefresh: Boolean,
+        onProvider: (String?) -> Unit,
+    ): Pair<LocalEpisode, Long?> = coroutineScope {
+        val root = requireNotNull(job.downloadRoot)
+        fun checkReserve() {
+            if ((freeBytes(root) ?: return) < STORAGE_RESERVE) {
+                pauseMatching(DownloadPause.LowStorage, job.id)
             }
         }
+        // The queue already owns a background worker. Check synchronously on it
+        // before any source request, preserving the dispatch order.
+        checkReserve()
+        coroutineContext.ensureActive()
+        val guard = launch(start = CoroutineStart.UNDISPATCHED) {
+            while (isActive) {
+                delay(1_000)
+                withContext(Dispatchers.IO) { checkReserve() }
+            }
+        }
+        try {
+            download(job, forceRefresh, onProvider)
+        } finally {
+            guard.cancel()
+        }
+    }
+
+    fun pause(id: String) = pauseMatching(DownloadPause.User, id)
+    fun pauseAll() = pauseMatching(DownloadPause.User, null)
+
+    private fun pauseMatching(reason: DownloadPause, id: String?) {
+        val stop = synchronized(enqueueLock) {
+            if (reason == DownloadPause.Playback && !buffering) return
+            val ids = _jobs.value.filter { row ->
+                (id == null || row.id == id) &&
+                    (row.status == DownloadStatus.Queued || row.status == DownloadStatus.Running) &&
+                    (row.pauseReason == null || (reason == DownloadPause.User && row.pauseReason == DownloadPause.Playback)) &&
+                    (reason != DownloadPause.Playback || row.status == DownloadStatus.Queued ||
+                        // Segmented streams may lose their entire partial file on cancel.
+                        // Let HLS yield at segment boundaries and leave external muxers alone.
+                        (DirectMediaDownloader.isDirectMediaUrl(row.url) && (row.progressFraction ?: 0f) < 0.98f))
+            }.mapTo(mutableSetOf()) { it.id }
+            if (ids.isEmpty()) return
+            _jobs.update { rows ->
+                rows.map { row ->
+                    if (row.id in ids && (row.status == DownloadStatus.Queued || row.status == DownloadStatus.Running))
+                        row.copy(status = DownloadStatus.Queued, pauseReason = reason)
+                    else row
+                }
+            }
+            if (reason != DownloadPause.Playback) checkpoint()
+            ids.mapNotNull { handles[it] }
+        }
+        stop.forEach { it.cancel() }
+    }
+
+    fun resume(id: String) = resumeMatching(id)
+    fun resumeAll() = resumeMatching(null)
+
+    private fun resumeMatching(id: String?) {
+        synchronized(enqueueLock) {
+            val ids = _jobs.value.filter { it.pauseReason != null && (id == null || it.id == id) }
+                .mapTo(mutableSetOf()) { it.id }
+            if (ids.isEmpty()) return
+            refresh.addAll(ids)
+            _jobs.update { rows ->
+                rows.map { row ->
+                    if (row.id in ids) row.copy(pauseReason = if (buffering) DownloadPause.Playback else null) else row
+                }
+            }
+            checkpoint()
+        }
+        dispatch()
+    }
+
+    // Hold new jobs immediately. Only interrupt active work for sustained starvation,
+    // so opening a stream or a short seek does not repeatedly restart a transfer.
+    fun setPlaybackBuffering(active: Boolean) {
+        synchronized(enqueueLock) {
+            if (buffering == active) return
+            playbackGate.buffering = active
+            playbackHold?.cancel()
+            playbackHold = null
+            if (active) {
+                playbackHold = scope.launch {
+                    delay(2_000)
+                    pauseMatching(DownloadPause.Playback, null)
+                }
+                return
+            }
+            refresh.addAll(_jobs.value.filter { it.pauseReason == DownloadPause.Playback }.map { it.id })
+            _jobs.update { rows ->
+                rows.map { if (it.pauseReason == DownloadPause.Playback) it.copy(pauseReason = null) else it }
+            }
+        }
+        dispatch()
+    }
+
+    // IDs, not row indexes, keep a drop safe when another job finishes mid-drag.
+    fun moveQueued(id: String, targetId: String) = synchronized(enqueueLock) {
+        if (id == targetId) return@synchronized
+        _jobs.update { rows ->
+            val from = rows.indexOfFirst { it.id == id && it.status == DownloadStatus.Queued }
+            val to = rows.indexOfFirst { it.id == targetId && it.status == DownloadStatus.Queued }
+            if (from < 0 || to < 0) rows else rows.toMutableList().apply { add(to, removeAt(from)) }
+        }
+        checkpoint()
     }
 
     private fun notifyTerminal(job: DownloadJob, outcome: DownloadEventOutcome) {
@@ -448,6 +595,7 @@ class DownloadQueueManager(
         }
         var attempt = 0
         while (true) {
+            playbackGate.awaitBandwidth()
             attempt++
             val url = source?.url ?: job.url
             val headers = source?.headers ?: job.headers
@@ -549,10 +697,11 @@ class DownloadQueueManager(
             _jobs.update { list ->
                 list.map {
                     if (it.id == id && (it.status == DownloadStatus.Queued || it.status == DownloadStatus.Running)) {
-                        it.copy(status = DownloadStatus.Cancelled)
+                        it.copy(status = DownloadStatus.Cancelled, pauseReason = null)
                     } else it
                 }
             }
+            refresh.remove(id)
             checkpoint()
             current
         }
@@ -560,7 +709,7 @@ class DownloadQueueManager(
     }
 
     fun retry(id: String) {
-        val handle = synchronized(enqueueLock) {
+        synchronized(enqueueLock) {
             val job = _jobs.value.firstOrNull { it.id == id } ?: return
             if (job.status != DownloadStatus.Failed && job.status != DownloadStatus.Cancelled) return
             if (activeDuplicate(job) != null) return
@@ -571,18 +720,19 @@ class DownloadQueueManager(
                 progressFraction = null,
                 error = null,
             )
-            _jobs.update { list -> list.map { if (it.id == id) fresh else it } }
+            _jobs.update { list -> list.map { if (it.id == id) fresh.pendingForPlayback() else it } }
             checkpoint()
-            prepareJob(fresh, forceRefresh = true)
+            refresh.add(id)
         }
-        handle.start()
+        dispatch()
     }
 
     fun remove(id: String) {
         val handle = synchronized(enqueueLock) {
             _jobs.update { list -> list.filter { it.id != id } }
             checkpoint()
-            handles.remove(id)
+            refresh.remove(id)
+            handles[id]
         }
         handle?.cancel()
     }
@@ -594,5 +744,6 @@ class DownloadQueueManager(
 
     private companion object {
         const val MAX_SOURCE_ATTEMPTS = 4
+        const val STORAGE_RESERVE = 256L * 1024 * 1024
     }
 }

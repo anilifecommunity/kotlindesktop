@@ -158,6 +158,7 @@ internal fun downloadQueueProgress(jobs: List<DownloadJob>): Float? {
     var count = 0
     var sum = 0.0
     for (job in jobs) {
+        if (job.pauseReason != null) continue
         when (job.status) {
             DownloadStatus.Queued -> count++
             DownloadStatus.Running -> {
@@ -1511,6 +1512,17 @@ private fun AniLifeAppContent(
                         }
                         PlayerScreen(
                             fillerEpisodes = filler,
+                            loadSeasonDetail = if (isSillyMode) null else repository::detail,
+                            onOpenSeason = { id ->
+                                if (routeGeneration == playerNavigationGeneration && screen is Screen.Player) {
+                                    goBack()
+                                    navigateTo(Screen.Detail(id))
+                                }
+                            },
+                            onStreamingBuffering = { active ->
+                                downloadQueue.setPlaybackBuffering(active)
+                                caveDownloads.queue.setPlaybackBuffering(active)
+                            },
                             onFirstFrame = {
                                 if (firstFrame.complete(Unit) && !privatePlayback && routeGeneration == playerNavigationGeneration) {
                                     target.resumeStartedNanos?.let { start ->

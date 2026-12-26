@@ -277,7 +277,7 @@ fun DownloadsScreen(
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
         GlassTabBar(
-            labels = listOf(uiText(UiText.DOWNLOADS), uiText(UiText.DOWNLOAD_UPSCALE)),
+            labels = listOf(uiText(UiText.DOWNLOADS), uiText(UiText.DOWNLOAD_UPSCALE), queueTabLabel(downloadJobs)),
             selectedIndex = topTab,
             onSelect = { topTab = it },
             modifier = Modifier.padding(horizontal = 32.dp, vertical = 8.dp),
@@ -409,6 +409,7 @@ fun DownloadsScreen(
             )
         } else {
             EpisodeList(
+                queueManager = queueManager,
                 episodes = episodes,
                 initialTab = if (episodes.any { it.anime.id == selectedDownloadAnime?.id }) "library" else "queue",
                 onPlay = onPlay,
@@ -460,6 +461,8 @@ fun DownloadsScreen(
                 upscaleEnabled = episodes.isNotEmpty(),
             )
         }
+        } else if (topTab == 2) {
+            DownloadTransfers(queueManager, downloadJobs)
         } else {
             UpscaleProgressTab(
                 jobs = upscaleJobs,
@@ -1079,7 +1082,7 @@ private fun buildDownloadsHomeItems(
                 error = null
             }
             DownloadStatus.Queued -> {
-                statusText = "Episode ${job.episode.episodeLabel()} · Queued"
+                statusText = "Episode ${job.episode.episodeLabel()} · ${if (job.pauseReason == null) "Queued" else "Paused"}"
                 progress = 0f
                 error = null
             }
@@ -1330,6 +1333,7 @@ internal fun retryableSeriesFailures(seriesJobs: List<DownloadJob>, saved: List<
 
 @Composable
 private fun EpisodeList(
+    queueManager: DownloadQueueManager,
     episodes: List<LocalEpisode>,
     initialTab: String = "library",
     onPlay: (String, String) -> Unit,
@@ -1709,6 +1713,7 @@ private fun EpisodeList(
             }
             val queueRow: @Composable (DownloadJob) -> Unit = { job ->
                 DownloadJobRow(
+                    queue = queueManager,
                     job = job,
                     onCancel = { onCancelDownload(job.id) },
                     onRetry = { onRetryDownload(job.id) },
@@ -1901,6 +1906,7 @@ private fun EpisodeList(
                 LazyColumn(Modifier.fillMaxSize(), state = queueListState, contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(selectedQueueJobs, key = { it.id }) { job ->
                         DownloadJobRow(
+                            queue = queueManager,
                             job = job,
                             onCancel = { onCancelDownload(job.id) },
                             onRetry = { onRetryDownload(job.id) },
@@ -2148,6 +2154,7 @@ private fun chooseCoverFile(title: String, imageFilesLabel: String): Path? {
 
 @Composable
 private fun DownloadJobRow(
+    queue: DownloadQueueManager,
     job: DownloadJob,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
@@ -2169,6 +2176,7 @@ private fun DownloadJobRow(
                 Text(job.title, color = DownloadText, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     "Episode ${job.episode.episodeLabel()} · ${when {
+                        job.pauseReason != null -> downloadPauseLabel(job.pauseReason)
                         job.status == DownloadStatus.Running && job.downloaded == 0L -> "Finding video source…"
                         job.status == DownloadStatus.Running && fraction != null -> "Downloading · ${(fraction * 100).toInt().coerceIn(0, 100)}%"
                         job.status == DownloadStatus.Running -> "Downloading"
@@ -2180,6 +2188,7 @@ private fun DownloadJobRow(
             }
             when (job.status) {
                 DownloadStatus.Running, DownloadStatus.Queued -> {
+                    DownloadPauseButton(queue, job)
                     OutlinedButton(onClick = onCancel, shape = RoundedCornerShape(8.dp)) { Text(uiText(UiText.CANCEL), fontSize = 12.sp) }
                 }
                 DownloadStatus.Failed, DownloadStatus.Cancelled -> {
@@ -2194,6 +2203,7 @@ private fun DownloadJobRow(
         if (job.status == DownloadStatus.Running || job.status == DownloadStatus.Queued) {
             Text(
                 when {
+                    job.pauseReason != null -> downloadPauseHelp(job.pauseReason)
                     job.status == DownloadStatus.Queued -> "Waiting to start…"
                     job.downloaded == 0L -> "Finding a video source…"
                     job.total != null && job.total > 0L -> "${formatBytes(job.downloaded)} of ${formatBytes(job.total)}"
@@ -2217,7 +2227,7 @@ private fun DownloadJobRow(
                             .height(6.dp)
                             .background(DownloadAccent),
                     )
-                } else {
+                } else if (job.pauseReason == null) {
                     androidx.compose.material3.LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(6.dp),
                         color = DownloadAccent,

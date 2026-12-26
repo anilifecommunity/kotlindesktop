@@ -17,7 +17,7 @@ internal object ProviderServerParser {
             "multi" -> requestedDub
             else -> server["dub"] as? Boolean ?: requestedDub
         }
-        val serverLanguage = normalizedLanguage(languageField(server["language"]) ?: languageField(server["languages"]))
+        val serverLanguages = languageList(server)
         val headers = (server["headers"] as? List<*>)?.mapNotNull { pair ->
             val parts = pair as? List<*> ?: return@mapNotNull null
             val key = parts.getOrNull(0) as? String ?: return@mapNotNull null
@@ -30,7 +30,10 @@ internal object ProviderServerParser {
             val url = stream["url"] as? String ?: return@mapNotNull null
             if (!isPlayableStreamUrl(url)) return@mapNotNull null
             val format = stream["format"] as? String ?: inferFormat(url)
-            val language = normalizedLanguage(languageField(stream["language"]) ?: serverLanguage)
+            val languages = languageList(stream).ifEmpty { serverLanguages }
+            val primary = if (dub && languages.size > 1 && languages.first() == "ja") {
+                languages.firstOrNull { it.isNotBlank() && it != "ja" }
+            } else languages.firstOrNull()
             val adult = (stream["adult"] as? Boolean)
                 ?: (stream["isAdult"] as? Boolean)
                 ?: (stream["nsfw"] as? Boolean)
@@ -47,7 +50,8 @@ internal object ProviderServerParser {
                 url = url,
                 headers = headers,
                 subtitles = parseSubtitles(server["subtitles"], url, headers),
-                language = language.orEmpty(),
+                language = primary.orEmpty(),
+                trackLanguages = languages.takeIf { it.size > 1 }.orEmpty(),
                 isAdult = adult,
                 audioKind = normalizedAudioKind,
             )
@@ -72,10 +76,14 @@ internal object ProviderServerParser {
         }.distinctBy(AnimeSubtitleSource::url)
     }
 
-    private fun languageField(value: Any?): String? = when (value) {
-        is String -> value.takeIf(String::isNotBlank)
-        is List<*> -> value.firstOrNull { it is String && it.isNotBlank() } as? String
-        else -> null
+    private fun languageList(fields: Map<*, *>): List<String> {
+        val single = fields["language"]
+        val list = fields["languages"] as? List<*> ?: single as? List<*>
+        if (!list.isNullOrEmpty() && list.size <= 128) {
+            // Empty slots keep the correspondence with the actual audio track order.
+            return list.map { normalizedLanguage(it as? String).orEmpty() }
+        }
+        return listOfNotNull(normalizedLanguage(single as? String ?: fields["languages"] as? String))
     }
 
     private fun normalizedLanguage(value: String?): String? {

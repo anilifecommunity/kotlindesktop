@@ -56,6 +56,7 @@ data class AnimeVideoSource(
     val language: String = "",
     val isAdult: Boolean = false,
     val audioKind: String? = null,
+    val trackLanguages: List<String> = emptyList(),
 ) {
     val label: String get() = listOfNotNull(provider, server, quality, format.uppercase()).joinToString(" · ")
     val audioLanguage: AudioLanguage get() = AudioLanguages.forSource(language, audio)
@@ -85,6 +86,7 @@ internal fun mergeVideoSources(sources: List<AnimeVideoSource>): List<AnimeVideo
             )
             best.copy(
                 language = duplicates.firstOrNull { it.language.isNotBlank() }?.language ?: best.language,
+                trackLanguages = duplicates.map { it.trackLanguages }.maxByOrNull { it.size }.orEmpty(),
                 subtitles = duplicates.flatMap(AnimeVideoSource::subtitles).distinctBy(AnimeSubtitleSource::url)
                     .filter { subtitleOriginAllowed(best.url, it.url, best.headers) },
             )

@@ -166,6 +166,9 @@ fun PlayerScreen(
     fillerEpisodes: Set<Double> = emptySet(),
     onPlaybackOutcome: (String, Boolean) -> Unit = { _, _ -> },
     onFirstFrame: () -> Unit = {},
+    onStreamingBuffering: (Boolean) -> Unit = {},
+    loadSeasonDetail: (suspend (Long) -> AnimeDetail)? = null,
+    onOpenSeason: (Long) -> Unit = {},
     onBack: () -> Unit,
 ) {
     val privacyLatch = remember { me.enivzoy.anilife.app.data.PlaybackPrivacyGate(privatePlayback) }
@@ -352,6 +355,7 @@ fun PlayerScreen(
                 externalAudioUrl = if (prankActive) null else audioUrl,
                 fallbackDurationSeconds = fallbackDurationSeconds,
                 serverSubtitles = if (prankActive) emptyList() else selectedSource?.subtitles.orEmpty(),
+                trackLanguages = if (prankActive) emptyList() else selectedSource?.trackLanguages.orEmpty(),
                 startPositionSeconds = if (prankActive) 0.0 else resumePosition,
                 subtitlesByDefault = !prankActive && series.captionsEnabled(settings.subtitlesByDefault),
                 subtitleLanguage = series.captions?.takeUnless { it == "on" || it == "off" } ?: settings.subtitleLanguage,
@@ -393,6 +397,7 @@ fun PlayerScreen(
             retry = retry,
             headers = if (prankActive) emptyMap() else headers,
             subtitles = if (prankActive) emptyList() else selectedSource?.subtitles.orEmpty(),
+            trackLanguages = if (prankActive) emptyList() else selectedSource?.trackLanguages.orEmpty(),
             audioLanguage = if (prankActive) null else selectedSource?.playbackAudioLanguage,
             audioIsDub = if (prankActive) false else (selectedSource?.audio ?: audioTrack).equals("Dub", true),
             label = if (prankActive) null else selectedSource?.let { source ->
@@ -400,8 +405,8 @@ fun PlayerScreen(
             },
         )
     }
-    val audioChoices = remember(engine?.audioTracks, playableAlternatives, url, engine?.currentLoadedUrl) {
-        buildAudioChoices(engine?.audioTracks.orEmpty(), playableAlternatives, engine?.currentLoadedUrl ?: url)
+    val audioChoices = remember(engine?.audioTracks, playableAlternatives, url, engine?.currentLoadedUrl, audioTrack) {
+        buildAudioChoices(engine?.audioTracks.orEmpty(), playableAlternatives, engine?.currentLoadedUrl ?: url, audioTrack)
     }
     LaunchedEffect(engine, settings.subtitleAppearance) {
         engine?.applySubtitleAppearance(settings.subtitleAppearance)
@@ -548,6 +553,28 @@ fun PlayerScreen(
         }
     }
     val buffering = engine?.pausedForCache == true || health != StreamHealth.OK
+    val reportBuffering by rememberUpdatedState(onStreamingBuffering)
+    val waitingForStream = remote && buffering && !prankActive && engine != null && engine.error == null &&
+        !engine.hasEnded && !isTransitioningEpisode && (engine.isPlaying || engine.pausedForCache)
+    LaunchedEffect(waitingForStream) { reportBuffering(waitingForStream) }
+    DisposableEffect(Unit) { onDispose { reportBuffering(false) } }
+
+    val offsetKey = remember(seriesId, selectedSource, remote, prankActive) {
+        if (prankActive) null else subtitleOffsetKey(seriesId, selectedSource, remote)
+    }
+    LaunchedEffect(engine, engine?.isLoading, offsetKey, settings.rememberSeriesPlayback) {
+        if (engine != null && !engine.isLoading && engine.error == null && !prankActive) {
+            engine.shiftSubtitles(settings.subtitleOffset(offsetKey))
+        }
+    }
+    fun setSubtitleOffset(value: Double) {
+        if (engine == null || !value.isFinite() || prankActive) return
+        val offset = value.coerceIn(-600.0, 600.0)
+        engine.shiftSubtitles(offset)
+        if (offsetKey != null && settings.rememberSeriesPlayback) privacyLatch.whenAllowed {
+            onSettingsChange { it.withSubtitleOffset(offsetKey, offset) }
+        }
+    }
     val previews = remember(engine, playbackUrl, headers, isPrivatePlayback, settings.performanceMode, settings.proxyMode) {
         if (engine == null || playbackUrl == null || prankActive || isPrivatePlayback || settings.performanceMode) null
         else TimelinePreview(playbackUrl, canProbeTimeline(playbackUrl, headers, settings.proxyMode == "direct"), headers)
@@ -596,6 +623,13 @@ fun PlayerScreen(
         onDispose { if (simulatedWasActive.value) reportPresence(null) }
     }
     var accumulatedSeekSeconds by remember { mutableStateOf(0.0) }
+    var undoSeek by remember(engine, playbackUrl, episode) { mutableStateOf<SeekUndo?>(null) }
+    LaunchedEffect(undoSeek) {
+        if (undoSeek != null) {
+            delay(5_000L)
+            undoSeek = null
+        }
+    }
     var seekJob by remember { mutableStateOf<Job?>(null) }
     fun requestSeek(delta: Double) {
         if (handoff != null || (engine == null && !previewRoute) || !delta.isFinite() || delta == 0.0) return
@@ -607,7 +641,10 @@ fun PlayerScreen(
             val amount = accumulatedSeekSeconds
             accumulatedSeekSeconds = 0.0
             val player = engine
-            if (player != null) player.seekRelative(amount)
+            if (player != null) {
+                undoSeek = undoForSeek(player.positionSeconds, player.positionSeconds + amount)
+                player.seekRelative(amount)
+            }
             else simulatedPosition = (simulatedPosition + amount).coerceIn(0.0, fallbackDurationSeconds)
         }
     }
@@ -728,7 +765,16 @@ fun PlayerScreen(
 
     var upNextDismissed by remember(detail?.id, episode) { mutableStateOf(false) }
     val sleep = rememberPlayerSleepTimer(engine) { upNextDismissed = true }
-    val allowAutoplay = !sleep.expired && canAutoplayEpisode(settings.autoplayNextEpisode, upNextDismissed, prankActive)
+    var timerEpisode by remember(detail?.id) { mutableStateOf(episode) }
+    LaunchedEffect(episode) {
+        if (episode != null && timerEpisode != episode) {
+            if (timerEpisode != null) sleep.episodeChanged()
+            timerEpisode = episode
+        }
+    }
+    var showStats by remember { mutableStateOf(false) }
+    val allowAutoplay = !sleep.expired && !sleep.stopAfterCurrent &&
+        canAutoplayEpisode(settings.autoplayNextEpisode, upNextDismissed, prankActive)
     LaunchedEffect(engine, engine?.hasEnded, allowAutoplay, next) {
         if (engine?.hasEnded == true && allowAutoplay) next?.let(requestEpisodeChange)
     }
@@ -779,7 +825,7 @@ fun PlayerScreen(
     // The next episode is offered in the file's last half-minute, with a countdown that plays it
     // unless the viewer stays. Counted in played time, so a pause holds the count.
     val preload by rememberUpdatedState(onPreloadNext)
-    val preloadDue = onPreloadNext != null && next != null && remote && !isPrivatePlayback && !scrubbing &&
+    val preloadDue = !sleep.stopAfterCurrent && onPreloadNext != null && next != null && remote && !isPrivatePlayback && !scrubbing &&
         !prankActive && !isTransitioningEpisode && !upNextDismissed && isPlaying && !buffering &&
         engine?.currentLoadedUrl == playbackUrl && engine?.error == null &&
         shouldPreloadNext(settings, positionSeconds, durationSeconds)
@@ -791,7 +837,7 @@ fun PlayerScreen(
         preloaded = true
         preload?.invoke(next)
     }
-    val upNextDue = allowAutoplay && !isTransitioningEpisode && engine != null && !engine.hasEnded &&
+    val upNextDue = allowAutoplay && undoSeek == null && !isTransitioningEpisode && engine != null && !engine.hasEnded &&
         next != null && nextEpisodeDue(positionSeconds, durationSeconds, skipTimes?.outro)
     var upNextCountdown by remember(title, episode, url) { mutableStateOf<Int?>(null) }
     val playingNow = rememberUpdatedState(isPlaying && !scrubbing && !buffering && engine?.error == null && engine?.isLoading != true)
@@ -912,10 +958,7 @@ fun PlayerScreen(
             onSpeedChange = { delta ->
                 changeSpeed(playbackSpeed + delta)
             },
-            onSubtitleDelay = { delta ->
-                val action = if (delta > 0) PlayerAction.SUBTITLE_DELAY_LATER else PlayerAction.SUBTITLE_DELAY_EARLIER
-                if (engine != null) engine.runPlayerAction(action)
-            },
+            onSubtitleDelay = { delta -> engine?.let { setSubtitleOffset(it.subtitleDelaySeconds + delta) } },
             onFrameStep = { direction ->
                 if (engine != null) {
                     engine.runPlayerAction(
@@ -1181,7 +1224,11 @@ fun PlayerScreen(
             onForward = { requestSeek(10.0) },
             onNext = { manualNext?.let(requestEpisodeChange) },
             onSeek = { seconds ->
-                if (engine != null) engine.seekTo(seconds)
+                if (engine != null) {
+                    val from = if (engine.isLoading && engine.positionSeconds == 0.0) resumePosition else engine.positionSeconds
+                    undoSeek = undoForSeek(from, seconds)
+                    engine.seekTo(seconds)
+                }
                 else simulatedPosition = seconds.coerceIn(0.0, fallbackDurationSeconds)
             },
             bottomLeftActions = {
@@ -1207,7 +1254,7 @@ fun PlayerScreen(
                         PlayerButton.EPISODES -> if (episodeRows.isNotEmpty()) PlayerActionPill(
                             label, Icons.Rounded.VideoLibrary, { openPanel = "episodes" }, showLabels,
                         )
-                        PlayerButton.AUDIO -> if (audioChoices.size > 1 || audioResolving) {
+                        PlayerButton.AUDIO -> {
                             val currentAudio = audioChoices.firstOrNull(PlayerAudioChoice::selected)
                             PlayerActionPill(
                                 currentAudio?.label?.let { "$label · $it" } ?: label,
@@ -1249,9 +1296,13 @@ fun PlayerScreen(
             speed = playbackSpeed,
             onSpeedChange = ::changeSpeed,
             subtitleDelay = engine?.subtitleDelaySeconds ?: 0.0,
-            onSubtitleDelay = { value -> engine?.shiftSubtitles(value) },
+            onSubtitleDelay = ::setSubtitleOffset,
             sleepRemaining = sleep.remaining,
             onSleepTimer = sleep::set,
+            sleepEpisodes = sleep.episodesLeft,
+            onSleepEpisodes = sleep::afterEpisodes,
+            showStats = showStats,
+            onToggleStats = { showStats = !showStats },
             screenSize = settings.contentScale,
             onScreenSizeChange = { value -> onSettingsChange { it.copy(contentScale = value) } },
             resolution = settings.preferredResolution,
@@ -1297,6 +1348,30 @@ fun PlayerScreen(
                 openPanel = null
             },
         )
+        }
+        if (!isCapturingScreenshot && !prankActive && !isPipMode && !isTransitioningEpisode && openPanel == null) {
+            if (showStats && engine != null && !engine.hasEnded) {
+                PlaybackStats(engine, Modifier.align(Alignment.TopStart).padding(start = 24.dp, top = 112.dp))
+            }
+            undoSeek?.let { undo ->
+                if (engine != null && !engine.hasEnded && engine.error == null && !scrubbing) {
+                    Text(
+                        uiText(UiText.PLAYER_UNDO_SEEK) + " · " + formatPlayerTime(undo.origin),
+                        Modifier.align(Alignment.TopCenter).padding(top = 54.dp).clip(RoundedCornerShape(24.dp))
+                            .background(Color.Black.copy(alpha = 0.78f)).clickable {
+                                seekJob?.cancel()
+                                accumulatedSeekSeconds = 0.0
+                                undoSeek = null
+                                engine.seekTo(undo.origin)
+                            }.padding(horizontal = 16.dp, vertical = 9.dp),
+                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            if (engine?.hasEnded == true && manualNext == null && detail != null && episode != null &&
+                loadSeasonDetail != null && !settings.offlineMode && !isPrivatePlayback && !sleep.stopAfterCurrent) {
+                NextSeasonOffer(detail, episode, loadSeasonDetail, onOpenSeason, Modifier.align(Alignment.Center))
+            }
         }
         val message = feedbackText()
         if (message != null && !isCapturingScreenshot && !prankActive) {

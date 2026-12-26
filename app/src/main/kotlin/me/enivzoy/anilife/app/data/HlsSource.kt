@@ -287,6 +287,7 @@ internal object HlsSource {
                 var index = 0
                 while (index < playlist.segments.size) {
                     coroutineContext.ensureActive()
+                    coroutineContext[DownloadPlaybackGate]?.awaitBandwidth()
                     val window = playlist.segments.subList(index, minOf(index + PARALLEL, playlist.segments.size))
                     val fetched = coroutineScope {
                         window.map { segment ->

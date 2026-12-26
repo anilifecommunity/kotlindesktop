@@ -242,6 +242,9 @@ private fun HomeContent(
 ) {
     val eventRow = if (!settings.homeEvents) null else rememberEventRow(repository, caveMode, settings.strictFilter, settings.titleLanguage)
     val storedEntries by continueStore.entries.collectAsState()
+    val removal = remember(continueStore, caveMode, settings.caveIncognito, settings.strictFilter) {
+        HomeRemoval(continueStore)
+    }
     val continueEntries = remember(storedEntries, caveMode, settings.strictFilter, settings.caveIncognito) {
         if (caveMode && settings.caveIncognito) emptyList() else storedEntries.filter {
             it.anime.isAdult == caveMode &&
@@ -371,7 +374,7 @@ private fun HomeContent(
                                     entry = entry,
                                     onResume = { e -> onContinue(e) },
                                     onDetails = onOpen,
-                                    onRemove = { id -> continueStore.remove(id) },
+                                    onRemove = removal::remove,
                                     upscaled = entry.anime.id in upscaledIds,
                                 )
                             }
@@ -422,6 +425,7 @@ private fun HomeContent(
             }
         }
         PageScrollbar(rememberScrollbarAdapter(listState), Modifier.align(Alignment.CenterEnd))
+        HomeRemovalNotice(removal, Modifier.align(Alignment.BottomCenter).padding(20.dp))
         if (!caveMode) SpotifyShortcut(reader = false, modifier = Modifier.align(Alignment.TopEnd).padding(20.dp))
         val source = drag.source
         val target = drag.target

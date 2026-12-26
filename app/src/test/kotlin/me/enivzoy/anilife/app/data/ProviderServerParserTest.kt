@@ -77,6 +77,15 @@ class ProviderServerParserTest {
     fun acceptsAListOfLanguagesForOlderFlavoursOfTheExtension() {
         val sources = ProviderServerParser.parse(server(language = listOf("pt-BR", "en")), "Provider", requestedDub = true)
         assertEquals("pt-BR", sources.single().language)
+        assertEquals(listOf("pt-BR", "en"), sources.single().trackLanguages)
+    }
+
+    @Test
+    fun aJapaneseFirstListKeepsTrackOrderButPrefersADubWhenRequested() {
+        val value = server(language = listOf("jpn", "hin", "tam"), dub = true)
+        val source = ProviderServerParser.parse(value, "Provider", requestedDub = true).single()
+        assertEquals(listOf("ja", "hi", "ta"), source.trackLanguages)
+        assertEquals("Hindi", source.resolvedLanguage)
     }
 
     @Test

@@ -101,6 +101,10 @@ internal fun PlayerPanelLayer(
     onSubtitleDelay: (Double) -> Unit = {},
     sleepRemaining: Int = 0,
     onSleepTimer: (Int) -> Unit = {},
+    sleepEpisodes: Int = 0,
+    onSleepEpisodes: (Int) -> Unit = {},
+    showStats: Boolean = false,
+    onToggleStats: () -> Unit = {},
 ) {
     if (panel == null) return
     val title = uiText(panelTitleKey(panel))
@@ -131,7 +135,7 @@ internal fun PlayerPanelLayer(
                 "settings" -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     SettingsPanel(volume, onVolumeChange, speed, onSpeedChange, screenSize, onScreenSizeChange,
                         resolution, onResolutionChange, autoplayNext, onAutoplayNextChange, controlLayout, onControlLayoutChange,
-                        sleepRemaining, onSleepTimer)
+                        sleepRemaining, onSleepTimer, sleepEpisodes, onSleepEpisodes, showStats, onToggleStats)
                 }
             }
         }
@@ -212,8 +216,6 @@ private fun ColumnScope.AudioPanel(
     error: String?,
     onSelect: (PlayerAudioChoice) -> Unit,
 ) {
-    Text(uiText(UiText.PLAYER_AUDIO).uppercase(), color = AniLifeColors.MutedForeground, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-    Spacer(Modifier.height(8.dp))
     if (choices.isEmpty() && !resolving) {
         EmptyPanelMessage(uiText(UiText.PLAYER_NO_AUDIO))
         error?.let { Message(it) }
@@ -227,30 +229,14 @@ private fun ColumnScope.AudioPanel(
                 choice.embeddedTrackId?.let { "track-$it" }
                     ?: "source-${choice.source?.url ?: choice.language.key}-${choice.source?.audio ?: ""}-${choice.language.key}"
             }) { choice ->
-                val playing = uiText(UiText.PLAYER_PLAYING_SOURCE)
-                val singleAudio = uiText(UiText.PLAYER_SINGLE_AUDIO)
-                val embeddedAudio = uiText(UiText.PLAYER_EMBEDDED_AUDIO)
-                val stream = uiText(UiText.PLAYER_STREAM)
-                val unknownLanguage = uiText(UiText.PLAYER_LANGUAGE_UNKNOWN)
+                val detail = choice.detail ?: when {
+                    single && !resolving -> uiText(UiText.PLAYER_SINGLE_AUDIO)
+                    choice.embedded -> uiText(UiText.PLAYER_EMBEDDED_AUDIO)
+                    else -> uiText(UiText.PLAYER_STREAM)
+                }
                 PanelChoice(
                     title = choice.label,
-                    subtitle = buildString {
-                        if (choice.selected) append(playing)
-                        if (single) {
-                            if (isNotEmpty()) append(" · ")
-                            append(singleAudio)
-                        } else {
-                            if (isNotEmpty()) append(" · ")
-                            append(
-                                if (choice.embedded) embeddedAudio
-                                else listOfNotNull(choice.source?.provider, choice.source?.server)
-                                    .filter(String::isNotBlank)
-                                    .joinToString(" · ")
-                                    .ifBlank { stream },
-                            )
-                        }
-                        if (!choice.language.known) append(" · $unknownLanguage")
-                    },
+                    subtitle = if (choice.selected) "${uiText(UiText.PLAYER_PLAYING_SOURCE)} · $detail" else detail,
                     selected = choice.selected,
                     onClick = { onSelect(choice) },
                 )
@@ -264,6 +250,10 @@ private fun ColumnScope.AudioPanel(
                     CircularProgressIndicator(Modifier.size(14.dp), color = AniLifeColors.MutedForeground, strokeWidth = 2.dp)
                     Text(uiText(UiText.PLAYER_CHECK_AUDIO), color = AniLifeColors.MutedForeground, fontSize = 12.sp)
                 }
+            }
+            if (choices.any { !it.language.known }) item(key = "audio-language-note") {
+                Text(uiText(UiText.PLAYER_LANGUAGE_UNKNOWN), color = AniLifeColors.MutedForeground, fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 8.dp))
             }
             error?.let { message -> item(key = "audio-error") { Message(message) } }
         }
@@ -394,6 +384,10 @@ private fun SettingsPanel(
     onControlLayoutChange: (String) -> Unit,
     sleepRemaining: Int,
     onSleepTimer: (Int) -> Unit,
+    sleepEpisodes: Int,
+    onSleepEpisodes: (Int) -> Unit,
+    showStats: Boolean,
+    onToggleStats: () -> Unit,
 ) {
     PanelSection(uiText(UiText.PLAYER_VOLUME), "${volume.toInt()}%")
     Slider(value = volume, onValueChange = onVolumeChange, valueRange = 0f..100f)
@@ -406,7 +400,12 @@ private fun SettingsPanel(
         }
     }
     Spacer(Modifier.height(20.dp))
-    PanelSection(uiText(UiText.PLAYER_SLEEP), if (sleepRemaining > 0) "${sleepRemaining}m" else uiText(UiText.PLAYER_OFF))
+    PanelSection(uiText(UiText.PLAYER_SLEEP), when {
+        sleepEpisodes == 1 -> uiText(UiText.PLAYER_AFTER_CURRENT)
+        sleepEpisodes > 1 -> uiText(UiText.PLAYER_AFTER_EPISODES, sleepEpisodes)
+        sleepRemaining > 0 -> "${sleepRemaining}m"
+        else -> uiText(UiText.PLAYER_OFF)
+    })
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(0, 15, 30, 60, 90).forEach { minutes ->
             Box(
@@ -416,6 +415,18 @@ private fun SettingsPanel(
             ) {
                 Text(if (minutes == 0) uiText(UiText.PLAYER_OFF) else "${minutes}m", color = Color.White, fontSize = 12.sp)
             }
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (count in 1..3) {
+            val label = if (count == 1) uiText(UiText.PLAYER_AFTER_CURRENT) else uiText(UiText.PLAYER_AFTER_EPISODES, count)
+            Box(
+                Modifier.weight(if (count == 1) 1.35f else 1f).clip(CircleShape)
+                    .background(Color.White.copy(alpha = if (sleepEpisodes == count) 0.23f else 0.09f))
+                    .selectable(sleepEpisodes == count, role = Role.RadioButton, onClick = { onSleepEpisodes(count) })
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(label, color = Color.White, fontSize = 11.sp) }
         }
     }
     Spacer(Modifier.height(20.dp))
@@ -464,6 +475,10 @@ private fun SettingsPanel(
             Text(uiText(UiText.PLAYER_AUTOPLAY_HELP), color = AniLifeColors.MutedForeground, fontSize = 10.sp)
         }
         Switch(checked = autoplayNext, onCheckedChange = onAutoplayNextChange)
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(uiText(UiText.PLAYER_STATS), Modifier.weight(1f).clickable(onClick = onToggleStats).padding(vertical = 10.dp), color = Color.White, fontSize = 13.sp)
+        Switch(checked = showStats, onCheckedChange = { onToggleStats() })
     }
 }
 

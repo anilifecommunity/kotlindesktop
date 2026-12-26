@@ -61,6 +61,11 @@ internal class DownloadQueueStore(
                 audioLanguage = value("language")?.let { AudioLanguages.parse(it)?.code },
                 preferredServer = safeText(value("server")) ?: "Auto",
                 status = if (failed) DownloadStatus.Failed else DownloadStatus.Queued,
+                pauseReason = if (failed) null else when (value("pause")) {
+                    "manual" -> DownloadPause.User
+                    "storage" -> DownloadPause.LowStorage
+                    else -> null
+                },
                 error = if (failed) "The previous download failed. Retry to find a fresh source." else null,
             )
         }.distinctBy(DownloadJob::id)
@@ -98,6 +103,11 @@ internal class DownloadQueueStore(
             put("server", safeText(job.preferredServer))
             put("language", job.audioLanguage?.let { AudioLanguages.parse(it)?.code })
             put("failed", job.status == DownloadStatus.Failed)
+            when (job.pauseReason) {
+                DownloadPause.User -> put("pause", "manual")
+                DownloadPause.LowStorage -> put("pause", "storage")
+                else -> Unit // A buffering hold ends when playback stops.
+            }
         }
         data.setProperty("count", count.toString())
         val parent = file.absoluteFile.parentFile.toPath()

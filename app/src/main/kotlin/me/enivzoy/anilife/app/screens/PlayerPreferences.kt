@@ -94,8 +94,21 @@ internal class PlayerSleepTimer {
         private set
     var remaining by mutableIntStateOf(0)
     val expired get() = deadline != null && remaining == 0
+    var episodesLeft by mutableIntStateOf(0)
+        private set
+    val stopAfterCurrent get() = episodesLeft == 1
+
+    fun afterEpisodes(count: Int) {
+        set(0)
+        episodesLeft = count.coerceIn(0, 3)
+    }
+
+    fun episodeChanged() {
+        if (episodesLeft > 0) episodesLeft--
+    }
 
     fun set(minutes: Int) {
+        episodesLeft = 0
         remaining = minutes.coerceIn(0, 90)
         deadline = if (remaining > 0) System.nanoTime() + remaining * 60_000_000_000L else null
     }

@@ -25,6 +25,7 @@ data class PlayerAudioChoice(
     val source: AnimeVideoSource? = null,
     val selected: Boolean = false,
     val label: String = AudioLanguages.displayName(language),
+    val detail: String? = null,
 ) {
     val embedded: Boolean get() = embeddedTrackId != null
 }
@@ -49,6 +50,26 @@ internal fun parseAudioTracks(elements: List<JsonObject>): List<PlayerAudioTrack
             selected = track.string("selected") == "true",
         )
     }
+
+// Never invent selectable tracks from a language list. Only supplement real, untagged
+// mpv tracks when the count and all known positions agree with the provider.
+internal fun List<PlayerAudioTrack>.withProviderLanguages(hints: List<String>): List<PlayerAudioTrack> {
+    if (hints.size != size || isEmpty()) return this
+    val languages = hints.map(AudioLanguages::parse)
+    forEachIndexed { index, track ->
+        val hint = languages[index]
+        if (track.language.known && hint != null && !audioLanguageMatches(track.language, hint)) return this
+    }
+    return mapIndexed { index, track ->
+        val hint = languages[index]
+        when {
+            hint == null -> track
+            !track.language.known -> track.copy(language = hint)
+            track.language.region == null && hint.region != null -> track.copy(language = hint)
+            else -> track
+        }
+    }
+}
 
 internal fun parseSubtitleTracks(trackListJson: String): List<PlayerSubtitleTrack> =
     parseSubtitleTracks(trackListElements(trackListJson))
@@ -103,77 +124,71 @@ internal fun chooseAudioTrack(tracks: List<PlayerAudioTrack>, wanted: AudioLangu
 private fun exactLanguageMatch(actual: AudioLanguage, wanted: AudioLanguage): Boolean =
     actual.code != null && actual.code == wanted.code && actual.region == wanted.region
 
-// Embedded wins when it exposes the same known language because it switches without a reload.
-// Provider sources are still shown when the language is unknown, so an unlabelled dub cannot be
-// hidden behind an unlabelled embedded track.
+private fun AnimeVideoSource.audioServerName(): String =
+    listOf(server, provider).map(String::trim).filter(String::isNotEmpty)
+        .distinctBy { it.lowercase() }.joinToString(" · ")
+
+// Prefer local track IDs for instant switching. An untagged track only describes its
+// own stream, so it cannot stand in for an untagged dub on another server.
 internal fun buildAudioChoices(
     tracks: List<PlayerAudioTrack>,
     sources: List<AnimeVideoSource>,
     currentSourceUrl: String?,
+    currentAudio: String? = null,
 ): List<PlayerAudioChoice> {
     val choices = mutableListOf<PlayerAudioChoice>()
     val selectedEmbedded = tracks.firstOrNull { it.selected }
-    val currentSource = sources.firstOrNull { it.url == currentSourceUrl }
-    val currentSourceIsDub = currentSource?.audio.equals("Dub", true)
-    val foldUnknownIntoDubSource = currentSourceIsDub &&
-        currentSource?.audioLanguage?.known == false &&
-        selectedEmbedded?.language?.known == false
-    val embeddedLanguages = tracks.map { it.language.key }.toSet()
+    val currentSource = sources.firstOrNull { it.url == currentSourceUrl && it.audio.equals(currentAudio, true) }
+        ?: sources.firstOrNull { it.url == currentSourceUrl }
+    val singleUntaggedSource = currentSource?.takeIf {
+        !it.audioLanguage.known && tracks.singleOrNull()?.language?.known == false
+    }
+    val languageCounts = tracks.groupingBy { it.language.key }.eachCount()
+    val embeddedLanguages = languageCounts.keys
     val embeddedHasJapanese = tracks.any { it.language.code == "ja" }
 
     tracks.forEach { track ->
         choices += PlayerAudioChoice(
             language = track.language,
             embeddedTrackId = track.id,
-            selected = track.selected && !(foldUnknownIntoDubSource && !track.language.known),
-            label = if (track.language.known) {
-                AudioLanguages.displayName(track.language)
-            } else {
-                track.label
+            detail = listOfNotNull(
+                singleUntaggedSource?.audioServerName()?.takeIf(String::isNotBlank),
+                track.label.takeIf { track.language.known && !it.equals(AudioLanguages.shortName(track.language), true) &&
+                    !it.equals(AudioLanguages.displayName(track.language), true) && !it.startsWith("Audio ") },
+                track.codec?.uppercase(),
+                track.channels?.let { "$it ch" },
+                "#${track.id}".takeIf { languageCounts.getValue(track.language.key) > 1 },
+            ).joinToString(" · ").ifEmpty { null },
+            selected = track.selected,
+            label = when {
+                track.language.known -> AudioLanguages.displayName(track.language)
+                singleUntaggedSource != null && track.label == "Audio ${track.id}" -> singleUntaggedSource.resolvedLanguage
+                else -> track.label
             },
         )
     }
 
-    sources.groupBy { it.audio.lowercase() to it.audioLanguage.key }.forEach { (identity, group) ->
-        val (role, languageKey) = identity
-        val isDub = role == "dub"
-        val language = group.first().audioLanguage
-        val coveredByEmbedded = languageKey in embeddedLanguages
-        if (!isDub) {
-            // The original stream is already represented by an embedded Japanese track, or by an
-            // unknown embedded track when nothing named Japanese is exposed. Keep one source row
-            // only when the player has not exposed the original track yet.
-            if (language.known && coveredByEmbedded) return@forEach
-            if (!language.known && (embeddedHasJapanese || "unknown" in embeddedLanguages)) return@forEach
-        } else if (language.known && coveredByEmbedded) {
-            return@forEach
-        }
-        val picked = group.firstOrNull { it.url == currentSourceUrl } ?: group.first()
-        val currentEmbedded = selectedEmbedded?.language
-        val sourceIsCurrent = picked.url == currentSourceUrl
-        val selected = sourceIsCurrent && when {
-            currentEmbedded == null -> true
-            currentEmbedded.known -> audioLanguageMatches(currentEmbedded, picked.audioLanguage) ||
-                (!picked.audioLanguage.known && isDub && currentEmbedded.code != "ja")
-            else -> isDub && !picked.audioLanguage.known
-        }
-        // Once a dubbed stream exposes the matching non-Japanese embedded track, that row is the
-        // actionable one; do not duplicate it with the provider stream row. An unknown-language
-        // dub row folds into any selected non-Japanese track.
-        if (sourceIsCurrent && isDub && currentEmbedded?.known == true && currentEmbedded.code != "ja" &&
-            (!picked.audioLanguage.known || audioLanguageMatches(currentEmbedded, picked.audioLanguage))
-        ) {
-            return@forEach
+    // Collapse quality variants, but retain a choice per server when no language is given.
+    sources.distinctBy { Triple(it.url, it.audio.lowercase(), it.audioLanguage.key) }.groupBy {
+        val language = it.audioLanguage
+        Triple(it.audio.lowercase(), language.key, if (language.known) null else it.audioServerName().lowercase())
+    }.values.forEach { group ->
+        val picked = group.firstOrNull { it == currentSource } ?: group.first()
+        val language = picked.audioLanguage
+        val isDub = picked.audio.equals("Dub", true)
+        val sourceIsCurrent = picked == currentSource
+        if (language.known && language.key in embeddedLanguages) return@forEach
+        if (!language.known) {
+            if (!isDub && embeddedHasJapanese) return@forEach
+            if (sourceIsCurrent && (singleUntaggedSource != null || selectedEmbedded?.language?.known == false)) return@forEach
+            if (sourceIsCurrent && isDub && selectedEmbedded != null && selectedEmbedded.language.code != "ja") return@forEach
         }
         choices += PlayerAudioChoice(
             language = language,
             source = picked,
-            selected = selected,
-            label = when {
-                language.known -> AudioLanguages.displayName(language)
-                isDub -> "Dubbed"
-                else -> "Original"
-            },
+            selected = sourceIsCurrent && selectedEmbedded == null,
+            label = picked.resolvedLanguage,
+            detail = picked.audioServerName().takeIf(String::isNotBlank),
         )
     }
 

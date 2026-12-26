@@ -16,6 +16,61 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PlayerPreferencesTest {
+    @Test
+    fun offsetsSurviveASettingsRestart(@org.junit.jupiter.api.io.TempDir root: java.nio.file.Path) {
+        val file = root.resolve("settings.properties").toFile()
+        file.writeText("audio=dub\n")
+        val store = me.enivzoy.anilife.app.data.AppSettingsStore(file)
+        val local = subtitleOffsetKey(21, null, remote = false)
+        store.update { it.withSubtitleOffset(local, -0.7) }
+        val restored = me.enivzoy.anilife.app.data.AppSettingsStore(file).settings.value
+        assertEquals(-0.7, restored.subtitleOffset(local))
+        assertEquals("dub", restored.audio)
+    }
+
+    @Test
+    fun sleepModesReplaceEachOtherAndStopOnlyOnFinalEpisode() {
+        val sleep = PlayerSleepTimer()
+        sleep.set(15)
+        sleep.afterEpisodes(3)
+        assertNull(sleep.deadline)
+        assertFalse(sleep.stopAfterCurrent)
+        sleep.episodeChanged()
+        assertEquals(2, sleep.episodesLeft)
+        sleep.episodeChanged()
+        assertTrue(sleep.stopAfterCurrent)
+        sleep.set(30)
+        assertFalse(sleep.stopAfterCurrent)
+        assertEquals(30, sleep.remaining)
+        sleep.afterEpisodes(1)
+        assertTrue(sleep.stopAfterCurrent)
+        sleep.set(0)
+        assertFalse(sleep.stopAfterCurrent)
+    }
+
+    @Test
+    fun undoOnlyOfferedForSubstantialManualJumps() {
+        assertNull(undoForSeek(100.0, 110.0))
+        assertNull(undoForSeek(Double.NaN, 130.0))
+        assertEquals(100.0, undoForSeek(100.0, 130.0)?.origin)
+        assertEquals(110.0, undoForSeek(110.0, 0.0)?.origin)
+    }
+
+    @Test
+    fun subtitleOffsetsArePerSeriesAndServerWithoutSavingPaths() {
+        val source = AnimeVideoSource("Provider", "Server", "Dub", "hls", "720p", "https://test/secret", emptyMap())
+        val key = subtitleOffsetKey(9, source, true)
+        val saved = AppSettings().withSubtitleOffset(key, 0.3000001)
+        assertFalse(saved.seriesSubtitleOffsets.contains("secret"))
+        assertEquals(0.3, saved.subtitleOffset(subtitleOffsetKey(9, source.copy(url = "new"), true)))
+        assertEquals(0.0, saved.subtitleOffset(subtitleOffsetKey(10, source, true)))
+        assertEquals(0.0, saved.subtitleOffset(subtitleOffsetKey(9, source.copy(server = "B"), true)))
+        assertEquals(0.0, saved.subtitleOffset(subtitleOffsetKey(9, null, false)))
+        assertEquals(0.0, saved.copy(rememberSeriesPlayback = false).subtitleOffset(key))
+        assertEquals(saved, saved.withSubtitleOffset(subtitleOffsetKey(null, source, true), 5.0))
+        assertEquals("", saved.withSubtitleOffset(key, 0.0).seriesSubtitleOffsets)
+    }
+
     @OptIn(androidx.compose.ui.InternalComposeUiApi::class, androidx.compose.ui.test.ExperimentalTestApi::class)
     @Test
     fun spaceTapAndHoldAreExclusiveEvenOnRepeatAndFocusLoss() = runDesktopComposeUiTest(320, 160) {

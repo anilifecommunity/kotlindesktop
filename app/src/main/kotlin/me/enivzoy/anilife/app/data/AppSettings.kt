@@ -171,6 +171,7 @@ data class AppSettings(
     val normalizeVolume: Boolean = false,
     val autoSkipFiller: Boolean = false,
     val seriesPlaybackPreferences: String = "",
+    val seriesSubtitleOffsets: String = "",
     val rememberSeriesPlayback: Boolean = true,
     val mangaDoublePage: Boolean = false,
     val mangaCropMargins: Boolean = false,
@@ -486,6 +487,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             spoilerProtection = properties.getProperty("spoilerProtection")?.toBooleanStrictOrNull() ?: false,
             autoSkipFiller = properties.getProperty("autoSkipFiller")?.toBooleanStrictOrNull() ?: false,
             seriesPlaybackPreferences = properties.getProperty("seriesPlaybackPreferences") ?: "",
+            seriesSubtitleOffsets = properties.getProperty("seriesSubtitleOffsets") ?: "",
             rememberSeriesPlayback = properties.getProperty("rememberSeriesPlayback")?.toBooleanStrictOrNull() ?: true,
             mangaDoublePage = properties.getProperty("mangaDoublePage")?.toBooleanStrictOrNull() ?: false,
             mangaCropMargins = properties.getProperty("mangaCropMargins")?.toBooleanStrictOrNull() ?: false,
@@ -694,6 +696,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("normalizeVolume", settings.normalizeVolume.toString())
             setProperty("autoSkipFiller", settings.autoSkipFiller.toString())
             setProperty("seriesPlaybackPreferences", settings.seriesPlaybackPreferences)
+            setProperty("seriesSubtitleOffsets", settings.seriesSubtitleOffsets)
             setProperty("rememberSeriesPlayback", settings.rememberSeriesPlayback.toString())
             setProperty("mangaDoublePage", settings.mangaDoublePage.toString())
             setProperty("mangaCropMargins", settings.mangaCropMargins.toString())
@@ -856,6 +859,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         autoplayCountdownSeconds = autoplayCountdownSeconds.coerceIn(1, 30),
         hiddenShortcuts = hiddenShortcuts.take(256),
         seriesPlaybackPreferences = seriesPlaybackPreferences.takeIf { it.length <= 131072 }.orEmpty(),
+        seriesSubtitleOffsets = seriesSubtitleOffsets.takeIf { it.length <= 8192 }.orEmpty(),
         wallpaperPath = wallpaperPath.take(4096),
         wallpaperBlur = wallpaperBlur.takeIf(Float::isFinite)?.coerceIn(0f, 32f) ?: 8f,
         wallpaperDim = wallpaperDim.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: .55f,

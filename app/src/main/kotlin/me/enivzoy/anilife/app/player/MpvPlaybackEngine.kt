@@ -150,6 +150,7 @@ class MpvPlaybackEngine(
     private val onRollback: (failedUrl: String, restoredUrl: String) -> Unit = { _, _ -> },
     private val onSourceFailure: (String, String) -> Unit = { _, _ -> },
     private val normalizeVolume: Boolean = false,
+    trackLanguages: List<String> = emptyList(),
 ) : AutoCloseable {
 
     private val audioUrl = externalAudioUrl
@@ -203,10 +204,25 @@ class MpvPlaybackEngine(
     @Volatile private var surface: Mpv.SoftwareVideoSurface? = null
     @Volatile private var worker: Thread? = null
     @Volatile private var sourceUrl = url
+    @Volatile private var openingAt = 0L
+    @Volatile private var openedInMs: Long? = null
+
+    private fun openStream(mpv: Mpv, url: String) {
+        openedInMs = null
+        openingAt = System.nanoTime()
+        mpv.loadfile(url)
+    }
+
+    internal fun readStats(): PlaybackSnapshot? {
+        val current = player ?: return null
+        if (closed.get() || isLoading || hasEnded) return null
+        return current.readPlaybackSnapshot(bufferedSeconds, openedInMs)
+    }
     @Volatile private var sourceHeaders = headers
     @Volatile private var sourceSubtitles = serverSubtitles
     @Volatile private var sourceAudioLanguage = preferredAudioLanguage
     @Volatile private var sourceAudioIsDub = preferredAudioIsDub
+    @Volatile private var sourceLanguages = trackLanguages
     @Volatile private var loadedUrl: String? = null
     @Volatile private var externalAudioAttached = false
     @Volatile private var lastGoodSource: LoadedSource? = null
@@ -222,6 +238,7 @@ class MpvPlaybackEngine(
         val subtitles: List<AnimeSubtitleSource>,
         val language: AudioLanguage?,
         val isDub: Boolean,
+        val languages: List<String>,
     )
     @Volatile private var activeSubtitleAppearance = subtitleAppearance
     @Volatile private var lastPresenceReportAt = 0L
@@ -275,7 +292,7 @@ class MpvPlaybackEngine(
             val target = mpv.createSoftwareVideoSurface(renderWidth, renderHeight, renderFormat)
             surface = target
             if (closed.get()) return
-            mpv.loadfile(sourceUrl)
+            openStream(mpv, sourceUrl)
 
             var nextFrameAt = System.nanoTime()
             while (!closed.get()) {
@@ -342,6 +359,7 @@ class MpvPlaybackEngine(
                 "aid", "sid", "track-list/count" -> refreshTracks()
             }
             Event.FileLoaded -> {
+                openedInMs = (System.nanoTime() - openingAt) / 1_000_000L
                 val firstLoad = lastGoodSource == null
                 synchronized(seekLock) { positionClock.reset() }
                 transition("playing")
@@ -367,7 +385,7 @@ class MpvPlaybackEngine(
                         ?: sourceSubtitles.firstOrNull()?.takeIf { subtitleTracks.isEmpty() }
                     preferred?.let(::addSubtitle)
                 }
-                lastGoodSource = LoadedSource(sourceUrl, sourceHeaders, sourceSubtitles, sourceAudioLanguage, sourceAudioIsDub)
+                lastGoodSource = LoadedSource(sourceUrl, sourceHeaders, sourceSubtitles, sourceAudioLanguage, sourceAudioIsDub, sourceLanguages)
                 pendingSwitchLabel = null
                 rollingBack = false
                 val restore = pendingRestore
@@ -616,7 +634,7 @@ class MpvPlaybackEngine(
         // A single audio track is the stream's audio by definition; there is nothing to switch.
         if (audioTracks.size == 1) return true
         val track = when {
-            language?.known == true -> chooseAudioTrack(audioTracks, language)
+            language?.known == true -> chooseAudioTrack(audioTracks, language) ?: if (isDub) preferredDubTrack(audioTracks) else null
             isDub -> preferredDubTrack(audioTracks)
             else -> audioTracks.firstOrNull { it.language.code == "ja" }
         } ?: return false
@@ -637,6 +655,7 @@ class MpvPlaybackEngine(
         audioIsDub: Boolean = false,
         allowRollback: Boolean = true,
         retry: Boolean = false,
+        trackLanguages: List<String> = emptyList(),
     ) {
         if (url.isBlank() || (url == sourceUrl && !retry)) return
         synchronized(this) {
@@ -671,6 +690,7 @@ class MpvPlaybackEngine(
             sourceSubtitles = subtitles
             sourceAudioLanguage = audioLanguage
             sourceAudioIsDub = audioIsDub
+            sourceLanguages = trackLanguages
             switchError = null
             rollingBack = false
             error = null
@@ -684,7 +704,7 @@ class MpvPlaybackEngine(
                 applyHeaders(mpv, headers)
                 runCatching { mpv.command("sub-remove") }
                 transition("loading", "switch")
-                mpv.loadfile(url)
+                openStream(mpv, url)
             }
         }
     }
@@ -752,8 +772,13 @@ class MpvPlaybackEngine(
 
     /** Shifts the subtitles earlier (negative) or later (positive), in seconds. */
     fun shiftSubtitles(seconds: Double) {
-        subtitleDelaySeconds = seconds
-        player?.setPropertyValue("sub-delay", seconds.toString())
+        if (!seconds.isFinite() || closed.get()) return
+        try {
+            player?.setPropertyValue("sub-delay", seconds.toString())
+            subtitleDelaySeconds = seconds
+        } catch (failure: IllegalStateException) {
+            logger.warn { "mpv could not update subtitle delay" }
+        }
     }
 
     fun setContentScale(scale: String) {
@@ -817,13 +842,14 @@ class MpvPlaybackEngine(
         sourceSubtitles = good.subtitles
         sourceAudioLanguage = good.language
         sourceAudioIsDub = good.isDub
+        sourceLanguages = good.languages
         pendingRestore = restore
         applyHeaders(mpv, good.headers)
         runCatching { mpv.command("sub-remove") }
         error = null
         loadedUrl = null
         transition("loading", "rollback")
-        mpv.loadfile(good.url)
+        openStream(mpv, good.url)
         return true
     }
 
@@ -835,7 +861,7 @@ class MpvPlaybackEngine(
         val text = runCatching { player?.getStringProperty("track-list") }.getOrNull() ?: return
         val tracks = trackListElements(text)
         subtitleTracks = parseSubtitleTracks(tracks)
-        audioTracks = parseAudioTracks(tracks)
+        audioTracks = parseAudioTracks(tracks).withProviderLanguages(sourceLanguages)
     }
 
     override fun close() {

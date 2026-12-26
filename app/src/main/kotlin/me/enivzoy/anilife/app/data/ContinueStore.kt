@@ -84,12 +84,14 @@ class ContinueStore(private val file: File = continueFile()) {
         merged.count { it != previous[it.anime.id] }
     }
 
-    fun remove(id: Long) = synchronized(lock) {
-        val updated = mutableEntries.value.filterNot { it.anime.id == id }
-        if (updated.size != mutableEntries.value.size) {
-            persist(updated)
-            mutableEntries.value = updated
-        }
+    /** Return the exact progress removed under the lock so Home can offer a short-lived undo. */
+    fun remove(id: Long): ContinueEntry? = synchronized(lock) {
+        val before = mutableEntries.value
+        val removed = before.firstOrNull { it.anime.id == id } ?: return@synchronized null
+        val updated = before.filterNot { it.anime.id == id }
+        persist(updated)
+        mutableEntries.value = updated
+        removed
     }
 
     /**
