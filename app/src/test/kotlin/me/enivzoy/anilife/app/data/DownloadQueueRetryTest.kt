@@ -16,6 +16,43 @@ import kotlin.test.assertTrue
 
 class DownloadQueueRetryTest {
     @Test
+    fun stalledTransferSwitchesServersAndClearsOldProgressBeforeLookup() = runBlocking {
+        val attempts = mutableListOf<String>()
+        val lookup = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, url, _, progress ->
+            attempts += url
+            reportDownloadEngine(DownloadEngine.TurboDL)
+            if (url == "first") {
+                progress(5000L, null, null)
+                reportDownloadEngine(DownloadEngine.Recovering)
+                throw SourceException(SourceFailure.Unreachable)
+            }
+            reportDownloadEngine(DownloadEngine.Fallback)
+            episode
+        })
+        val id = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = { exclusions ->
+            if (exclusions.urls.isEmpty()) source("first") else {
+                lookup.complete(Unit)
+                resume.await()
+                source("second").copy(server = "other")
+            }
+        })
+        try {
+            withTimeout(5000) { lookup.await() }
+            val searching = queue.jobs.value.single { it.id == id }
+            assertNull(searching.engine)
+            assertEquals(0L, searching.downloaded)
+        } finally {
+            resume.complete(Unit)
+        }
+        val done = awaitTerminal(queue, id)
+        assertEquals(DownloadStatus.Done, done.status)
+        assertEquals(DownloadEngine.Fallback, done.engine)
+        assertEquals(listOf("first", "second"), attempts)
+    }
+
+    @Test
     fun removingAndRequeueingWaitsForTheOriginalWriterWithoutBlockingOtherEpisodes() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val releaseFile = CompletableDeferred<Unit>()
@@ -512,6 +549,28 @@ class DownloadQueueRetryTest {
             ),
             avoidSets,
         )
+    }
+
+    @Test
+    fun singleServerMayIssueANewLinkOnceWithoutRepeatingARejectedUrl() = runBlocking {
+        val attempts = mutableListOf<String>()
+        val queue = DownloadQueueManager(null, this, runner = { _, url, _, _ ->
+            attempts += url
+            if (url == "old") throw SourceException(SourceFailure.Forbidden, 403)
+            episode
+        })
+        val id = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = { exclusions ->
+            when {
+                exclusions.servers.isNotEmpty() -> null
+                exclusions.forceRefresh -> {
+                    assertEquals(setOf("old"), exclusions.urls)
+                    source("new")
+                }
+                else -> source("old")
+            }
+        })
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, id).status)
+        assertEquals(listOf("old", "new"), attempts)
     }
 
     @Test

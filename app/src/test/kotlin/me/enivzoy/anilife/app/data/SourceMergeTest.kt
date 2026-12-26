@@ -6,6 +6,20 @@ import kotlin.test.assertTrue
 
 class SourceMergeTest {
 
+    @Test
+    fun downloadKeepsAnUntriedServerIfTheNextProviderLookupWouldBeIncomplete() {
+        val first = source("https://a/1.m3u8").copy(provider = "one")
+        val second = source("https://b/1.m3u8").copy(provider = "two")
+        val third = source("https://c/1.m3u8").copy(provider = "three")
+        val offers = listOf(first, second, third)
+        val exclusions = DownloadSourceExclusions(urls = setOf(first.url), servers = setOf(downloadServerIdentity(second)))
+        val installed = setOf("one", "two", "THREE")
+        assertEquals(listOf(third), exclusions.untriedCachedSources(offers, installed) { true })
+        assertTrue(exclusions.untriedCachedSources(offers, installed) { false }.isEmpty())
+        assertTrue(exclusions.untriedCachedSources(offers, setOf("one", "two")) { true }.isEmpty())
+        assertTrue(exclusions.copy(forceRefresh = true).untriedCachedSources(offers, installed) { true }.isEmpty())
+    }
+
     private fun source(
         url: String,
         quality: String? = "1080p",

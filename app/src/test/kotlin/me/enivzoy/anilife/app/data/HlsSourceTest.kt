@@ -23,6 +23,20 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class HlsSourceTest {
+    @Test
+    fun compatibilityDownloadsAdaptToRetriesAndSlowWindows() {
+        val window = HlsRequestWindow()
+        assertEquals(2, window.size)
+        repeat(10) { window.completed(250, retried = false) }
+        assertEquals(4, window.size)
+        window.completed(500, retried = true)
+        assertEquals(2, window.size)
+        repeat(3) { window.completed(6_000, retried = false) }
+        assertEquals(1, window.size)
+        repeat(2) { window.completed(500, retried = false) }
+        assertEquals(2, window.size)
+    }
+
     private lateinit var server: HttpServer
     private var base: String = ""
     private val hits = mutableListOf<String>()
@@ -284,6 +298,27 @@ class HlsSourceTest {
         assertEquals(listOf(0.5f, 1f), progress.map { it.second })
         assertTrue(progress.zipWithNext().all { (before, after) -> after.first > before.first })
         Files.deleteIfExists(output)
+    }
+
+    @Test
+    fun compatibilityChecksTheRefusedSegmentFirstAndWritesItOnlyOnce(@org.junit.jupiter.api.io.TempDir root: java.nio.file.Path) = runBlocking {
+        val playlist = HlsSource.validate("$base/media.m3u8", headers).playlist!!
+        hits.clear()
+        val output = root.resolve("episode.ts")
+        HlsSource.downloadMediaPlaylist(playlist, headers, output, checkFirst = 1) { _, _ -> }
+        assertEquals(listOf("/seg-8.ts", "/seg-7.ts"), hits)
+        assertEquals("SEGMENT-7SEGMENT-8", Files.readString(output))
+
+        hits.clear()
+        val denied = playlist.copy(segments = playlist.segments.mapIndexed { i, part ->
+            if (i == 1) part.copy(url = URI.create("$base/seg-8.ts?forbidden=1")) else part
+        })
+        val error = assertFailsWith<SourceException> {
+            HlsSource.downloadMediaPlaylist(denied, headers, output, checkFirst = 1) { _, _ -> }
+        }
+        assertEquals(403, error.status)
+        assertEquals(listOf("/seg-8.ts"), hits)
+        assertEquals("SEGMENT-7SEGMENT-8", Files.readString(output))
     }
 
     @Test

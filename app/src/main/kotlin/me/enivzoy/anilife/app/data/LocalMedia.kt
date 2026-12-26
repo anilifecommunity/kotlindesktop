@@ -821,6 +821,7 @@ object DirectMediaDownloader {
             add(findFfmpeg() ?: error("FFmpeg wasn't found. Run setup or add ffmpeg to PATH."))
             addAll(streamArguments(validated.url, validated.headers, temporary.absolutePath, container))
         }
+        reportDownloadEngine(DownloadEngine.FFmpeg)
         // the url is tokenized; never write the query string to the log
         logger.info { "ffmpeg stream: ${redactUrl(validated.url)} kind=${validated.kind} (${validated.detail})" }
         val process = ProcessBuilder(command).redirectErrorStream(true).start()
@@ -892,8 +893,10 @@ object DirectMediaDownloader {
         anime: AnimeCard?,
         episodeTitle: String?,
         onProgress: ((Long, Long?, Float?) -> Unit)?,
+        checkFirst: Int? = null,
     ): LocalEpisode {
         val playlist = source.playlist ?: throw SourceException(SourceFailure.EmptyPlaylist)
+        reportDownloadEngine(DownloadEngine.Fallback)
         val temporary = File(destination.parentFile, "${destination.name}.${java.util.UUID.randomUUID()}.part")
         val raw = File(
             destination.parentFile,
@@ -902,7 +905,7 @@ object DirectMediaDownloader {
         var produced: File? = null
         try {
             logger.info { "hls download: ${redactUrl(source.url)} segments=${playlist.segments.size} fragmented=${playlist.isFragmented}" }
-            val bytes = HlsSource.downloadMediaPlaylist(playlist, source.headers, raw.toPath()) { written, fraction ->
+            val bytes = HlsSource.downloadMediaPlaylist(playlist, source.headers, raw.toPath(), checkFirst) { written, fraction ->
                 onProgress?.invoke(written, null, fraction)
             }
             if (!coroutineContext.isActive) throw CancellationException("Download cancelled.")

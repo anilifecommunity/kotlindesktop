@@ -16,6 +16,18 @@ data class DownloadSourceExclusions(
     val forceRefresh: Boolean = false,
 ) {
     internal val needsRefresh get() = forceRefresh || urls.isNotEmpty() || servers.isNotEmpty()
+
+    internal fun untriedCachedSources(
+        sources: List<AnimeVideoSource>,
+        installed: Set<String>,
+        enabled: (AnimeVideoSource) -> Boolean,
+    ): List<AnimeVideoSource> {
+        if (forceRefresh) return emptyList()
+        return sources.filter { source ->
+            accepts(source) && installed.any { it.equals(source.provider, ignoreCase = true) } && enabled(source)
+        }
+    }
+
     internal fun accepts(source: AnimeVideoSource): Boolean =
         downloadableSource(source) && source.url !in urls && downloadServerIdentity(source) !in servers
 }

@@ -32,6 +32,17 @@ enum class DownloadStatus { Queued, Running, Done, Failed, Cancelled }
 
 enum class DownloadPause { User, LowStorage, Playback }
 
+enum class DownloadEngine { TurboDL, Recovering, Fallback, FFmpeg }
+
+internal class DownloadEngineReporter(val report: (DownloadEngine?) -> Unit) :
+    kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<DownloadEngineReporter>
+}
+
+internal suspend fun reportDownloadEngine(engine: DownloadEngine?) {
+    coroutineContext[DownloadEngineReporter]?.report?.invoke(engine)
+}
+
 /** Inherited only by this queue's download coroutines, including HLS segment workers. */
 internal class DownloadPlaybackGate : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
     companion object Key : kotlin.coroutines.CoroutineContext.Key<DownloadPlaybackGate>
@@ -104,6 +115,7 @@ data class DownloadJob(
     val preferredServer: String = "Auto",
     val audioLanguage: String? = null,
     val pauseReason: DownloadPause? = null,
+    val engine: DownloadEngine? = null,
 )
 
 internal fun downloadProgressFraction(downloaded: Long, total: Long?): Float =
@@ -332,7 +344,7 @@ class DownloadQueueManager(
                     _jobs.update { list ->
                         list.map {
                             if (it.id == job.id && it.status == DownloadStatus.Queued && it.pauseReason == null) {
-                                it.copy(status = DownloadStatus.Running, downloaded = 0L, total = null, progressFraction = null, error = null)
+                                it.copy(status = DownloadStatus.Running, downloaded = 0L, total = null, progressFraction = null, error = null, engine = null)
                             } else it
                         }
                     }
@@ -509,7 +521,7 @@ class DownloadQueueManager(
             _jobs.update { rows ->
                 rows.map { row ->
                     if (row.id in ids && (row.status == DownloadStatus.Queued || row.status == DownloadStatus.Running))
-                        row.copy(status = DownloadStatus.Queued, pauseReason = reason)
+                        row.copy(status = DownloadStatus.Queued, pauseReason = reason, engine = null)
                     else row
                 }
             }
@@ -589,11 +601,21 @@ class DownloadQueueManager(
     private suspend fun download(job: DownloadJob, forceRefresh: Boolean, onProvider: (String?) -> Unit): Pair<LocalEpisode, Long?> {
         val resolve = job.resolve
         var exclusions = DownloadSourceExclusions(forceRefresh = forceRefresh)
+        val engineReporter = DownloadEngineReporter { engine ->
+            _jobs.update { rows ->
+                rows.map { row ->
+                    if (row.id != job.id || row.status != DownloadStatus.Running) row
+                    else if (engine == null) row.copy(engine = null, downloaded = 0L, total = null, progressFraction = null)
+                    else row.copy(engine = engine)
+                }
+            }
+        }
         var source = resolve?.invoke(exclusions)
         if (source == null && (resolve != null || job.url.isBlank())) {
             error("No enabled downloadable video source was found for this episode. Check Settings > Servers.")
         }
         var attempt = 0
+        var renewedSession = false
         while (true) {
             playbackGate.awaitBandwidth()
             attempt++
@@ -627,7 +649,9 @@ class DownloadQueueManager(
             try {
                 val progress = reporter::report
                 val episode = if (runner != null) {
-                    runner.run(job.copy(url = url, headers = headers, provider = provider, sourceFormat = format), url, headers, progress)
+                    withContext(engineReporter) {
+                        runner.run(job.copy(url = url, headers = headers, provider = provider, sourceFormat = format), url, headers, progress)
+                    }
                 } else {
                     val downloader = requireNotNull(repository) { "No download runner is configured." }
                     downloader.downloadDirect(
@@ -655,7 +679,8 @@ class DownloadQueueManager(
                 reporter.close()
                 coroutineContext.ensureActive()
                 val sourceFailure = failure.sourceException()
-                val retryable = sourceFailure?.reason?.retryWithFreshSource == true
+                val retryable = sourceFailure?.reason?.retryWithFreshSource == true ||
+                    sourceFailure?.reason == SourceFailure.Unreachable && sourceFailure.status == null
                 if (source != null && job.anime?.isAdult == false && retryable) {
                     performance.recordPlayback(job.anime.id, source, succeeded = false)
                 }
@@ -668,6 +693,9 @@ class DownloadQueueManager(
                     }
                 }
                 exclusions = exclusions.copy(
+                    // A manual retry refreshes the initial lookup only. Subsequent
+                    // attempts can use the other servers returned by that lookup.
+                    forceRefresh = false,
                     urls = exclusions.urls + url,
                     servers = source?.let { exclusions.servers + downloadServerIdentity(it) } ?: exclusions.servers,
                 )
@@ -676,11 +704,27 @@ class DownloadQueueManager(
                         "server=${source?.server ?: "unknown"} reason=${sourceFailure?.reason} http=${sourceFailure?.status ?: "n/a"} " +
                         "retryAfterMs=${sourceFailure?.retryAfterMillis ?: "n/a"}"
                 }
-                val fresh = resolve(exclusions) ?: throw IllegalStateException(
-                    "The video source failed (${failure.message}) and no untried provider/server was available. Try another server or retry later.",
+                engineReporter.report(null)
+                var candidates = exclusions
+                var fresh = resolve(candidates)
+                // When there is only one server, a newly issued link can still work.
+                // Keep failed URLs and all other failed servers excluded.
+                if (fresh == null && !renewedSession && source != null &&
+                    (sourceFailure?.reason == SourceFailure.Forbidden || sourceFailure?.reason == SourceFailure.Expired)
+                ) {
+                    renewedSession = true
+                    candidates = exclusions.copy(
+                        servers = exclusions.servers - downloadServerIdentity(source),
+                        forceRefresh = true,
+                    )
+                    coroutineContext.ensureActive()
+                    fresh = resolve(candidates)
+                }
+                if (fresh == null) throw IllegalStateException(
+                    "No other working source was found. ${failure.message} Try again later.",
                     failure,
                 )
-                if (fresh.url in exclusions.urls || downloadServerIdentity(fresh) in exclusions.servers) {
+                if (fresh.url in candidates.urls || downloadServerIdentity(fresh) in candidates.servers) {
                     throw IllegalStateException(
                         "The source resolver returned a provider/server that already failed. Try another server or retry later.",
                         failure,
@@ -714,6 +758,7 @@ class DownloadQueueManager(
             if (job.status != DownloadStatus.Failed && job.status != DownloadStatus.Cancelled) return
             if (activeDuplicate(job) != null) return
             val fresh = job.copy(
+                engine = null,
                 status = DownloadStatus.Queued,
                 downloaded = 0L,
                 total = null,

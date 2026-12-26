@@ -21,6 +21,7 @@ import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -96,10 +97,31 @@ internal fun Throwable.sourceException(): SourceException? {
     return null
 }
 
+// Keep the compatibility downloader's in-memory batches small. Only grow after
+// consecutive clean windows, and reduce pressure when requests stall or retry.
+internal class HlsRequestWindow {
+    var size = 2
+        private set
+    private var fastWindows = 0
+
+    fun completed(elapsedMs: Long, retried: Boolean) {
+        if (retried || elapsedMs >= 5_000L) {
+            size = (size / 2).coerceAtLeast(1)
+            fastWindows = 0
+        } else if (elapsedMs <= 1_500L && size < 4) {
+            if (++fastWindows >= 2) {
+                size++
+                fastWindows = 0
+            }
+        } else {
+            fastWindows = 0
+        }
+    }
+}
+
 internal object HlsSource {
     private const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
     private const val RETRIES = 3
-    private const val PARALLEL = 2
     private val resolutionPattern = Regex("RESOLUTION=\\d+x(\\d+)", RegexOption.IGNORE_CASE)
     private val bandwidthPattern = Regex("BANDWIDTH=(\\d+)", RegexOption.IGNORE_CASE)
     private val MAX_RETRY_AFTER_MILLIS = Duration.ofMinutes(5).toMillis()
@@ -270,9 +292,16 @@ internal object HlsSource {
         playlist: HlsMediaPlaylist,
         headers: Map<String, String>,
         output: Path,
+        checkFirst: Int? = null,
         onProgress: (written: Long, fraction: Float) -> Unit,
     ): Long = withContext(Dispatchers.IO) {
         val part = File("$output.part")
+        // If the server still refuses the failed segment, stop before writing any
+        // video. A successful check is used in sequence, never fetched twice.
+        val checked = checkFirst?.let { index ->
+            coroutineContext[DownloadPlaybackGate]?.awaitBandwidth()
+            fetchBytes(playlist.segments[index].url, headers)
+        }
         val keys = playlist.segments.mapNotNull { it.key }
             .distinctBy { it.url.toString() }
             .associate { it.url.toString() to fetchBytes(it.url, headers) }
@@ -284,20 +313,25 @@ internal object HlsSource {
                     file.write(bytes)
                     written += bytes.size
                 }
+                val parallelism = HlsRequestWindow()
                 var index = 0
                 while (index < playlist.segments.size) {
                     coroutineContext.ensureActive()
                     coroutineContext[DownloadPlaybackGate]?.awaitBandwidth()
-                    val window = playlist.segments.subList(index, minOf(index + PARALLEL, playlist.segments.size))
+                    val window = playlist.segments.subList(index, minOf(index + parallelism.size, playlist.segments.size))
+                    val retried = AtomicBoolean()
+                    val startedAt = System.nanoTime()
                     val fetched = coroutineScope {
-                        window.map { segment ->
+                        window.mapIndexed { offset, segment ->
                             async {
-                                val body = fetchBytes(segment.url, headers)
+                                val body = if (index + offset == checkFirst && checked != null) checked
+                                    else fetchBytes(segment.url, headers) { retried.set(true) }
                                 val key = segment.key ?: return@async body
                                 decrypt(body, keys.getValue(key.url.toString()), segment)
                             }
                         }.awaitAll()
                     }
+                    parallelism.completed((System.nanoTime() - startedAt) / 1_000_000, retried.get())
                     fetched.forEachIndexed { fetchedIndex, bytes ->
                         file.write(bytes)
                         written += bytes.size
@@ -463,10 +497,11 @@ internal object HlsSource {
         }
     }
 
-    private suspend fun fetchBytes(uri: URI, headers: Map<String, String>): ByteArray {
+    private suspend fun fetchBytes(uri: URI, headers: Map<String, String>, onRetry: () -> Unit = {}): ByteArray {
         var attempt = 0
         while (true) {
             attempt++
+            if (attempt > 1) onRetry()
             try {
                 val response = withContext(Dispatchers.IO) {
                     client.send(request(uri, headers).GET().build(), HttpResponse.BodyHandlers.ofInputStream())

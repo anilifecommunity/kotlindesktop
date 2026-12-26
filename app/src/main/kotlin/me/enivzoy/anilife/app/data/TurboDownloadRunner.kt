@@ -22,7 +22,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -164,6 +166,7 @@ internal class TurboDownloadRunner : DownloadRunner {
             connectionsOverride = TurboDownloadEngine.connectionsFor(job.batchSize),
             stableKey = stableKey(job, destination.toPath(), identity),
         )
+        reportDownloadEngine(DownloadEngine.TurboDL)
         val file = transfer(request, onProgress)
         currentCoroutineContext().ensureActive()
         // Some CDNs return a login/error page with HTTP 200 and a video filename.
@@ -200,7 +203,7 @@ internal class TurboDownloadRunner : DownloadRunner {
             HlsSource.validate(url, headers, job.maxHeight, job.sourceFormat)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Throwable) {
+        } catch (failure: Exception) {
             // Repeating the same request via the legacy engine also repeats expired links
             // and rate limits. Let the queue select a fresh source instead.
             if (failure is SourceException && failure.reason.retryWithFreshSource) throw failure
@@ -233,38 +236,99 @@ internal class TurboDownloadRunner : DownloadRunner {
             stableKey = stableKey(job, destination.toPath(), identity),
         )
         val file = try {
-            transfer(request, onProgress).also {
+            transferHls(job.id, request, playlist.segments.size, onProgress).also {
                 if (!DirectMediaDownloader.hasPlayableVideo(it)) throw IllegalStateException("The merged playlist is not playable.")
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Throwable) {
+        } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (failure is SourceException) {
+                // A valid playlist can still fail on one segment in the native client.
+                // Check that segment with the compatibility client before restarting.
+                val index = failedSegment(failure, playlist.segments.size)
+                if (failure.reason != SourceFailure.Forbidden || index == null || failure.retryAfterMillis != null) {
+                    throw failure
+                }
+                TurboDownloadEngine.noteHlsFallback(job.id, "segment-$index-http-403")
+                return DirectMediaDownloader.downloadHls(
+                    validated, destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
+                    onProgress, checkFirst = index,
+                )
+            }
             Files.deleteIfExists(raw.toPath())
             Files.deleteIfExists(resumeMarker(raw).toPath())
             TurboDownloadEngine.noteHlsFallback(job.id, "transfer-${failure.javaClass.simpleName}")
             return legacy(job, url, headers, onProgress)
         }
-        try {
-            val remuxed = DirectMediaDownloader.remuxToMatroska(file, destination) &&
-                DirectMediaDownloader.hasPlayableVideo(destination)
-            val produced = if (remuxed) {
-                Files.deleteIfExists(file.toPath())
-                destination
-            } else {
-                Files.deleteIfExists(destination.toPath())
-                val rawTarget = File(destination.parentFile, destination.name.removeSuffix(".mkv") + ".$extension")
-                moveReplacing(file, rawTarget)
-                rawTarget
+        // A local move or indexing error can't be repaired by downloading the stream again.
+        currentCoroutineContext().ensureActive()
+        val remuxed = DirectMediaDownloader.remuxToMatroska(file, destination) &&
+            DirectMediaDownloader.hasPlayableVideo(destination)
+        val produced = if (remuxed) {
+            Files.deleteIfExists(file.toPath())
+            destination
+        } else {
+            Files.deleteIfExists(destination.toPath())
+            val rawTarget = File(destination.parentFile, destination.name.removeSuffix(".mkv") + ".$extension")
+            moveReplacing(file, rawTarget)
+            rawTarget
+        }
+        Files.deleteIfExists(resumeMarker(raw).toPath())
+        return DirectMediaDownloader.finalizeDownload(
+            produced, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
+        )
+    }
+
+    // Keep the stable key and destination unchanged. The plugin checks the playlist
+    // identity and reuses completed segments only if they still match.
+    internal suspend fun transferHls(
+        jobId: String,
+        request: DownloadRequest,
+        segments: Int,
+        onProgress: (Long, Long?, Float?) -> Unit,
+    ): File {
+        var active = request
+        var bytes = 0L
+        reportDownloadEngine(DownloadEngine.TurboDL)
+        var attempt = 1
+        while (true) {
+            val start = System.nanoTime()
+            try {
+                return transfer(active) { downloaded, total, fraction ->
+                    bytes = downloaded
+                    onProgress(downloaded, total, fraction)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                val source = failure as? SourceException
+                val connections = active.connectionsOverride ?: TurboDownloadEngine.connectionsFor(1)
+                val retry = attempt == 1 && source != null && shouldResume(source, bytes)
+                turboLogger.warn {
+                    "hls transfer job=$jobId attempt=$attempt connections=$connections segments=$segments " +
+                        "bytes=$bytes elapsedMs=${(System.nanoTime() - start) / 1_000_000} " +
+                        "reason=${source?.reason ?: failure.javaClass.simpleName} http=${source?.status ?: "n/a"} " +
+                        "cause=${failure.cause?.javaClass?.simpleName ?: "n/a"} resume=$retry"
+                }
+                if (!retry) throw failure
+                reportDownloadEngine(DownloadEngine.Recovering)
+                delay(600)
+                currentCoroutineContext()[DownloadPlaybackGate]?.awaitBandwidth()
+                active = active.copy(connectionsOverride = (connections / 2).coerceAtLeast(1))
+                attempt++
             }
-            Files.deleteIfExists(resumeMarker(raw).toPath())
-            return DirectMediaDownloader.finalizeDownload(
-                produced, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
-            )
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Throwable) {
-            TurboDownloadEngine.noteHlsFallback(job.id, "finalize-${failure.javaClass.simpleName}")
-            return legacy(job, url, headers, onProgress)
+        }
+    }
+
+    internal fun shouldResume(failure: SourceException, bytes: Long): Boolean {
+        if (failure.retryAfterMillis != null) return false
+        return when (failure.reason) {
+            SourceFailure.ServerError -> true
+            SourceFailure.Unreachable -> failure.status == null || failure.status == 408
+            SourceFailure.NotFound -> bytes > 0L
+            else -> false
         }
     }
 
@@ -284,7 +348,7 @@ internal class TurboDownloadRunner : DownloadRunner {
             taskId.set(client.submit(request))
             val result = client.await(taskId.get())
             val file = result.getOrElse { failure ->
-                if (failure is CancellationException) throw failure
+                if (failure is CancellationException || failure is Error) throw failure
                 client.awaitSettled(taskId.get())
                 throw failureOf(failure)
             }
@@ -299,7 +363,7 @@ internal class TurboDownloadRunner : DownloadRunner {
             }
             throw cancelled
         } finally {
-            collector.cancel()
+            withContext(NonCancellable) { collector.cancelAndJoin() }
         }
     }
 
@@ -309,16 +373,30 @@ internal class TurboDownloadRunner : DownloadRunner {
         onProgress(progress.downloadedBytes, total, fraction)
     }
 
-    private fun failureOf(failure: Throwable): Throwable {
-        val reason = generateSequence(failure) { it.cause }
-            .mapNotNull { it.message }
-            .joinToString(" ")
-        val status = Regex("""\b([45]\d\d)\b""").find(reason)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        if (status != null) {
-            val kind = HlsSource.sourceFailureFor(status)
-            if (kind.retryWithFreshSource) return SourceException(kind, status)
+    internal fun failureOf(failure: Throwable): Throwable {
+        val causes = generateSequence(failure) { it.cause }.take(8).toList()
+        causes.filterIsInstance<SourceException>().firstOrNull()?.let { return it }
+        // Ignore unrelated three-digit values such as segment numbers or byte counts.
+        val status = causes.firstNotNullOfOrNull { cause ->
+            httpStatus.find(cause.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+        }
+        if (status != null) return SourceException(HlsSource.sourceFailureFor(status), status, cause = failure)
+        if (causes.any { it is java.net.SocketException || it is java.net.SocketTimeoutException ||
+                it is java.net.UnknownHostException || it is java.io.EOFException ||
+                it.message?.startsWith("HLS ") == true && it.message?.contains(" failed after ") == true }) {
+            return SourceException(SourceFailure.Unreachable, cause = failure)
         }
         return IllegalStateException("The download failed. Check your connection and free disk space, then retry.", failure)
+    }
+
+    internal fun failedSegment(failure: Throwable, count: Int): Int? =
+        generateSequence(failure) { it.cause }.take(8).firstNotNullOfOrNull { cause ->
+            segmentNumber.find(cause.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 0 until count }
+        }
+
+    private companion object {
+        val segmentNumber = Regex("""(?i)\bHLS segment (\d+)\b""")
+        val httpStatus = Regex("""(?i)\b(?:HTTP(?:/\d(?:\.\d)?)?(?: status)?|status(?: code)?)[ :=]+([45]\d\d)\b""")
     }
 
     private suspend fun legacy(

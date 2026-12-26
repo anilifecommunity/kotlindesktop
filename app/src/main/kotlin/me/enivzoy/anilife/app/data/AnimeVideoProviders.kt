@@ -337,15 +337,25 @@ class AnimeVideoProviders(
                 onRemaining(0)
                 return@withLock emptyList()
             }
-            if (reload) sourceCache.remove(cacheKey)
             val cached = sourceCache[cacheKey]
             val fresh = cached?.takeIf { it.expiresAt > System.currentTimeMillis() }
-            fun eligible(source: AnimeVideoSource): Boolean =
+            fun enabled(source: AnimeVideoSource): Boolean =
                 isLikelyPlayableStream(source) &&
                     matchesRequestedAudio(source, dub) &&
-                    (mode != ProviderSelectionMode.DOWNLOAD || downloadExclusions.accepts(source)) &&
                     serverPreferences().none { !it.enabled && it.matches(source) }
+            fun eligible(source: AnimeVideoSource): Boolean =
+                enabled(source) && (mode != ProviderSelectionMode.DOWNLOAD || downloadExclusions.accepts(source))
             val cachedEnabled = fresh?.sources?.any(::eligible) == true
+            // A provider refresh may time out or return fewer servers. Use still-valid,
+            // untried sources from this episode and audio track before discarding them.
+            if (reload && !refresh && !findMore && !downloadExclusions.forceRefresh && cachedEnabled) {
+                val installed = wasmProviders.providerIndex(adult).keys
+                val remaining = downloadExclusions.untriedCachedSources(fresh.sources, installed, ::enabled)
+                if (remaining.isNotEmpty()) {
+                    return@withLock if (rememberHistory) orderForPlayback(anilistId, dub, language, remaining) else remaining
+                }
+            }
+            if (reload) sourceCache.remove(cacheKey)
             if (!reload && !findMore && fresh != null && cachedEnabled) {
                 if (fresh.preloaded && mode != ProviderSelectionMode.PRELOAD) {
                     onSourcesDiscovered(fresh.sources)
@@ -354,7 +364,7 @@ class AnimeVideoProviders(
                 return@withLock if (rememberHistory) orderForPlayback(anilistId, dub, language, fresh.sources)
                     else fresh.sources
             }
-            val continueSearch = findMore || (fresh != null && fresh.sources.isNotEmpty() && !cachedEnabled)
+            val continueSearch = !reload && (findMore || (fresh != null && fresh.sources.isNotEmpty() && !cachedEnabled))
             val attempted = if (continueSearch) fresh?.attempted.orEmpty().toMutableSet() else mutableSetOf()
             val previousSources = if (continueSearch) fresh?.sources.orEmpty() else emptyList()
             val startedAt = System.nanoTime()
