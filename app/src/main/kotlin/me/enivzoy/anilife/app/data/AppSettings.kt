@@ -16,7 +16,7 @@ import java.time.LocalDate
 import java.time.DateTimeException
 import me.enivzoy.anilife.app.ui.UiLanguage
 
-private val settingsLogger = KotlinLogging.logger("AniLife.settings")
+private val settingsLogger by lazy { KotlinLogging.logger("AniLife.settings") }
 
 internal fun deviceAudioLanguage(): String? =
     AudioLanguages.parse(Locale.getDefault().language)?.code
@@ -87,6 +87,17 @@ data class SubtitleAppearance(
     val alignment: String = "center",
 )
 
+enum class BackgroundMode {
+    AURORA, STILL, SOLID, IMAGE;
+
+    companion object {
+        fun parse(value: String?) = entries.firstOrNull { it.name == value } ?: AURORA
+    }
+}
+
+internal fun defaultPerformanceMode(cores: Int = Runtime.getRuntime().availableProcessors()): Boolean =
+    cores in 1..4
+
 data class AppSettings(
     val audio: String = "sub",
     val preferredAudioLanguage: String? = deviceAudioLanguage(),
@@ -117,6 +128,7 @@ data class AppSettings(
     /** AUTO, ANI_LIST or MY_ANIME_LIST. AUTO follows the only linked provider. */
     val trackingProvider: String = "AUTO",
     val checkUpdatesOnLaunch: Boolean = true,
+    val skippedUpdateVersion: String = "",
     val updateChannel: UpdateChannel = UpdateChannel.RELEASE,
     val episodeNotifications: Boolean = true,
     val backgroundEpisodeChecks: Boolean = false,
@@ -148,6 +160,43 @@ data class AppSettings(
     val discordPresenceEnabled: Boolean = true,
     val highRefreshRateUi: Boolean = false,
     val themeMode: String = "DEFAULT",
+    val backgroundMode: BackgroundMode = BackgroundMode.AURORA,
+    val performanceMode: Boolean = false,
+    val offlineMode: Boolean = false,
+    val playerControlLayout: String = "classic",
+    val ambientCinema: Boolean = false,
+    val autoplayCountdownSeconds: Int = 8,
+    val autoQualityOnSlowConnections: Boolean = false,
+    val normalizeVolume: Boolean = false,
+    val autoSkipFiller: Boolean = false,
+    val seriesPlaybackPreferences: String = "",
+    val rememberSeriesPlayback: Boolean = true,
+    val mangaDoublePage: Boolean = false,
+    val mangaCropMargins: Boolean = false,
+    val mangaAutoCleanup: Boolean = false,
+    val expLightNovels: Boolean = false,
+    val expWebNovels: Boolean = false,
+    val activityPill: Boolean = false,
+    val compactInterface: Boolean = false,
+    val hiddenShortcuts: String = "",
+    val historySuggestions: Boolean = true,
+    val recoverSession: Boolean = true,
+    val playerControlsTimeoutSeconds: Int = 3,
+    val playerButtonOrder: String = "",
+    val playerHiddenButtons: String = "",
+    val homeFeatured: Boolean = true,
+    val homeEvents: Boolean = true,
+    val homeReading: Boolean = true,
+    val automaticBackups: Boolean = true,
+    val wallpaperPath: String = "",
+    val wallpaperBlur: Float = 8f,
+    val wallpaperDim: Float = .55f,
+    val adaptiveArtwork: Boolean = false,
+    val lastSeenVersion: String = "",
+    val releaseNotesVersion: String = "",
+    val releaseNotes: String = "",
+    val auroraSpeed: Float = 1f,
+    val auroraIntensity: Float = 1f,
     val visualEffectsEnabled: Boolean = true,
     val appearanceEffect: AppearanceEffect = AppearanceEffect.AUTO,
     val smoothScrolling: Boolean = true,
@@ -239,7 +288,7 @@ data class AppSettings(
             expInfiniteHome ||
             expServerSelectionAvailability ||
             expMenuAmbience ||
-            expManga ||
+            expManga || expWebNovels || expLightNovels ||
             uiLanguage != UiLanguage.ENGLISH ||
             expSmartDownloads ||
             (expSmartDownloads && expSmartDownloadsFast4K)
@@ -252,6 +301,8 @@ data class AppSettings(
             if (expServerSelectionAvailability) add("server-selection")
             if (expMenuAmbience) add("menu-ambience")
             if (expManga) add("manga")
+            if (expLightNovels) add("light-novels")
+            if (expWebNovels) add("web-novels")
             if (uiLanguage != UiLanguage.ENGLISH) add("interface-language")
             if (expSmartDownloads) add("smart-downloads")
             if (expSmartDownloads && expSmartDownloadsFast4K) add("smart-downloads-fast-4k")
@@ -329,7 +380,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
 
     private fun readSettings(): AppSettings {
         writer.flush(file)
-        if (!file.isFile) return AppSettings()
+        if (!file.isFile) return AppSettings(performanceMode = defaultPerformanceMode())
         val properties = Properties()
         try {
             file.inputStream().use(properties::load)
@@ -391,6 +442,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             volume = properties.getProperty("volume", "100").toIntOrNull() ?: 100,
             subtitleScale = properties.getProperty("subtitleScale", "1.0").toFloatOrNull() ?: 1f,
             checkUpdatesOnLaunch = properties.getProperty("checkUpdatesOnLaunch", "true").toBooleanStrictOrNull() ?: true,
+            skippedUpdateVersion = properties.getProperty("skippedUpdateVersion", ""),
             updateChannel = UpdateChannel.parse(properties.getProperty("updateChannel")),
             episodeNotifications = properties.getProperty("episodeNotifications", "true").toBooleanStrictOrNull() ?: true,
             backgroundEpisodeChecks = properties.getProperty("backgroundEpisodeChecks", "false").toBooleanStrictOrNull() ?: false,
@@ -422,6 +474,43 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             discordPresenceEnabled = properties.getProperty("discordPresenceEnabled", "true").toBooleanStrictOrNull() ?: true,
             highRefreshRateUi = properties.getProperty("highRefreshRateUi", "false").toBooleanStrictOrNull() ?: false,
             themeMode = properties.getProperty("themeMode", "DEFAULT"),
+            backgroundMode = BackgroundMode.parse(properties.getProperty("backgroundMode")),
+            performanceMode = properties.getProperty("performanceMode")?.toBooleanStrictOrNull() ?: defaultPerformanceMode(),
+            offlineMode = properties.getProperty("offlineMode")?.toBooleanStrictOrNull() ?: false,
+            playerControlLayout = properties.getProperty("playerControlLayout") ?: "classic",
+            ambientCinema = properties.getProperty("ambientCinema")?.toBooleanStrictOrNull() ?: false,
+            autoplayCountdownSeconds = properties.getProperty("autoplayCountdownSeconds")?.toIntOrNull() ?: 8,
+            autoQualityOnSlowConnections = properties.getProperty("autoQualityOnSlowConnections")?.toBooleanStrictOrNull() ?: false,
+            normalizeVolume = properties.getProperty("normalizeVolume")?.toBooleanStrictOrNull() ?: false,
+            autoSkipFiller = properties.getProperty("autoSkipFiller")?.toBooleanStrictOrNull() ?: false,
+            seriesPlaybackPreferences = properties.getProperty("seriesPlaybackPreferences") ?: "",
+            rememberSeriesPlayback = properties.getProperty("rememberSeriesPlayback")?.toBooleanStrictOrNull() ?: true,
+            mangaDoublePage = properties.getProperty("mangaDoublePage")?.toBooleanStrictOrNull() ?: false,
+            mangaCropMargins = properties.getProperty("mangaCropMargins")?.toBooleanStrictOrNull() ?: false,
+            mangaAutoCleanup = properties.getProperty("mangaAutoCleanup")?.toBooleanStrictOrNull() ?: false,
+            expLightNovels = properties.getProperty("expLightNovels")?.toBooleanStrictOrNull() ?: false,
+            expWebNovels = properties.getProperty("expWebNovels")?.toBooleanStrictOrNull() ?: false,
+            activityPill = properties.getProperty("activityPill")?.toBooleanStrictOrNull() ?: false,
+            compactInterface = properties.getProperty("compactInterface")?.toBooleanStrictOrNull() ?: false,
+            hiddenShortcuts = properties.getProperty("hiddenShortcuts") ?: "",
+            historySuggestions = properties.getProperty("historySuggestions")?.toBooleanStrictOrNull() ?: true,
+            recoverSession = properties.getProperty("recoverSession")?.toBooleanStrictOrNull() ?: true,
+            playerControlsTimeoutSeconds = properties.getProperty("playerControlsTimeoutSeconds")?.toIntOrNull() ?: 3,
+            playerButtonOrder = properties.getProperty("playerButtonOrder") ?: "",
+            playerHiddenButtons = properties.getProperty("playerHiddenButtons") ?: "",
+            homeFeatured = properties.getProperty("homeFeatured")?.toBooleanStrictOrNull() ?: true,
+            homeEvents = properties.getProperty("homeEvents")?.toBooleanStrictOrNull() ?: true,
+            homeReading = properties.getProperty("homeReading")?.toBooleanStrictOrNull() ?: true,
+            automaticBackups = properties.getProperty("automaticBackups")?.toBooleanStrictOrNull() ?: true,
+            wallpaperPath = properties.getProperty("wallpaperPath") ?: "",
+            wallpaperBlur = properties.getProperty("wallpaperBlur")?.toFloatOrNull() ?: 8f,
+            wallpaperDim = properties.getProperty("wallpaperDim")?.toFloatOrNull() ?: .55f,
+            adaptiveArtwork = properties.getProperty("adaptiveArtwork")?.toBooleanStrictOrNull() ?: false,
+            lastSeenVersion = properties.getProperty("lastSeenVersion") ?: "",
+            releaseNotesVersion = properties.getProperty("releaseNotesVersion") ?: "",
+            releaseNotes = properties.getProperty("releaseNotes") ?: "",
+            auroraSpeed = properties.getProperty("auroraSpeed")?.toFloatOrNull() ?: 1f,
+            auroraIntensity = properties.getProperty("auroraIntensity")?.toFloatOrNull() ?: 1f,
             visualEffectsEnabled = properties.getProperty("visualEffectsEnabled", "true").toBooleanStrictOrNull() ?: true,
             appearanceEffect = AppearanceEffect.parse(properties.getProperty("appearanceEffect")),
             smoothScrolling = properties.getProperty("smoothScrolling", "true").toBooleanStrictOrNull() ?: true,
@@ -560,6 +649,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("volume", settings.volume.toString())
             setProperty("subtitleScale", settings.subtitleScale.toString())
             setProperty("checkUpdatesOnLaunch", settings.checkUpdatesOnLaunch.toString())
+            setProperty("skippedUpdateVersion", settings.skippedUpdateVersion)
             setProperty("updateChannel", settings.updateChannel.name)
             setProperty("episodeNotifications", settings.episodeNotifications.toString())
             setProperty("backgroundEpisodeChecks", settings.backgroundEpisodeChecks.toString())
@@ -591,6 +681,43 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("discordPresenceEnabled", settings.discordPresenceEnabled.toString())
             setProperty("highRefreshRateUi", settings.highRefreshRateUi.toString())
             setProperty("themeMode", settings.themeMode)
+            setProperty("backgroundMode", settings.backgroundMode.name)
+            setProperty("performanceMode", settings.performanceMode.toString())
+            setProperty("offlineMode", settings.offlineMode.toString())
+            setProperty("playerControlLayout", settings.playerControlLayout)
+            setProperty("ambientCinema", settings.ambientCinema.toString())
+            setProperty("autoplayCountdownSeconds", settings.autoplayCountdownSeconds.toString())
+            setProperty("autoQualityOnSlowConnections", settings.autoQualityOnSlowConnections.toString())
+            setProperty("normalizeVolume", settings.normalizeVolume.toString())
+            setProperty("autoSkipFiller", settings.autoSkipFiller.toString())
+            setProperty("seriesPlaybackPreferences", settings.seriesPlaybackPreferences)
+            setProperty("rememberSeriesPlayback", settings.rememberSeriesPlayback.toString())
+            setProperty("mangaDoublePage", settings.mangaDoublePage.toString())
+            setProperty("mangaCropMargins", settings.mangaCropMargins.toString())
+            setProperty("mangaAutoCleanup", settings.mangaAutoCleanup.toString())
+            setProperty("expLightNovels", settings.expLightNovels.toString())
+            setProperty("expWebNovels", settings.expWebNovels.toString())
+            setProperty("activityPill", settings.activityPill.toString())
+            setProperty("compactInterface", settings.compactInterface.toString())
+            setProperty("hiddenShortcuts", settings.hiddenShortcuts)
+            setProperty("historySuggestions", settings.historySuggestions.toString())
+            setProperty("recoverSession", settings.recoverSession.toString())
+            setProperty("playerControlsTimeoutSeconds", settings.playerControlsTimeoutSeconds.toString())
+            setProperty("playerButtonOrder", settings.playerButtonOrder)
+            setProperty("playerHiddenButtons", settings.playerHiddenButtons)
+            setProperty("homeFeatured", settings.homeFeatured.toString())
+            setProperty("homeEvents", settings.homeEvents.toString())
+            setProperty("homeReading", settings.homeReading.toString())
+            setProperty("automaticBackups", settings.automaticBackups.toString())
+            setProperty("wallpaperPath", settings.wallpaperPath)
+            setProperty("wallpaperBlur", settings.wallpaperBlur.toString())
+            setProperty("wallpaperDim", settings.wallpaperDim.toString())
+            setProperty("adaptiveArtwork", settings.adaptiveArtwork.toString())
+            setProperty("lastSeenVersion", settings.lastSeenVersion)
+            setProperty("releaseNotesVersion", settings.releaseNotesVersion)
+            setProperty("releaseNotes", settings.releaseNotes)
+            setProperty("auroraSpeed", settings.auroraSpeed.toString())
+            setProperty("auroraIntensity", settings.auroraIntensity.toString())
             setProperty("visualEffectsEnabled", settings.visualEffectsEnabled.toString())
             setProperty("appearanceEffect", settings.appearanceEffect.name)
             setProperty("smoothScrolling", settings.smoothScrolling.toString())
@@ -721,6 +848,19 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         sidebarIconShape = sidebarIconShape.takeIf { it in sidebarShapes } ?: "rounded",
         appFont = appFont.takeIf { it in fontFamilies } ?: "SansSerif",
         themeMode = themeMode.takeIf { it in themeModes } ?: "DEFAULT",
+        playerControlLayout = playerControlLayout.takeIf { it in setOf("classic", "compact", "bottom") } ?: "classic",
+        playerControlsTimeoutSeconds = playerControlsTimeoutSeconds.coerceIn(1, 10),
+        autoplayCountdownSeconds = autoplayCountdownSeconds.coerceIn(1, 30),
+        hiddenShortcuts = hiddenShortcuts.take(256),
+        seriesPlaybackPreferences = seriesPlaybackPreferences.takeIf { it.length <= 131072 }.orEmpty(),
+        wallpaperPath = wallpaperPath.take(4096),
+        wallpaperBlur = wallpaperBlur.takeIf(Float::isFinite)?.coerceIn(0f, 32f) ?: 8f,
+        wallpaperDim = wallpaperDim.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: .55f,
+        lastSeenVersion = lastSeenVersion.take(80),
+        releaseNotesVersion = releaseNotesVersion.take(80),
+        releaseNotes = releaseNotes.take(12_000),
+        auroraSpeed = auroraSpeed.takeIf(Float::isFinite)?.coerceIn(.25f, 2f) ?: 1f,
+        auroraIntensity = auroraIntensity.takeIf(Float::isFinite)?.coerceIn(0f, 1.5f) ?: 1f,
         scrollbarVisibility = scrollbarVisibility.takeIf { it in scrollbarVisibilities } ?: "AUTOMATIC",
         scrollAnimationDuration = scrollAnimationDuration.takeIf { it in scrollAnimationDurations } ?: "NORMAL",
         glassBlurIntensity = glassBlurIntensity.takeIf(Float::isFinite)?.coerceIn(0.5f, 2f) ?: 1f,

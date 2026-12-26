@@ -31,6 +31,9 @@ class HomeSnapshotStoreTest {
             val expected = listOf(safe.copy(title = "Romaji"))
             assertEquals(Home(trending = expected, popular = expected, seasonal = expected, topRated = expected,
                 upcoming = expected, newest = expected, movies = expected), repository.loadCachedHome())
+            assertEquals(expected, repository.cachedHomeFor(disco = false, strict = true)?.trending)
+            assertNull(repository.cachedHomeFor(disco = false, strict = false))
+            assertNull(repository.cachedHomeFor(disco = true, strict = true))
             repository.setOnlyAdult(true)
             assertNull(repository.cachedHome())
             assertNull(repository.loadCachedHome())

@@ -2,19 +2,17 @@ package me.enivzoy.anilife.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -113,32 +111,34 @@ internal fun Modifier.liquidSurface(
     val tint = AniLifeColors.Background.copy(
         alpha = (alpha * (1.25f - appearance.glassTransparency)).coerceIn(0.16f, 0.84f),
     )
-    val rim = remember(light) {
+    val highlight = lerp(AniLifeColors.Foreground, AniLifeColors.Primary, .18f)
+    val rim = remember(light, highlight) {
         Brush.linearGradient(
-            0f to Color.White.copy(alpha = 0.60f * light),
-            0.32f to Color.White.copy(alpha = 0.19f * light),
-            0.60f to Color.White.copy(alpha = 0.08f * light),
-            1f to Color.White.copy(alpha = 0.46f * light),
+            0f to highlight.copy(alpha = 0.36f * light),
+            0.32f to highlight.copy(alpha = 0.13f * light),
+            0.60f to highlight.copy(alpha = 0.06f * light),
+            1f to highlight.copy(alpha = 0.27f * light),
         )
     }
-    if (backdrop == null || !PlatformCapabilities.supportsBlur) {
+    if (appearance.performanceMode || backdrop == null || !PlatformCapabilities.supportsBlur) {
         return background(tint.copy(alpha = 0.86f), shape)
             .background(accent?.copy(alpha = 0.18f) ?: Color.Transparent, shape)
             .border(1.dp, rim, shape)
     }
     val glow = liquidSpring(interaction, stiffness = 900f)
     val pointer = remember { mutableStateOf(Offset.Unspecified) }
-    val tracked = if (appearance.reducedMotion || light == 0f) this else {
+    val reduced = appearance.reducedMotion || LocalReducedMotion.current
+    val tracked = if (reduced || light == 0f) this else {
         onPointerEvent(PointerEventType.Move) { event ->
             pointer.value = event.changes.firstOrNull()?.position ?: Offset.Unspecified
         }.onPointerEvent(PointerEventType.Exit) { pointer.value = Offset.Unspecified }
     }
-    val sheen = remember(light) {
+    val sheen = remember(light, highlight) {
         Brush.verticalGradient(
-            0f to Color.White.copy(alpha = 0.13f * light),
-            0.42f to Color.White.copy(alpha = 0.036f * light),
-            0.82f to Color.White.copy(alpha = 0.012f * light),
-            1f to Color.White.copy(alpha = 0.065f * light),
+            0f to highlight.copy(alpha = 0.085f * light),
+            0.42f to highlight.copy(alpha = 0.024f * light),
+            0.82f to highlight.copy(alpha = 0.009f * light),
+            1f to highlight.copy(alpha = 0.046f * light),
         )
     }
     return tracked.drawBackdrop(
@@ -149,58 +149,26 @@ internal fun Modifier.liquidSurface(
             if (!size.minDimension.isFinite() || size.minDimension < 2f) return@drawBackdrop
             val sigma = minOf(6.dp.toPx(), size.minDimension * 0.07f) * appearance.glassBlurIntensity
             if (sigma >= 0.6f) blur(sigma)
-            liquidLens(light, if (appearance.reducedMotion) 0f else glow.value.coerceIn(0f, 1f))
+            liquidLens(light * .72f, if (reduced) 0f else glow.value.coerceIn(0f, 1f))
         },
         highlight = null,
         onDrawSurface = {
             drawRect(tint)
             if (accent != null) drawRect(accent.copy(alpha = 0.24f + glow.value * 0.12f))
             drawRect(sheen)
-            if (glow.value > 0f) drawRect(Color.White.copy(alpha = 0.10f * glow.value * light))
-            if (!appearance.reducedMotion && light > 0f && pointer.value != Offset.Unspecified) {
-                drawReflection(pointer.value, light)
+            if (glow.value > 0f) drawRect(highlight.copy(alpha = 0.10f * glow.value * light))
+            if (!reduced && light > 0f && pointer.value != Offset.Unspecified) {
+                drawReflection(pointer.value, light, highlight)
             }
         },
     ).border(1.dp, rim, shape)
 }
 
-private fun DrawScope.drawReflection(point: Offset, light: Float) {
+private fun DrawScope.drawReflection(point: Offset, light: Float, highlight: Color) {
     val radius = minOf(112.dp.toPx(), size.minDimension * 1.5f)
     if (radius <= 0f || !point.x.isFinite() || !point.y.isFinite()) return
     drawCircle(
-        Brush.radialGradient(listOf(Color.White.copy(alpha = 0.15f * light), Color.White.copy(alpha = 0f)), point, radius),
+        Brush.radialGradient(listOf(highlight.copy(alpha = 0.15f * light), highlight.copy(alpha = 0f)), point, radius),
         radius, point,
     )
-}
-
-@Composable
-internal fun LiquidWallpaper() {
-    Box(Modifier.fillMaxSize().drawWithCache {
-        val base = AniLifeColors.Background
-        val accent = AniLifeColors.Primary
-        val mist = Brush.radialGradient(
-            listOf(accent.copy(alpha = 0.30f), accent.copy(alpha = 0f)),
-            Offset(size.width * 0.14f, 0f), size.minDimension.coerceAtLeast(1f) * 0.77f,
-        )
-        val water = Brush.radialGradient(
-            listOf(Color(0x493991BA), Color(0x003991BA)),
-            Offset(size.width * 0.94f, size.height * 0.85f), size.minDimension.coerceAtLeast(1f) * 0.8f,
-        )
-        val ribbon = Brush.radialGradient(
-            0f to Color(0x001D93BA),
-            0.53f to Color(0x121D93BA),
-            0.65f to Color(0x393BBCE5),
-            0.67f to Color(0x163486BE),
-            0.83f to Color(0x003486BE),
-            1f to Color(0x003486BE),
-            center = Offset(size.width * 0.34f, -size.height * 0.50f),
-            radius = (size.height * 1.5f).coerceAtLeast(1f),
-        )
-        onDrawBehind {
-            drawRect(base)
-            drawRect(mist)
-            drawRect(water)
-            drawRect(ribbon)
-        }
-    })
 }

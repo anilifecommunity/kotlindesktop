@@ -98,6 +98,7 @@ fun Hero(
                     contentDescription = anime.title,
                     modifier = Modifier.fillMaxSize(),
                     placeholderColor = parseAnimeColor(anime.color),
+                    ambientArtwork = anime.id == current.id,
                 )
             }
         },

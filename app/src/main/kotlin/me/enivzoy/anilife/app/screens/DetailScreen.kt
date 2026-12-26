@@ -42,6 +42,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -341,7 +343,7 @@ internal fun DetailScreen(
         }
 
         CompositionLocalProvider(LocalGlassBackdrop provides glassSource) {
-            BackButton(onBack, Modifier.align(Alignment.TopStart).padding(16.dp))
+            DetailBackButton(id, onBack, Modifier.align(Alignment.TopStart).padding(16.dp))
         }
         SnackbarHost(snackbarHostState, Modifier.align(Alignment.BottomCenter).padding(24.dp))
     }
@@ -565,6 +567,8 @@ internal fun DetailScreen(
                                 requireNotNull(queueManager).enqueue(
                                     title = d.title, episode = episode.toDouble(), url = "", audio = config.audio.name.lowercase(),
                                     downloadRoot = downloadRoot, anime = d.toCard(), maxHeight = target.resolution,
+                                    preferredServer = target.server,
+                                    audioLanguage = me.enivzoy.anilife.app.data.SeriesAudioPreferenceStoreInstance.get(d.id) ?: settings?.preferredAudioLanguage,
                                     batchSize = selectedEpisodes.size, resolve = resolve,
                                 )
                             }
@@ -601,13 +605,17 @@ internal fun DetailScreen(
 }
 
 @Composable
-private fun BackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun DetailBackButton(id: Long, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    // Escape is handled by the content pane. Give it a focused descendant even
+    // while the details are loading, before the first click on a tab or card.
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(id) { focus.requestFocus() }
     GlassIconButton(
         onClick = onBack,
         icon = Icons.AutoMirrored.Rounded.ArrowBack,
         contentDescription = uiText(UiText.DETAIL_BACK),
         iconTint = AniLifeColors.Foreground,
-        modifier = modifier,
+        modifier = modifier.focusRequester(focus),
         size = 40.dp,
         iconSize = 20.dp,
         shape = CircleShape,
@@ -670,6 +678,7 @@ private fun DetailContent(
                 providers = providers,
                 caveMode = caveMode,
                 privatePlayback = caveMode && settings?.caveIncognito == true,
+                offline = settings?.offlineMode == true,
                 continueStore = continueStore,
                 relationCards = relationCards,
                 localEpisodes = localEpisodes,
@@ -717,6 +726,7 @@ private fun DetailSections(
     providers: AnimeVideoProviders,
     caveMode: Boolean,
     privatePlayback: Boolean,
+    offline: Boolean,
     continueStore: me.enivzoy.anilife.app.data.ContinueStore,
     relationCards: List<me.enivzoy.anilife.core.model.AnimeCard>,
     localEpisodes: List<LocalEpisode>,
@@ -758,6 +768,7 @@ private fun DetailSections(
                         detail = detail,
                         providers = providers,
                         aniListWatchedEpisodes = watchedEpisodes,
+                        offline = offline,
                         continueProgress = continueProgress,
                         localEpisodes = localEpisodes,
                     ) { episode -> onWatch(episode) }

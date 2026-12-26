@@ -2,7 +2,7 @@ package me.enivzoy.anilife.app.screens
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -11,14 +11,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.HomeSection
 import me.enivzoy.anilife.app.ui.AnimePosterCard
@@ -29,6 +27,12 @@ import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.app.ui.uiText
 import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.HomeCategory
+
+// LazyRow anchors to the previous leading item's key when it moves. Give a replaced
+// feed a fresh viewport before measurement, keeping the same state for page appends.
+@Composable
+internal fun rememberHomeRowState(rowKey: Any?, firstKey: Any?, infinite: Boolean, page: Int = 1): LazyListState =
+	remember(rowKey, firstKey, infinite, page) { LazyListState() }
 
 @Composable
 internal fun HomeCategoryRow(
@@ -43,19 +47,23 @@ internal fun HomeCategoryRow(
 	drag: HomeDragState,
 	onVisible: (AnimeCard) -> Unit = {},
 	seedId: Long? = null,
+	watchedIds: Set<Long> = emptySet(),
 ) {
-	var cards by remember(category, repository, initial, seedId) { mutableStateOf(initial) }
-	var nextPage by remember(category, repository, initial, seedId) { mutableIntStateOf(1) }
-	var hasMore by remember(category, repository, initial, seedId) { mutableStateOf(true) }
-	var loading by remember(category, repository, initial, seedId) { mutableStateOf(false) }
-	var failure by remember(category, repository, initial, seedId) { mutableStateOf<UiText?>(null) }
-	var desiredCount by remember(category, repository, initial, seedId) { mutableIntStateOf(HOME_PAGE_SIZE) }
-	var page by remember(category, repository, initial, seedId) { mutableIntStateOf(1) }
-	val cutoff = remember(category, repository, initial, seedId) { (System.currentTimeMillis() / 1000 - 900).let { it - it % 900 } }
-	val listState = rememberLazyListState()
-	val scope = rememberCoroutineScope()
+	val feed = remember(category, repository, initial, seedId, watchedIds) { Any() }
+	var cards by remember(feed) { mutableStateOf(initial) }
+	var nextPage by remember(feed) { mutableIntStateOf(1) }
+	var hasMore by remember(feed) { mutableStateOf(true) }
+	var loading by remember(feed) { mutableStateOf(false) }
+	var failure by remember(feed) { mutableStateOf<UiText?>(null) }
+	var desiredCount by remember(feed) { mutableIntStateOf(HOME_PAGE_SIZE) }
+	var page by remember(feed) { mutableIntStateOf(1) }
+	val cutoff = remember(feed) { (System.currentTimeMillis() / 1000 - 900).let { it - it % 900 } }
+	val availablePages = if (hasMore) HOME_PAGE_LIMIT else homePageCount(cards.size)
+	val displayPage = if (infinite) 1 else page.coerceAtMost(availablePages)
+	val visible = if (infinite) cards else homePage(cards, displayPage)
+	val listState = rememberHomeRowState(feed, visible.firstOrNull()?.id, infinite, displayPage)
 
-	LaunchedEffect(category, repository, initial, seedId, desiredCount, failure) {
+	LaunchedEffect(feed, desiredCount, failure) {
 		if (failure != null || !hasMore || (nextPage > 1 && cards.size >= desiredCount)) return@LaunchedEffect
 		loading = true
 		try {
@@ -63,8 +71,8 @@ internal fun HomeCategoryRow(
 			var emptyGains = 0
 			while (hasMore && (nextPage == 1 || cards.size < desiredCount) && requests < 10) {
 				val result = repository.homeCategory(category, nextPage, cutoff, seedId)
-				val previousSize = if (nextPage == 1) 0 else cards.size
-				val merged = mergeHomeCards(if (nextPage == 1) emptyList() else cards, result.cards)
+				val previousSize = cards.size
+				val merged = mergeHomeCards(cards, result.cards, firstPageOf = category.takeIf { nextPage == 1 }, watchedIds = watchedIds)
 				cards = merged
 				if (nextPage > 1 && merged.size <= previousSize) {
 					emptyGains++
@@ -96,21 +104,14 @@ internal fun HomeCategoryRow(
 				if (last >= 0 && last >= cards.size - 5) desiredCount = maxOf(desiredCount, cards.size + HOME_PAGE_SIZE)
 			}
 	}
-	val availablePages = if (hasMore) HOME_PAGE_LIMIT else homePageCount(cards.size)
 	LaunchedEffect(availablePages, infinite) {
-		if (!infinite && page > availablePages) {
-			page = availablePages
-			listState.scrollToItem(0)
-		}
+		if (!infinite && page > availablePages) page = availablePages
 	}
-	LaunchedEffect(infinite) { listState.scrollToItem(0) }
-	val displayPage = if (infinite) 1 else page.coerceAtMost(availablePages)
-	val visible = if (infinite) cards else homePage(cards, displayPage)
 	Column {
 		HomeCarousel(title, visible, { it.id }, listState, infinite, displayPage, availablePages, onPage = { target ->
+			if (target == displayPage) listState.requestScrollToItem(0)
 			page = target
 			desiredCount = maxOf(desiredCount, target * HOME_PAGE_SIZE)
-			scope.launch { listState.scrollToItem(0) }
 		}, onItemVisible = { index -> visible.getOrNull(index)?.let(onVisible) },
 			handleModifier = homeHandleModifier(drag, section), rowModifier = homeRowModifier(drag, section),
 			dragSource = drag.source == section, onPreview = { drag.setPreview(section, it) },
@@ -134,15 +135,14 @@ internal fun <T> LocalHomeRow(
 	drag: HomeDragState,
 	content: @Composable (T) -> Unit,
 ) {
-	var page by remember(section, items.size) { mutableIntStateOf(1) }
-	val state = rememberLazyListState()
-	val scope = rememberCoroutineScope()
+	var page by remember(section, items.firstOrNull()?.let(itemKey), infinite) { mutableIntStateOf(1) }
 	val count = homePageCount(items.size)
-	LaunchedEffect(infinite) { state.scrollToItem(0) }
-	val visible = if (infinite) items else homePage(items, page)
-	HomeCarousel(title, visible, itemKey, state, infinite, page, count, onPage = {
+	val displayPage = page.coerceAtMost(count)
+	val visible = if (infinite) items else homePage(items, displayPage)
+	val state = rememberHomeRowState(section, visible.firstOrNull()?.let(itemKey), infinite, displayPage)
+	HomeCarousel(title, visible, itemKey, state, infinite, displayPage, count, onPage = {
+		if (it == displayPage) state.requestScrollToItem(0)
 		page = it
-		scope.launch { state.scrollToItem(0) }
 	}, handleModifier = homeHandleModifier(drag, section), rowModifier = homeRowModifier(drag, section),
 		dragSource = drag.source == section, onPreview = { drag.setPreview(section, it) }, itemContent = content)
 }

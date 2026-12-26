@@ -11,6 +11,17 @@ class NavigationBackStackTest {
     private val detail = AnimeDetail(id = 1, title = "Example")
 
     @Test
+    fun continueResumesTheRecordedEpisodeEvenWithManualSelectionEnabled() {
+        val settings = me.enivzoy.anilife.app.data.AppSettings(audio = "dub", expServerSelectionAvailability = true)
+        val player = continuePlayer(detail.copy(episodes = 12), 9.0, settings, emptyList(), cave = false)
+        assertEquals(9.0, player.episode)
+        assertEquals("Dub", player.audioTrack)
+        assertEquals((1..12).map(Int::toDouble), player.episodes)
+        assertEquals(detail.id, player.detail?.id)
+        assertTrue(settings.expServerSelectionAvailability)
+    }
+
+    @Test
     fun theWatchRouteIsNotPushedWhenThePlayerOpens() {
         assertFalse(shouldPushBackStack(Screen.Watch(detail), Screen.Player(title = "Episode")))
         assertTrue(shouldPushBackStack(Screen.Detail(1), Screen.Player(title = "Episode")))

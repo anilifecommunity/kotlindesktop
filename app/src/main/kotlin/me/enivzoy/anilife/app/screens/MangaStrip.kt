@@ -68,16 +68,27 @@ private fun MangaPageWindow.aspect(index: Int): Float {
 
 @Composable
 internal fun SingleMangaPage(window: MangaPageWindow, page: Int, count: Int, settings: AppSettings) {
-    LaunchedEffect(window, page) { window.show(page, page, false) }
-    key(page) {
+    val pair = settings.mangaDoublePage && page + 1 < count
+    LaunchedEffect(window, page, pair) { window.show(page, if (pair) page + 1 else page, false) }
+    key(page, pair) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val aspect = window.aspect(page)
+            val aspect = window.aspect(page) + if (pair) window.aspect(page + 1) else 0f
             val fit = if (settings.mangaFitWidth) maxWidth else minOf(maxWidth, maxHeight * aspect)
             val limit = with(LocalDensity.current) { 32000.toDp() }
             val width = minOf(fit * (settings.mangaZoom / 100f), limit, limit * aspect)
             Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
                 .sizeIn(minWidth = maxWidth, minHeight = maxHeight), contentAlignment = Alignment.Center) {
-                PageSurface(window, page, count, Modifier.size(width, width / aspect))
+                val indices = when {
+                    !pair -> listOf(page)
+                    settings.mangaRtl -> listOf(page + 1, page)
+                    else -> listOf(page, page + 1)
+                }
+                Row {
+                    val height = width / aspect
+                    indices.forEach { index ->
+                        PageSurface(window, index, count, Modifier.size(height * window.aspect(index), height))
+                    }
+                }
             }
         }
     }

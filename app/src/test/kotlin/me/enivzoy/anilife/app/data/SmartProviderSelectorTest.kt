@@ -25,6 +25,36 @@ class SmartProviderSelectorTest {
     )
 
     @Test
+    fun preloadRacesOnlyTwoEligibleProvidersWithoutChangingTheirHistory() = runBlocking {
+        val root = Files.createTempDirectory("AniLife-selector-preload")
+        try {
+            val store = SeriesProviderPerformanceStore(root.resolve("performance.properties").toFile())
+            store.recordFailure("1", "cooling", false, 10)
+            val before = store.snapshot()
+            val calls = mutableListOf<String>()
+            val result = SmartProviderSelector(store).select(
+                "1", listOf("cooling", "slow", "winner", "spare"), false, ProviderSelectionMode.PRELOAD,
+                lookupTimeoutMs = 1_000L,
+                onBudgetExhausted = { error("Waited for a slow source") },
+            ) {
+                calls += it
+                if (it == "slow") delay(10_000)
+                listOf(source(it))
+            }
+            assertEquals(listOf("slow", "winner"), calls)
+            assertEquals("winner", result.single().provider)
+            val missed = SmartProviderSelector(store).select(
+                "1", listOf("cooling", "empty"), false, ProviderSelectionMode.PRELOAD,
+            ) { calls += it; emptyList() }
+            assertTrue(missed.isEmpty())
+            assertEquals(listOf("slow", "winner", "empty"), calls)
+            assertEquals(before, store.snapshot())
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun aCancelledTransportDoesNotLeaveTheSearchWaitingForAMissingOutcome() = runBlocking {
         val root = Files.createTempDirectory("AniLife-selector-local-cancellation")
         try {

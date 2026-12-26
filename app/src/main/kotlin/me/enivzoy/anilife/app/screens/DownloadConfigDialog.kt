@@ -31,7 +31,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
+import me.enivzoy.anilife.app.ui.AppDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -477,10 +477,9 @@ private fun ServerRow(selected: String, options: List<String>, onSelect: (String
                 Spacer(Modifier.width(10.dp))
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = AniLifeColors.MutedForeground, modifier = Modifier.size(16.dp))
             }
-            DropdownMenu(
+            AppDropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                modifier = Modifier.background(AniLifeColors.Secondary).appEnter(),
             ) {
                 options.forEach { option ->
                     DropdownMenuItem(

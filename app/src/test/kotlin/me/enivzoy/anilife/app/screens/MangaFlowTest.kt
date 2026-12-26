@@ -151,8 +151,12 @@ class MangaFlowTest {
                 runOnIdle { current.value = settings.copy(discordPresenceEnabled = false) }
                 waitUntil(timeoutMillis = 5000) { reports.last().second == null }
                 val disabledCount = reports.size
+                runOnIdle { current.value = settings.copy(caveIncognito = true) }
                 onNodeWithContentDescription("Next").performClick()
                 waitUntil(timeoutMillis = 5000) { onAllNodesWithContentDescription("Page 2 of 5").fetchSemanticsNodes().isNotEmpty() }
+                mainClock.advanceTimeBy(750)
+                waitForIdle()
+                assertTrue(queries.none { "updateChapter" in it && "\"lastPageRead\":1" in it })
                 assertEquals(disabledCount, reports.size)
                 runOnIdle { current.value = settings }
                 waitUntil(timeoutMillis = 5000) { reports.last().second?.page == 2 }

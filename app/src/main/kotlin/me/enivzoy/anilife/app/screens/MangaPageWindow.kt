@@ -12,6 +12,7 @@ import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.IRect
 import org.jetbrains.skia.SamplingMode
 import kotlin.math.sqrt
 
@@ -22,7 +23,12 @@ private const val MAX_RESIDENT_PAGES = 6
 private val pageReads = Semaphore(2)
 private val pageDecoder = Mutex()
 
-internal fun decodeMangaPage(bytes: ByteArray): Image = Image.makeFromEncoded(bytes).use { encoded ->
+/** Reject provider error bodies and damaged pages before publishing a chapter as offline. */
+internal suspend fun validateOfflinePage(bytes: ByteArray) = pageDecoder.withLock {
+    withContext(Dispatchers.Default) { decodeMangaPage(bytes).close() }
+}
+
+internal fun decodeMangaPage(bytes: ByteArray, crop: Boolean = false): Image = Image.makeFromEncoded(bytes).use { encoded ->
     val pixels = encoded.width.toLong() * encoded.height
     require(encoded.width in 1..32768 && encoded.height in 1..32768 && pixels <= 32_000_000)
     val scale = minOf(1.0, sqrt(MAX_PAGE_PIXELS / pixels.toDouble()))
@@ -37,15 +43,51 @@ internal fun decodeMangaPage(bytes: ByteArray): Image = Image.makeFromEncoded(by
                 check(encoded.scalePixels(dest, SamplingMode.LINEAR, false))
             }
         }
+        if (crop) {
+            val bounds = target.marginBounds()
+            if (bounds != null) Bitmap().use { subset ->
+                if (target.extractSubset(subset, bounds)) return Image.makeFromBitmap(subset.setImmutable())
+            }
+        }
         // An immutable raster can share pixel storage with the image. Drop the encoded data now.
         Image.makeFromBitmap(target.setImmutable())
     }
+}
+
+/** Only remove uninterrupted white or black gutters. Preserve blank pages and a two-pixel safety edge. */
+private fun Bitmap.marginBounds(): IRect? {
+    val pixels = readPixels(imageInfo, width * 4, 0, 0) ?: return null
+    fun channel(i: Int) = pixels[i].toInt() and 255
+    val white = channel(0) >= 246
+    fun blank(i: Int): Boolean {
+        if (channel(i + 3) < 8) return true
+        return if (white) minOf(channel(i), channel(i + 1), channel(i + 2)) >= 246
+            else maxOf(channel(i), channel(i + 1), channel(i + 2)) <= 9
+    }
+    fun margin(start: Int, across: Int, inward: Int, length: Int, limit: Int): Int {
+        for (n in 0..limit) {
+            var i = start + inward * n
+            repeat(length) {
+                if (!blank(i)) return (n - 2).coerceAtLeast(0)
+                i += across
+            }
+        }
+        return 0
+    }
+    val stride = width * 4
+    val left = margin(0, stride, 4, height, width / 4)
+    val right = margin(stride - 4, stride, -4, height, width / 4)
+    val top = margin(0, 4, stride, width, height / 4)
+    val bottom = margin(stride * (height - 1), 4, -stride, width, height / 4)
+    if (left + right + top + bottom == 0) return null
+    return IRect.makeLTRB(left, top, width - right, height - bottom)
 }
 
 /** Owned by the reader on the UI thread. No chapter-sized list or process-wide image cache. */
 internal class MangaPageWindow(
     private val count: Int,
     private val scope: CoroutineScope,
+    private val crop: Boolean = false,
     private val load: suspend (Int) -> ByteArray,
 ) : AutoCloseable {
     private val pages = mutableStateMapOf<Int, LoadState<Image>>()
@@ -77,7 +119,7 @@ internal class MangaPageWindow(
                 pageReads.withPermit {
                     val encoded = load(index)
                     pageDecoder.withLock {
-                        withContext(Dispatchers.Default) { decoded = decodeMangaPage(encoded) }
+                        withContext(Dispatchers.Default) { decoded = decodeMangaPage(encoded, crop) }
                     }
                 }
                 ensureActive()

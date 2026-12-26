@@ -134,6 +134,7 @@ class UiAndPlayerEdgeCaseTest {
 
         val card = AnimeCard(id = 1, title = "Show", format = "TV_SHORT", year = 2026, episodes = 12)
         assertEquals("TV Short · 2026 · 12 eps", cardMeta(card))
+        assertEquals("Movie · 2026 · 1 ep", cardMeta(card.copy(format = "MOVIE", episodes = 1)))
         assertEquals("电视短片 · 2026 · 12 集", cardMeta(card, UiLanguage.SIMPLIFIED_CHINESE))
         assertEquals("New Format · 2026 · 12 集", cardMeta(card.copy(format = "New Format"), UiLanguage.SIMPLIFIED_CHINESE))
         assertEquals("", cardMeta(AnimeCard(id = 2, title = "Empty")))

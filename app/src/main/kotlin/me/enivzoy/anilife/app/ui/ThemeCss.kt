@@ -192,24 +192,22 @@ object ThemeCss {
         val colors = LinkedHashMap<String, Long>()
         val issues = mutableListOf<Issue>()
         val cleaned = stripComments(css)
-        cleaned.lines().forEachIndexed { index, raw ->
-            val line = raw.trim()
-            if (line.isEmpty() || !line.contains(':')) return@forEachIndexed
-            if (line.endsWith("{") || line == "}") return@forEachIndexed
-            val colon = line.indexOf(':')
-            val name = line.substring(0, colon).trim().removePrefix("--").trim().lowercase()
-            val value = line.substring(colon + 1).trim().removeSuffix(";").trim()
-            if (name.isEmpty()) return@forEachIndexed
-            if (value.isEmpty()) {
-                issues += Issue(index + 1, IssueKind.MISSING_VALUE, name)
-                return@forEachIndexed
+        cleaned.lineSequence().forEachIndexed { index, raw ->
+            // Pasted and shared themes can place several declarations on the same line.
+            for (declaration in raw.substringAfter('{').substringBefore('}').split(';')) {
+                val colon = declaration.indexOf(':')
+                if (colon < 0) continue
+                val name = declaration.substring(0, colon).trim().removePrefix("--").trim().lowercase()
+                val value = declaration.substring(colon + 1).trim()
+                if (name.isEmpty()) continue
+                if (value.isEmpty()) {
+                    issues += Issue(index + 1, IssueKind.MISSING_VALUE, name)
+                    continue
+                }
+                val color = parseColor(value)
+                if (color == null) issues += Issue(index + 1, IssueKind.INVALID_COLOR, value)
+                else colors[name] = color
             }
-            val color = parseColor(value)
-            if (color == null) {
-                issues += Issue(index + 1, IssueKind.INVALID_COLOR, value)
-                return@forEachIndexed
-            }
-            colors[name] = color
         }
         return Parsed(colors, issues)
     }

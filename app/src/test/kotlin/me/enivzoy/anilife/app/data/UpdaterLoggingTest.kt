@@ -193,7 +193,9 @@ class UpdaterLoggingTest {
 
     @Test
     fun updateStateBusyOnlyWhileDownloadingOrInstalling() {
-        assertTrue(UpdateState.Downloading(0.42f).busy)
+        assertTrue(UpdateState.Downloading(42, 100).busy)
+        assertTrue(UpdateState.Downloading(42, 100, paused = true).busy)
+        assertTrue(UpdateState.Cancelling.busy)
         assertTrue(UpdateState.Installing.busy)
         assertFalse(UpdateState.Idle.busy)
         assertFalse(UpdateState.Failed("failed").busy)

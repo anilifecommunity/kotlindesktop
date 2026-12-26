@@ -1,7 +1,10 @@
 package me.enivzoy.anilife.app.data
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.enivzoy.anilife.core.model.AnimeCard
 import java.nio.file.Path
@@ -12,6 +15,71 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DownloadQueueRetryTest {
+    @Test
+    fun removingAndRequeueingWaitsForTheOriginalWriterWithoutBlockingOtherEpisodes() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val releaseFile = CompletableDeferred<Unit>()
+        val attempts = mutableListOf<String>()
+        val queue = DownloadQueueManager(null, this, concurrency = 2, runner = { job, url, _, _ ->
+            attempts += url
+            if (url == "old") {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { releaseFile.await() }
+                }
+            }
+            episode.copy(episode = job.episode)
+        })
+        val first = queue.enqueue("Test", 1.0, "old", "sub", Path.of("anime"))
+        withTimeout(5000) { started.await() }
+        queue.remove(first)
+        val replacement = queue.enqueue(" TEST ", 1.0, "replacement", "sub", Path.of("anime/."))
+        try {
+            val other = queue.enqueue("Test", 2.0, "other", "sub", Path.of("anime"))
+            assertEquals(DownloadStatus.Done, awaitTerminal(queue, other).status)
+            assertEquals(listOf("old", "other"), attempts)
+            assertEquals(DownloadStatus.Queued, queue.jobs.value.single { it.id == replacement }.status)
+        } finally {
+            releaseFile.complete(Unit)
+        }
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, replacement).status)
+        assertEquals(listOf("old", "other", "replacement"), attempts)
+    }
+
+    @Test
+    fun providerTimeoutIsAFailedEpisodeAndTheRestOfTheBatchContinues() = runBlocking {
+        val events = mutableListOf<DownloadEventOutcome>()
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, _, _, _ -> episode },
+            onTerminalEvent = { events += it.outcome })
+        val first = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = {
+            withTimeout(10) { awaitCancellation() }
+        })
+        val second = queue.enqueue("Test", 2.0, "second", "sub", Path.of("anime"))
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, second).status)
+        val failed = awaitTerminal(queue, first)
+        assertEquals(DownloadStatus.Failed, failed.status)
+        assertTrue(failed.error.orEmpty().contains("timed out"))
+        assertEquals(listOf(DownloadEventOutcome.Failure, DownloadEventOutcome.Success), events)
+    }
+
+    @Test
+    fun immediateCancelAfterRetryDoesNotRestartAnEpisodeBehindTheUsersBack() = runBlocking {
+        var attempts = 0
+        val queue = DownloadQueueManager(null, this, runner = { _, _, _, _ ->
+            if (++attempts == 1) error("failed")
+            episode
+        })
+        val id = queue.enqueue("Test", 1.0, "first", "sub", Path.of("anime"))
+        assertEquals(DownloadStatus.Failed, awaitTerminal(queue, id).status)
+        queue.retry(id)
+        queue.cancel(id)
+        kotlinx.coroutines.yield()
+        assertEquals(DownloadStatus.Cancelled, queue.jobs.value.single().status)
+        assertEquals(1, attempts)
+    }
+
     @Test
     fun bulkDownloadFallsBackWhenProviderReturnsAnErrorPageBehindAnOpaquePlaylist(
         @org.junit.jupiter.api.io.TempDir root: Path,

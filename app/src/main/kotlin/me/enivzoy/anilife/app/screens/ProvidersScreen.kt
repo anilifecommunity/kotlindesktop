@@ -23,11 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.ExtensionOff
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import me.enivzoy.anilife.app.ui.GlassButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -261,7 +259,7 @@ fun ProvidersScreen(
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         modifier = Modifier.widthIn(max = 460.dp),
                     )
-                    OutlinedButton(enabled = !busy, onClick = { syncAndRefresh() }) {
+                    GlassButton(enabled = !busy, onClick = { syncAndRefresh() }) {
                         Text(uiText(UiText.PROVIDER_RECHECK), fontSize = 14.sp, lineHeight = 18.sp)
                     }
                 }
@@ -286,18 +284,14 @@ fun ProvidersScreen(
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         modifier = Modifier.widthIn(max = 460.dp),
                     )
-                    Button(
+                    GlassButton(
                         onClick = { importFiles(chooseProviderFiles(settings.expManga)) },
                         enabled = indexEnabled && !busy,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AniLifeColors.Primary,
-                            contentColor = AniLifeColors.PrimaryForeground,
-                        ),
+                        accent = true,
                     ) {
                         Text(uiText(UiText.PROVIDER_IMPORT), fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    OutlinedButton(enabled = !busy, onClick = { syncAndRefresh() }) {
+                    GlassButton(enabled = !busy, onClick = { syncAndRefresh() }) {
                         Text(uiText(UiText.REFRESH), fontSize = 14.sp, lineHeight = 18.sp)
                     }
                 }
@@ -330,18 +324,14 @@ fun ProvidersScreen(
                 )
 
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    GlassButton(
                         onClick = { importFiles(chooseProviderFiles(settings.expManga)) },
                         enabled = indexEnabled && !busy,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AniLifeColors.Primary,
-                            contentColor = AniLifeColors.PrimaryForeground,
-                        ),
+                        accent = true,
                     ) {
                         Text(uiText(UiText.PROVIDER_IMPORT), fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    OutlinedButton(enabled = !busy, onClick = { syncAndRefresh() }) {
+                    GlassButton(enabled = !busy, onClick = { syncAndRefresh() }) {
                         Text(uiText(UiText.REFRESH), fontSize = 14.sp, lineHeight = 18.sp)
                     }
                 }

@@ -1,35 +1,26 @@
 package me.enivzoy.anilife.app
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.AnimeVideoProviders
 import me.enivzoy.anilife.app.data.AppSettingsStore
 import me.enivzoy.anilife.app.data.CaveContinueStoreInstance
 import me.enivzoy.anilife.app.data.ContinueStoreInstance
+import me.enivzoy.anilife.app.data.DependencyManager
 import me.enivzoy.anilife.app.data.LocalDownloadsStore
 import me.enivzoy.anilife.app.data.LocalLibraryStore
 import me.enivzoy.anilife.app.data.NoticeStoreInstance
 import me.enivzoy.anilife.app.data.SeriesAudioPreferenceStoreInstance
-import me.enivzoy.anilife.app.ui.ErrorPanel
 import me.enivzoy.anilife.app.ui.LoadState
 import me.enivzoy.anilife.app.ui.loadState
 
 // Constructors read and sometimes reconcile files. Publish a single ready set so a screen
 // cannot write an empty initial value over an index that is still loading.
-internal class StartupStores(settings: AppSettingsStore, providers: AnimeVideoProviders) {
+internal class StartupStores(settings: AppSettingsStore) {
+    val providers = createVideoProviders(settings)
     val repository = AniListRepository(
         titleLanguage = settings.settings.value.titleLanguage,
         videoProviders = providers,
@@ -39,22 +30,73 @@ internal class StartupStores(settings: AppSettingsStore, providers: AnimeVideoPr
     val history = ContinueStoreInstance
     val caveHistory = CaveContinueStoreInstance
     val audioPreferences = SeriesAudioPreferenceStoreInstance
+    val performance = me.enivzoy.anilife.app.data.SeriesProviderPerformanceStoreInstance
     val notices = NoticeStoreInstance
+    val updater = me.enivzoy.anilife.app.data.Updater()
 }
 
-@Composable
-internal fun rememberStartupStores(settings: AppSettingsStore, providers: AnimeVideoProviders): StartupStores? {
-    var attempt by remember { mutableIntStateOf(0) }
-    var state by remember(settings, providers, attempt) { mutableStateOf<LoadState<StartupStores>>(LoadState.Loading) }
-    LaunchedEffect(settings, providers, attempt) {
-        state = loadState { withContext(Dispatchers.IO) { StartupStores(settings, providers) } }
+private fun createVideoProviders(settingsStore: AppSettingsStore) =
+    AnimeVideoProviders(
+        providerPriority = {
+            val current = settingsStore.settings.value
+            me.enivzoy.anilife.app.data.orderedServerPreferences(current.serverPriority, current.serverPriorityMode)
+                .filter { it.enabled }.map { it.provider }.distinct()
+        },
+        serverPreferences = { settingsStore.settings.value.serverPriority },
+        maxSources = 4,
+        maxLookupMillis = 30_000L,
+        onSourcesDiscovered = { sources ->
+            val current = settingsStore.settings.value.serverPriority
+            if (me.enivzoy.anilife.app.data.mergeDiscoveredServers(current, sources) != current) {
+                settingsStore.update { settings ->
+                    val merged = me.enivzoy.anilife.app.data.mergeDiscoveredServers(settings.serverPriority, sources)
+                    merged.drop(settings.serverPriority.size).forEach { server ->
+                        me.enivzoy.anilife.app.data.ServerLog.info("Discovered provider=${server.provider} server=${server.server}")
+                    }
+                    settings.copy(serverPriority = merged)
+                }
+            }
+        },
+    )
+
+internal sealed interface StartupTarget {
+    data object Setup : StartupTarget
+    data object Showcase : StartupTarget
+    class Home(val stores: StartupStores) : StartupTarget
+}
+
+// Begin before Compose creates the window. Keep setup and store reads on the same worker
+// so they don't wait for a frame or block the UI thread between stages.
+internal class DesktopStartup(
+    private val scope: CoroutineScope,
+    private val settings: AppSettingsStore,
+    private val dependencies: DependencyManager,
+    private val skipSetup: Boolean,
+    private val showcase: Boolean,
+) {
+    private val progress = MutableStateFlow<LoadState<StartupTarget>>(LoadState.Loading)
+    val state = progress.asStateFlow()
+
+    init {
+        load()
     }
-    when (val result = state) {
-        is LoadState.Ready -> return result.value
-        is LoadState.Failed -> ErrorPanel(result.message, onRetry = { attempt++ })
-        LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+
+    fun retry() {
+        val current = state.value
+        if (current !is LoadState.Loading && progress.compareAndSet(current, LoadState.Loading)) load()
+    }
+
+    private fun load() {
+        scope.launch {
+            progress.value = loadState {
+                dependencies.configurePaths()
+                if (!dependencies.isSetupComplete() && !skipSetup) return@loadState StartupTarget.Setup
+                if (showcase) return@loadState StartupTarget.Showcase
+                val stores = StartupStores(settings)
+                stores.repository.setContentFilter(disco = false, strict = settings.settings.value.strictFilter)
+                stores.repository.loadCachedHome()
+                StartupTarget.Home(stores)
+            }
         }
     }
-    return null
 }

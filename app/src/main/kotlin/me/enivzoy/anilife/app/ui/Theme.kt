@@ -2,6 +2,7 @@
 
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -34,7 +35,7 @@ object AniLifeColors {
         if (appearance == settings) return
         val cssChanged = appearance.themeCss != settings.themeCss
         appearance = settings
-        if (cssChanged) overrides = ThemeCss.parse(settings.themeCss).colors
+        if (cssChanged) overrides = readablePalette(ThemeCss.parse(settings.themeCss).colors)
     }
 
     /** Looks up a raw token, used by surfaces that are not part of the Material scheme. */
@@ -132,6 +133,11 @@ internal fun schemeFor(background: Color): ColorScheme {
         background = background,
         onBackground = AniLifeColors.Foreground,
         surface = AniLifeColors.Card,
+        surfaceContainerLowest = background,
+        surfaceContainerLow = AniLifeColors.Card,
+        surfaceContainer = AniLifeColors.Card,
+        surfaceContainerHigh = AniLifeColors.Card,
+        surfaceContainerHighest = AniLifeColors.CardHover,
         onSurface = AniLifeColors.CardForeground,
         surfaceVariant = AniLifeColors.Muted,
         onSurfaceVariant = AniLifeColors.MutedForeground,
@@ -141,6 +147,14 @@ internal fun schemeFor(background: Color): ColorScheme {
         scrim = AniLifeColors.Scrim,
     )
 }
+
+private val AppShapes = Shapes(
+    extraSmall = GlassShapes.control,
+    small = GlassShapes.control,
+    medium = GlassShapes.grouped,
+    large = GlassShapes.toolbar,
+    extraLarge = GlassShapes.panel,
+)
 
 private val AppTypography = Typography(
     displayLarge = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 48.sp, lineHeight = 52.sp, letterSpacing = (-1.2).sp),
@@ -182,10 +196,11 @@ fun AniLifeTheme(settings: AppSettings, content: @Composable () -> Unit) {
     val scheme = appScheme()
     MaterialTheme(
         colorScheme = scheme,
+        shapes = AppShapes,
         typography = typography,
     ) {
         ProvideAppearance(settings) {
-            content()
+            ShimmerHost(settings.visualEffectsEnabled && !settings.reducedMotion && !settings.performanceMode, content)
         }
     }
 }

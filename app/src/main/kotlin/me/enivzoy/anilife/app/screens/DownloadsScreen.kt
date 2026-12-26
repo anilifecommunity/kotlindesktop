@@ -50,7 +50,7 @@ import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
+import me.enivzoy.anilife.app.ui.AppDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -791,10 +791,12 @@ private fun DownloadSeriesHeader(
             Text(series.title, color = DownloadText, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val count = uiText(UiText.DOWNLOAD_SERIES_COUNT, series.downloadedCount, series.episodeCount)
             val active = uiText(UiText.DOWNLOAD_SERIES_ACTIVE, series.activeCount)
+            val failed = uiText(UiText.DOWNLOAD_SERIES_FAILED, series.failedCount)
             Text(
                 buildString {
                     append(count)
                     if (series.activeCount > 0) append(" · $active")
+                    if (series.failedCount > 0) append(" · $failed")
                 },
                 color = DownloadMuted,
                 fontSize = 12.sp,
@@ -953,6 +955,7 @@ private data class DownloadSeriesHeaderModel(
     val episodeCount: Int,
     val downloadedCount: Int,
     val activeCount: Int,
+    val failedCount: Int,
     val progress: Float?,
 )
 
@@ -988,6 +991,10 @@ private fun buildDownloadsHomeGroups(items: List<DownloadsListItem>): List<Downl
                     episodeCount = episodeGroups.size,
                     downloadedCount = downloadedCount,
                     activeCount = activeCount,
+                    failedCount = retryableSeriesFailures(
+                        items.mapNotNull(DownloadsListItem::job),
+                        items.mapNotNull(DownloadsListItem::localEpisode),
+                    ).size,
                     progress = aggregateDownloadProgress(progressByEpisode),
                 ),
                 episodes = items.sortedWith(compareBy({ it.job?.episode ?: it.localEpisode?.episode ?: 0.0 }, { it.title })),
@@ -1286,7 +1293,7 @@ private fun MatchRow(folder: DetectedFolder, selectedIndex: Int, onSelect: (Int)
         }
         Box {
             TextButton(onClick = { expanded = true }) { Text(uiText(UiText.DOWNLOAD_CHANGE), color = AniLifeColors.Primary, fontSize = 12.sp) }
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.appEnter()) {
+            AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 folder.matches.forEachIndexed { index, anime ->
                     DropdownMenuItem(
                         text = { Text(anime.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1309,6 +1316,16 @@ internal fun seriesQueueJobs(jobs: List<DownloadJob>, anime: me.enivzoy.anilife.
             else -> job.title.trim().equals(anime.title.trim(), ignoreCase = true)
         }
     }.sortedBy(DownloadJob::episode)
+
+/** Keep bulk retry scoped to missing episodes. A manual retry remains available on each row. */
+internal fun retryableSeriesFailures(seriesJobs: List<DownloadJob>, saved: List<LocalEpisode>): List<DownloadJob> {
+    val unavailable = saved.mapTo(mutableSetOf(), LocalEpisode::episode)
+    for (job in seriesJobs) {
+        if (job.status != DownloadStatus.Failed) unavailable.add(job.episode)
+    }
+    return seriesJobs.filter { it.status == DownloadStatus.Failed && it.episode !in unavailable }
+        .associateBy(DownloadJob::episode).values.sortedBy(DownloadJob::episode)
+}
 
 @Composable
 private fun EpisodeList(
@@ -1370,6 +1387,9 @@ private fun EpisodeList(
     }
     val selectedQueueJobs = remember(downloadJobs, selectedAnime) {
         selectedAnime?.let { seriesQueueJobs(downloadJobs, it) }.orEmpty()
+    }
+    val retryableFailures = remember(selectedQueueJobs, selectedEpisodes) {
+        retryableSeriesFailures(selectedQueueJobs, selectedEpisodes)
     }
     val seriesDirectory = remember(selectedAnime, selectedEpisodes, selectedQueueJobs, downloadRoot) {
         selectedEpisodes.firstOrNull()?.path?.parent
@@ -1524,10 +1544,9 @@ private fun EpisodeList(
                                 )
                             }
                         }
-                        DropdownMenu(
+                        AppDropdownMenu(
                             expanded = coverMenuExpanded,
                             onDismissRequest = { coverMenuExpanded = false },
-                            modifier = Modifier.appEnter(),
                         ) {
                             DropdownMenuItem(
                                 text = { Text(uiText(UiText.DOWNLOAD_ADD_COVER)) },
@@ -1653,6 +1672,15 @@ private fun EpisodeList(
             ) {
                 Checkbox(checked = allSelected, enabled = episodeKeys.isNotEmpty(), onCheckedChange = { checked -> selectedKeys = if (checked) episodeKeys else emptySet() }, colors = CheckboxDefaults.colors(checkedColor = DownloadAccent, uncheckedColor = DownloadOutline, checkmarkColor = DownloadAccentForeground))
                 Text(if (selectedKeys.isEmpty()) uiText(UiText.PLAYER_EPISODES) else uiText(UiText.DOWNLOAD_SELECTED, selectedKeys.size), color = DownloadText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (selectedKeys.isEmpty() && retryableFailures.isNotEmpty()) {
+                    TextButton(
+                        onClick = { retryableFailures.forEach { onRetryDownload(it.id) } },
+                        enabled = downloadsEnabled,
+                        colors = ButtonDefaults.textButtonColors(contentColor = DownloadAccent),
+                    ) {
+                        Text(uiText(UiText.DOWNLOAD_RETRY_FAILED, retryableFailures.size), fontSize = 12.sp)
+                    }
+                }
                 if (selectedKeys.isNotEmpty()) {
                     TextButton(onClick = {
                         pendingRemoval = selectedEpisodes.filter { downloadEpisodeKey(it) in selectedKeys }
@@ -1773,7 +1801,7 @@ private fun EpisodeList(
                 TextButton(onClick = { actionsExpanded = true }, enabled = actionsEnabled) {
                     Icon(Icons.Rounded.MoreVert, contentDescription = "Download actions", tint = AniLifeColors.MutedForeground)
                 }
-                DropdownMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }, modifier = Modifier.appEnter()) {
+                AppDropdownMenu(expanded = actionsExpanded, onDismissRequest = { actionsExpanded = false }) {
                     DropdownMenuItem(
                         text = { Text("Auto detect local episodes") },
                         onClick = { actionsExpanded = false; onAutoDetect() },

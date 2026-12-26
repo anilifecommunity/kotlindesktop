@@ -98,7 +98,7 @@ internal fun AnimeOverview(
                 Box(Modifier.matchParentSize().then(if (isGlassTheme) Modifier.layerBackdrop(artwork) else Modifier)
                     .background(base)) {
                     if (!detail.banner.isNullOrBlank()) {
-                        RemoteImage(detail.banner, null, Modifier.fillMaxSize(), placeholderColor = tint)
+                        RemoteImage(detail.banner, null, Modifier.fillMaxSize(), placeholderColor = tint, ambientArtwork = true)
                     } else {
                         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(tint, base))))
                     }
@@ -122,6 +122,7 @@ internal fun AnimeOverview(
                                 Modifier.width(coverWidth).aspectRatio(2f / 3f).shadow(16.dp, shape)
                                     .clip(shape).edgeOutline(1.dp, 16.dp, AniLifeColors.Foreground.copy(alpha = 0.20f)),
                                 placeholderColor = tint,
+                                ambientArtwork = detail.banner.isNullOrBlank(),
                             )
                             Column(Modifier.weight(1f)) {
                                 TitleBlock(detail, upscaled, wide, compact)

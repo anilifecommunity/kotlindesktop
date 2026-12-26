@@ -12,6 +12,9 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -131,6 +134,26 @@ object GlassShapes {
     val pill = RoundedCornerShape(50)
 }
 
+// Desktop menus have a separate popup window. Keep an opaque, theme-matched surface
+// there instead of sampling a backdrop belonging to the owner window.
+@Composable
+internal fun AppDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        shape = GlassShapes.grouped,
+        containerColor = AniLifeColors.Card.copy(alpha = 1f),
+        tonalElevation = 0.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, AniLifeColors.Border),
+        content = content,
+    )
+}
+
 /**
  * A floating glass surface for menus, popovers and contextual tool groups.
  *
@@ -185,6 +208,7 @@ fun GlassButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
     val glow = when {
         danger -> AniLifeColors.Destructive
         accent -> AniLifeColors.Primary
@@ -226,7 +250,7 @@ fun GlassButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .focusable(interactionSource = interaction, enabled = enabled)
+            .then(if (enabled && focused) Modifier.border(1.dp, contentColor, shape) else Modifier)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .defaultMinSize(minHeight = if (compact) 30.dp else 38.dp)
             .padding(
@@ -314,7 +338,7 @@ fun GlassIconButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .focusable(interactionSource = interaction, enabled = enabled)
+            .then(if (enabled && focused) Modifier.border(1.dp, AniLifeColors.Primary, shape) else Modifier)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
         contentAlignment = Alignment.Center,
     ) {

@@ -1,12 +1,15 @@
 package me.enivzoy.anilife.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -61,11 +64,17 @@ object ExtensionIndexer {
     private const val MAX_SCRIPT_BYTES = 1L * 1024 * 1024
     private const val MAX_INDEX_BYTES = 4L * 1024 * 1024
     private const val SCRIPT_TIMEOUT_SECONDS = 60L
-    private val http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(15))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    // Build the first HTTP client (including TLS initialization) on the sync worker.
+    private val http = lazy {
+        HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(15))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build()
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycle = Any()
+    private var scriptProcess: Process? = null
+    private var closed = false
     private val mutableSyncing = MutableStateFlow(false)
     val syncing = mutableSyncing.asStateFlow()
     private val mutableEnabled = MutableStateFlow(false)
@@ -83,6 +92,46 @@ object ExtensionIndexer {
         scope.launch { sync() }
     }
 
+    /** Process exit only. Hiding the window must leave the indexer and its helper running. */
+    internal fun shutdown() {
+        val process = synchronized(lifecycle) {
+            if (closed) return
+            closed = true
+            scriptProcess
+        }
+        scope.cancel()
+        try {
+            if (process != null && process.isAlive) {
+                process.destroyForcibly()
+                process.waitFor(1, TimeUnit.SECONDS)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            if (http.isInitialized()) http.value.shutdownNow()
+        }
+    }
+
+    private fun checkRunning() {
+        scope.ensureActive()
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+    }
+
+    private inline fun <T> attempt(message: String, block: () -> T): T? {
+        checkRunning()
+        return try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (interrupted: InterruptedException) {
+            throw interrupted
+        } catch (failure: Exception) {
+            checkRunning()
+            ProviderLog.warn(message, failure)
+            null
+        }
+    }
+
     internal fun setProviderSystemEnabledForTests(enabled: Boolean) {
         setEnabled(enabled)
     }
@@ -90,13 +139,12 @@ object ExtensionIndexer {
     suspend fun sync(statusBodyOverride: String? = null) {
         if (!mutableSyncing.compareAndSet(false, true)) return
         try {
-            withContext(Dispatchers.IO) {
+            runInterruptible(Dispatchers.IO) {
+                checkRunning()
                 val ok = if (statusBodyOverride != null) {
                     isIndexStatusOk(statusBodyOverride)
                 } else {
-                    runCatching { isIndexStatusOk(getText(STATUS_URL, MAX_STATUS_BYTES)) }
-                        .onFailure { ProviderLog.warn("Provider status check failed", it) }
-                        .getOrDefault(false)
+                    attempt("Provider status check failed") { isIndexStatusOk(getText(STATUS_URL, MAX_STATUS_BYTES)) } ?: false
                 }
                 setEnabled(ok)
                 mutableChecked.value = true
@@ -104,12 +152,10 @@ object ExtensionIndexer {
                     // check.status is the documented kill switch: when it does not return
                     // exactly OK, no remote script or module may be fetched or executed.
                     ProviderLog.warn("Provider system disabled by check.status; skipping extension sync")
-                    return@withContext
+                    return@runInterruptible
                 }
-                runCatching { installScript() }
-                    .onFailure { ProviderLog.warn("Extension bootstrap script failed", it) }
-                runCatching { downloadProviders() }
-                    .onFailure { ProviderLog.warn("Extension index sync failed", it) }
+                attempt("Extension bootstrap script failed") { installScript() }
+                attempt("Extension index sync failed") { downloadProviders() }
             }
         } finally {
             mutableSyncing.value = false
@@ -154,17 +200,26 @@ object ExtensionIndexer {
             }
             add(script.toAbsolutePath().toString())
         }
-        val process = ProcessBuilder(command)
+        val builder = ProcessBuilder(command)
             .directory(portableUserDataDirectory())
             .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
             .redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()))
-            .start()
-        if (!process.waitFor(SCRIPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            ProviderLog.warn("Extension script timed out")
-            return
+        val process = synchronized(lifecycle) {
+            if (closed) throw CancellationException("Indexer stopped")
+            checkRunning()
+            builder.start().also { scriptProcess = it }
         }
-        if (process.exitValue() != 0) ProviderLog.warn("Extension script exited with ${process.exitValue()}")
+        try {
+            if (!process.waitFor(SCRIPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                ProviderLog.warn("Extension script timed out")
+            } else if (process.exitValue() != 0) {
+                checkRunning()
+                ProviderLog.warn("Extension script exited with ${process.exitValue()}")
+            }
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+            synchronized(lifecycle) { if (scriptProcess === process) scriptProcess = null }
+        }
     }
 
     private fun installedJava(): File? {
@@ -195,6 +250,7 @@ object ExtensionIndexer {
         Files.createDirectories(directory)
         var downloaded = 0
         for (asset in assets) {
+            checkRunning()
             val json = asset.name.endsWith(".json")
             val target = directory.resolve(if (json) asset.name.removeSuffix(".json") + ".wasm" else asset.name)
             if (Files.isRegularFile(target)) continue
@@ -211,7 +267,12 @@ object ExtensionIndexer {
                     Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING)
                 }
                 downloaded++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (interrupted: InterruptedException) {
+                throw interrupted
             } catch (failure: Exception) {
+                checkRunning()
                 ProviderLog.warn("Could not download extension ${asset.name}", failure)
             } finally {
                 Files.deleteIfExists(temporary)
@@ -243,7 +304,11 @@ object ExtensionIndexer {
             .header("X-GitHub-Api-Version", "2022-11-28")
             .GET()
             .build()
-        val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
+        val client = synchronized(lifecycle) {
+            if (closed) throw CancellationException("Indexer stopped")
+            http.value
+        }
+        val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
         val body = response.body()
         try {
             if (response.statusCode() !in 200..299) {
@@ -260,6 +325,7 @@ object ExtensionIndexer {
         val buffer = ByteArray(16 * 1024)
         var total = 0L
         while (true) {
+            checkRunning()
             val read = input.read(buffer)
             if (read < 0) break
             total += read

@@ -271,6 +271,26 @@ object BackupSettings {
         languageCodes[settings.subtitleLanguage]?.let { put("preferred_subtitle_language", it) }
     }
 
+    // Keep external exports compatible. Local copies retain the desktop layout and separate
+    // skip choices, without copying credentials, paths or enabling account sync on restore.
+    internal fun forRecovery(settings: AppSettings): JsonObject = buildJsonObject {
+        toBackup(settings).forEach { (key, value) ->
+            if (key != "sync_saved_to_anilist" && key != "auto_skip_intro_outro") put(key, value)
+        }
+        put("desktop_intro", settings.autoSkipIntro)
+        put("desktop_outro", settings.autoSkipOutro)
+        put("desktop_layout", settings.playerControlLayout)
+        put("desktop_buttons", settings.playerButtonOrder)
+        put("desktop_hidden_buttons", settings.playerHiddenButtons)
+        put("desktop_timeout", settings.playerControlsTimeoutSeconds)
+        put("desktop_cinema", settings.ambientCinema)
+        put("desktop_featured", settings.homeFeatured)
+        put("desktop_events", settings.homeEvents)
+        put("desktop_reading", settings.homeReading)
+        put("desktop_order", settings.homeSectionOrder.joinToString(",") { it.name })
+        put("desktop_hidden", settings.hiddenHomeSections.joinToString(",") { it.name })
+    }
+
     /** The settings with the file's shared options applied, and how many of them landed. */
     fun applyTo(current: AppSettings, values: JsonObject): Pair<AppSettings, Int> {
         var applied = 0
@@ -284,6 +304,22 @@ object BackupSettings {
             applied++
         }
         bool("sync_saved_to_anilist")?.let { result = result.copy(syncSavedToAccount = it); applied++ }
+        bool("desktop_intro")?.let { result = result.copy(autoSkipIntro = it); applied++ }
+        bool("desktop_outro")?.let { result = result.copy(autoSkipOutro = it); applied++ }
+        bool("desktop_cinema")?.let { result = result.copy(ambientCinema = it); applied++ }
+        bool("desktop_featured")?.let { result = result.copy(homeFeatured = it); applied++ }
+        bool("desktop_events")?.let { result = result.copy(homeEvents = it); applied++ }
+        bool("desktop_reading")?.let { result = result.copy(homeReading = it); applied++ }
+        values.string("desktop_layout")?.takeIf { it in listOf("classic", "compact", "bottom") }
+            ?.let { result = result.copy(playerControlLayout = it); applied++ }
+        values.string("desktop_buttons")?.let { result = result.copy(playerButtonOrder = it.take(256)); applied++ }
+        values.string("desktop_hidden_buttons")?.let { result = result.copy(playerHiddenButtons = it.take(256)); applied++ }
+        values.string("desktop_order")?.let { result = result.copy(homeSectionOrder = HomeSection.parseOrder(it.take(512))); applied++ }
+        values.string("desktop_hidden")?.let { result = result.copy(hiddenHomeSections = HomeSection.parseHidden(it.take(512))); applied++ }
+        (values["desktop_timeout"] as? JsonPrimitive)?.intOrNull?.let {
+            result = result.copy(playerControlsTimeoutSeconds = it.coerceIn(1, 10))
+            applied++
+        }
         (values["skip_button_seconds"] as? JsonPrimitive)?.intOrNull?.let {
             result = result.copy(skipButtonSeconds = it.coerceIn(10, 300))
             applied++

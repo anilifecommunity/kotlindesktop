@@ -1,6 +1,5 @@
 package me.enivzoy.anilife.app.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,11 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Button
+import me.enivzoy.anilife.app.ui.GlassButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -59,12 +57,13 @@ import me.enivzoy.anilife.app.data.LocalPlayback
 import me.enivzoy.anilife.app.data.ProviderSelectionMode
 import me.enivzoy.anilife.app.data.isUpscaled
 import me.enivzoy.anilife.app.ui.AniLifeColors
+import me.enivzoy.anilife.app.ui.UiText
+import me.enivzoy.anilife.app.ui.uiText
 import me.enivzoy.anilife.app.ui.ArtworkBackdrop
 import me.enivzoy.anilife.app.ui.glassSurface
 import me.enivzoy.anilife.app.ui.isGlassTheme
 import me.enivzoy.anilife.app.ui.PageScrollbar
 import me.enivzoy.anilife.app.ui.RemoteImage
-import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.AnimeDetail
 import me.enivzoy.anilife.core.diagnostics.ActionBreadcrumbs
 import io.github.oshai.kotlinlogging.KotlinLogging
@@ -89,7 +88,7 @@ private fun CaveSearchFallback(title: String) {
     var failure by remember(title) { mutableStateOf<String?>(null) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text("Search Google for this title and ‘adult anime watch online’. Your browser and search provider will receive the query.", color = AniLifeColors.MutedForeground, fontSize = 12.sp)
-        OutlinedButton(onClick = {
+        GlassButton(onClick = {
             try {
                 check(Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) { "Browser opening is not available on this system." }
                 Desktop.getDesktop().browse(caveSearchUri(title))
@@ -129,8 +128,6 @@ fun AnimeWatchScreen(
         it.anime.id == anilistId || (it.malId != null && it.malId == detail.malId)
     }?.progress ?: 0
     val continueProgress = if (privatePlayback) null else continueEntries.firstOrNull { it.anime.id == anilistId }?.progress
-    var episodes by remember(anilistId) { mutableStateOf<List<AnimeEpisode>>(emptyList()) }
-    var loading by remember(anilistId) { mutableStateOf(true) }
     var error by remember(anilistId) { mutableStateOf<String?>(null) }
     var resolving by remember(anilistId) { mutableStateOf<Double?>(null) }
     var selectedEpisode by remember(anilistId) { mutableStateOf(initialEpisode) }
@@ -145,46 +142,12 @@ fun AnimeWatchScreen(
     val localEntries = if (caveMode) emptyList() else storedLocalEntries
     var onlineOverride by remember(anilistId, selectedEpisode, dub) { mutableStateOf(false) }
 
-    LaunchedEffect(anilistId) {
-        loading = true
-        error = null
-        try {
-            val found = providers.episodes(anilistId, detail.episodes, detail.malId)
-            val missingTitles = found.filter { it.title.isNullOrBlank() }.map { it.number }
-            val withTitles = if (!caveMode && missingTitles.isNotEmpty()) {
-                val metadataTitles = repository.episodeTitles(
-                    AnimeCard(
-                        id = detail.id,
-                        title = detail.title,
-                        titleRomaji = detail.titleRomaji,
-                        titleEnglish = detail.titleEnglish,
-                        titleNative = detail.titleNative,
-                        malId = detail.malId,
-                    ),
-                    missingTitles,
-                )
-                found.map { episode ->
-                    episode.copy(title = episode.title?.takeIf(String::isNotBlank) ?: metadataTitles[episode.number])
-                }
-            } else {
-                found
-            }
-            val localNumbers = LocalPlayback.availableEpisodes(localEntries, anilistId, title)
-            episodes = (withTitles + localNumbers.map { AnimeEpisode(it, null) })
-                .distinctBy { it.number }
-                .sortedBy { it.number }
-            if (episodes.isEmpty()) error = "No provider episodes were found for this title."
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Throwable) {
-            val localNumbers = LocalPlayback.availableEpisodes(localEntries, anilistId, title)
-            episodes = localNumbers.map { AnimeEpisode(it, null) }
-            error = if (episodes.isEmpty()) failure.message ?: "Couldn't load video providers." else null
-        } finally {
-            loading = false
-        }
-    }
-
+    val listing = rememberEpisodeListing(
+        detail, providers, localEntries, requested = initialEpisode,
+        repository = if (caveMode) null else repository,
+    )
+    // An already running source search must see newly arrived titles without restarting.
+    val episodes by rememberUpdatedState(listing.rows)
     val activeEpisode = selectedEpisode
     val searchKey = listOf(anilistId, activeEpisode, dub, preferredLanguage, fallbackLanguage, onlineOverride, active, resolveAttempt)
     val scope = rememberCoroutineScope()
@@ -338,6 +301,8 @@ fun AnimeWatchScreen(
         val refresh = refreshRequested == (activeEpisode to dub)
         refreshRequested = null
         resolving = activeEpisode
+        val lookupDub = dub
+        val attempt = resolveAttempt
         try {
             val resolved = providers.sources(
                 anilistId = anilistId,
@@ -352,6 +317,17 @@ fun AnimeWatchScreen(
                 preferAdultProviders = caveMode || detail.isAdult,
                 onProgress = { done, total ->
                     launch { lookupProgress = "Checked $done of $total providers" }
+                },
+                onPlayable = { first ->
+                    // Manual selection can use the first working choice while slower
+                    // providers are still collecting alternatives.
+                    if (serverSelectionEnabled) launch {
+                        if (selectedEpisode == activeEpisode && resolving == activeEpisode &&
+                            resolveAttempt == attempt && dub == lookupDub && sources.isEmpty()
+                        ) {
+                            sources = me.enivzoy.anilife.app.data.prioritizeServers(listOf(first), currentServerPriority)
+                        }
+                    }
                 },
                 adult = caveMode || me.enivzoy.anilife.app.data.adultProviderLookup(detail.isAdult, detail.genres),
                 language = preferredLanguage,
@@ -386,7 +362,7 @@ fun AnimeWatchScreen(
     }
 
     Column(
-        Modifier.fillMaxSize().background(AniLifeColors.Background).padding(horizontal = 26.dp, vertical = 18.dp),
+        Modifier.fillMaxSize().padding(horizontal = 26.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         WatchHero(detail = detail, onBack = onBack, episodeCount = episodes.size)
@@ -394,16 +370,16 @@ fun AnimeWatchScreen(
         if (!serverSelectionEnabled && activeEpisode != null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
-                    loading -> LoadingState("Finding episodes")
+                    listing.loading -> LoadingState(uiText(UiText.EPISODES_LOOKUP))
                     episodes.isEmpty() -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        EmptyState(error ?: "No episodes are available.")
+                        EmptyState(listing.error ?: uiText(UiText.PLAYER_NO_EPISODES))
                         if (caveMode) CaveSearchFallback(title)
                     }
                     resolving == activeEpisode || playWhenResolved == activeEpisode ->
                         LoadingState(lookupProgress ?: "Finding the best available stream")
                     else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         EmptyState(error ?: "Couldn't start this episode.")
-                        Button(onClick = {
+                        GlassButton(accent = true, onClick = {
                             playWhenResolved = activeEpisode
                             refreshRequested = activeEpisode to dub
                             sources = emptyList()
@@ -419,7 +395,7 @@ fun AnimeWatchScreen(
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Column(
                 Modifier.weight(if (serverSelectionEnabled) 0.56f else 1f).fillMaxSize().clip(RoundedCornerShape(18.dp))
-                    .background(AniLifeColors.Card).border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(18.dp))
+                    .glassSurface(shape = RoundedCornerShape(18.dp), alpha = 0.62f)
                     .padding(18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -431,9 +407,9 @@ fun AnimeWatchScreen(
                 }
                 Spacer(Modifier.height(12.dp))
                 when {
-                    loading -> LoadingState("Finding episodes")
+                    listing.loading -> LoadingState(uiText(UiText.EPISODES_LOOKUP))
                     episodes.isEmpty() -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        EmptyState(error ?: "No episodes are available.")
+                        EmptyState(listing.error ?: uiText(UiText.PLAYER_NO_EPISODES))
                         if (caveMode) CaveSearchFallback(title)
                     }
                     else -> {
@@ -486,7 +462,7 @@ fun AnimeWatchScreen(
 
             if (serverSelectionEnabled) Column(
                 Modifier.weight(0.44f).fillMaxSize().clip(RoundedCornerShape(18.dp))
-                    .background(AniLifeColors.Card).border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(18.dp))
+                    .glassSurface(shape = RoundedCornerShape(18.dp), alpha = 0.62f)
                     .padding(18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -504,7 +480,7 @@ fun AnimeWatchScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(Color.Black.copy(alpha = 0.28f)).padding(4.dp),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(AniLifeColors.Muted.copy(alpha = 0.60f)).padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     AudioChoice("Sub", selected = !dub, modifier = Modifier.weight(1f)) {
@@ -522,7 +498,7 @@ fun AnimeWatchScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 if (active && activeEpisode != null && localEntry == null) {
-                    OutlinedButton(
+                    GlassButton(
                         onClick = { if (searchJob?.isActive == true) cancelSearch() else findMore() },
                         enabled = searchJob?.isActive == true || resolving != activeEpisode,
                     ) { Text(if (searchJob?.isActive == true) "Cancel search" else "Find more servers", fontSize = 12.sp) }
@@ -552,19 +528,20 @@ fun AnimeWatchScreen(
                         }
                         Text(
                             localEntry.path.fileName?.toString().orEmpty(),
-                            color = Color.White.copy(alpha = 0.6f),
+                            color = AniLifeColors.MutedForeground,
                             fontSize = 11.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Button(
+                        GlassButton(
+                            accent = true,
                             onClick = { playLocalEntry(localEntry) },
                             shape = RoundedCornerShape(10.dp),
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Text("Play downloaded", modifier = Modifier.padding(start = 4.dp), fontSize = 12.sp)
+                            Text("Play downloaded", fontSize = 12.sp)
                         }
-                        OutlinedButton(
+                        GlassButton(
                             onClick = {
                                 onlineOverride = true
                                 sources = emptyList()
@@ -639,6 +616,7 @@ private fun WatchHero(detail: AnimeDetail, onBack: () -> Unit, episodeCount: Int
         source = {
             RemoteImage(
                 url = detail.banner ?: detail.cover,
+                ambientArtwork = true,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 placeholderColor = AniLifeColors.Card,
@@ -651,12 +629,10 @@ private fun WatchHero(detail: AnimeDetail, onBack: () -> Unit, episodeCount: Int
                 Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.68f), Color.Transparent, Color.Black.copy(alpha = 0.18f))),
             ),
         )
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, AniLifeColors.Background.copy(alpha = 0.85f)))))
-        OutlinedButton(
-            onClick = onBack,
-            modifier = Modifier.align(Alignment.TopStart).padding(14.dp)
-                .then(if (glass) Modifier.glassSurface(shape = CircleShape, alpha = 0.7f) else Modifier),
-            border = if (glass) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))))
+        GlassButton(
+            onClick = onBack, modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
+            compact = true, shape = CircleShape,
         ) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(17.dp))
             Text("Back to anime", modifier = Modifier.padding(start = 6.dp), fontSize = 12.sp)
@@ -691,7 +667,7 @@ private fun EpisodeRow(
                 when {
                     selected -> AniLifeColors.Primary.copy(alpha = 0.12f)
                     progress?.watched == true -> AniLifeColors.Primary.copy(alpha = 0.07f)
-                    else -> Color.White.copy(alpha = 0.035f)
+                    else -> AniLifeColors.Foreground.copy(alpha = 0.035f)
                 },
             )
             .border(
@@ -707,14 +683,14 @@ private fun EpisodeRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(42.dp).clip(RoundedCornerShape(9.dp)).background(if (selected) Color.White else Color.White.copy(alpha = 0.08f)),
+            Modifier.size(42.dp).clip(RoundedCornerShape(9.dp)).background(if (selected) AniLifeColors.Primary else AniLifeColors.Muted),
             contentAlignment = Alignment.Center,
         ) {
-            Text(episodeNumber(episode.number), color = if (selected) AniLifeColors.Background else Color.White.copy(alpha = 0.82f), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(episodeNumber(episode.number), color = if (selected) AniLifeColors.PrimaryForeground else AniLifeColors.MutedForeground, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(episode.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(episode.title?.takeIf(String::isNotBlank) ?: "Episode ${episodeNumber(episode.number)}", color = Color.White.copy(alpha = 0.52f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(episode.label, color = AniLifeColors.Foreground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(episode.title?.takeIf(String::isNotBlank) ?: "Episode ${episodeNumber(episode.number)}", color = AniLifeColors.MutedForeground, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             progress?.let { EpisodeProgressBar(it.fraction, Modifier.padding(top = 5.dp)) }
         }
         if (downloaded != null) {
@@ -731,17 +707,17 @@ private fun EpisodeRow(
             Spacer(Modifier.width(6.dp))
         }
         if (selected) {
-            Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = Color.White, modifier = Modifier.size(19.dp))
+            Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = AniLifeColors.Primary, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(6.dp))
         }
         IconButton(onClick = onPlay, enabled = !loading) {
             if (loading) {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                CircularProgressIndicator(color = AniLifeColors.Foreground, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
             } else {
                 Icon(
                     Icons.Rounded.PlayArrow,
                     contentDescription = "Play episode ${episodeNumber(episode.number)} using the best available server",
-                    tint = Color.White,
+                    tint = AniLifeColors.Foreground,
                 )
             }
         }
@@ -751,8 +727,8 @@ private fun EpisodeRow(
 @Composable
 private fun ServerRow(source: AnimeVideoSource, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color.White.copy(alpha = 0.045f))
-            .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(13.dp)).padding(13.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(AniLifeColors.Foreground.copy(alpha = 0.045f))
+            .border(1.dp, AniLifeColors.Foreground.copy(alpha = 0.07f), RoundedCornerShape(13.dp)).padding(13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -760,7 +736,7 @@ private fun ServerRow(source: AnimeVideoSource, onClick: () -> Unit) {
                 Text(
                     source.provider,
                     Modifier.weight(1f, fill = false),
-                    color = Color.White,
+                    color = AniLifeColors.Foreground,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -770,17 +746,17 @@ private fun ServerRow(source: AnimeVideoSource, onClick: () -> Unit) {
                     source.audioKindLabel.uppercase(),
                     if (source.audioKindLabel.contains("Dub", true)) AniLifeColors.Gold else AniLifeColors.Primary,
                 )
-                SourceBadge(source.resolvedLanguage, Color.White.copy(alpha = 0.72f))
+                SourceBadge(source.resolvedLanguage, AniLifeColors.Foreground.copy(alpha = 0.72f))
             }
             Text(
                 listOfNotNull(source.server.takeIf(String::isNotBlank), source.quality, source.format.uppercase()).joinToString(" · "),
-                color = Color.White.copy(alpha = 0.52f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = AniLifeColors.MutedForeground, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(10.dp))
-        Button(onClick = onClick, shape = RoundedCornerShape(10.dp)) {
+        GlassButton(accent = true, onClick = onClick, shape = RoundedCornerShape(10.dp)) {
             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
-            Text("Play", modifier = Modifier.padding(start = 4.dp), fontSize = 12.sp)
+            Text("Play", fontSize = 12.sp)
         }
     }
 }
@@ -801,11 +777,11 @@ private fun SourceBadge(text: String, color: Color) {
 private fun AudioChoice(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier.clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Color.White else Color.Transparent)
+            .background(if (selected) AniLifeColors.Primary else Color.Transparent)
             .clickable(onClick = onClick).padding(vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = if (selected) AniLifeColors.Background else Color.White.copy(alpha = 0.7f), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = if (selected) AniLifeColors.PrimaryForeground else AniLifeColors.MutedForeground, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -821,7 +797,7 @@ private fun MetaPill(text: String) {
 @Composable
 private fun LoadingState(label: String) {
     Row(Modifier.fillMaxWidth().padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+        CircularProgressIndicator(color = AniLifeColors.Primary, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
         Text(label, color = AniLifeColors.MutedForeground, fontSize = 12.sp, modifier = Modifier.padding(start = 10.dp))
     }
 }

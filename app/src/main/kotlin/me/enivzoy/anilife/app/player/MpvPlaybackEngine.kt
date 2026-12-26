@@ -13,6 +13,7 @@ import me.enivzoy.anilife.mpv.PropertyValue
 import me.enivzoy.anilife.mpv.defaultPlayerOptions
 import me.enivzoy.anilife.app.data.AnimeSubtitleSource
 import me.enivzoy.anilife.app.data.AudioLanguage
+import me.enivzoy.anilife.app.data.AudioLanguages
 import me.enivzoy.anilife.app.data.DiscordPlaybackInfo
 import me.enivzoy.anilife.app.data.PlayerAction
 import me.enivzoy.anilife.app.data.Presence
@@ -57,9 +58,12 @@ internal fun chooseSubtitleTrack(
 }
 
 internal fun subtitleLanguageMatches(code: String?, wanted: String): Boolean {
+    val detected = AudioLanguages.parse(code)
+    val requested = AudioLanguages.parse(wanted)
+    if (detected != null && requested != null) return audioLanguageMatches(detected, requested)
     val actual = code?.trim()?.lowercase()?.substringBefore('-')?.takeIf(String::isNotBlank) ?: return false
     val target = wanted.trim().lowercase().substringBefore('-')
-    return actual == target || actual.take(2) == target.take(2)
+    return actual == target
 }
 
 internal fun hwdecFor(gpuAcceleration: String): String = if (gpuAcceleration == "auto") "auto-copy-safe" else "no"
@@ -143,7 +147,9 @@ class MpvPlaybackEngine(
     /** Series metadata needed for Rich Presence; playback state is supplied by this engine. */
     private var presenceInfo: DiscordPlaybackInfo? = null,
     private val onPresence: (Presence?) -> Unit = {},
+    private val onRollback: (failedUrl: String, restoredUrl: String) -> Unit = { _, _ -> },
     private val onSourceFailure: (String, String) -> Unit = { _, _ -> },
+    private val normalizeVolume: Boolean = false,
 ) : AutoCloseable {
 
     private val audioUrl = externalAudioUrl
@@ -159,9 +165,15 @@ class MpvPlaybackEngine(
     val videoFrame: ImageBitmap? get() = frames.snapshot()
     var isLoading by mutableStateOf(true)
         private set
+    var pausedForCache by mutableStateOf(false)
+        private set
+    var bufferedSeconds by mutableStateOf(0)
+        private set
     var hasEnded by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
+        private set
+    @Volatile internal var workerFailed = false
         private set
     var subtitleTracks by mutableStateOf<List<PlayerSubtitleTrack>>(emptyList())
         private set
@@ -201,6 +213,7 @@ class MpvPlaybackEngine(
     @Volatile private var pendingRestore: PlaybackRestore? = null
     @Volatile private var pendingSwitchLabel: String? = null
     @Volatile private var rollingBack = false
+    @Volatile private var allowRollback = true
     @Volatile private var previousAudioTrackId: Int? = null
     private val audioSwitchGeneration = AtomicInteger()
     private data class LoadedSource(
@@ -235,10 +248,21 @@ class MpvPlaybackEngine(
             val mpv = createMpvWithFallback(sourceHeaders, hwdec)
             player = mpv
             if (closed.get()) return
+            if (normalizeVolume) {
+                try {
+                    mpv.command("af", "add", NORMALIZATION_FILTER)
+                } catch (failure: Exception) {
+                    logger.warn { "Normalization unavailable: ${failure.javaClass.simpleName}" }
+                    switchError = "Volume normalization is unavailable on this player."
+                }
+            }
             applySubtitleAppearanceTo(mpv, activeSubtitleAppearance)
             mpv.observeDouble("time-pos")
             mpv.observeDouble("duration")
             mpv.observeFlag("pause")
+            // Older mpv builds may lack one of the optional cache properties.
+            runCatching { mpv.observeFlag("paused-for-cache") }
+            runCatching { mpv.observeDouble("demuxer-cache-duration") }
             mpv.observeFlag("mute")
             mpv.observeProperty("aid", Format.STRING)
             mpv.observeProperty("sid", Format.STRING)
@@ -264,11 +288,15 @@ class MpvPlaybackEngine(
             }
         } catch (failure: Throwable) {
             if (closed.get()) return
+            workerFailed = true
             error = failure.message?.takeIf(String::isNotBlank)
                 ?: failure::class.simpleName
                 ?: "Playback failed"
             val code = (failure as? MpvError)?.code
-            onSourceFailure(sourceUrl, "engine=${failure.javaClass.simpleName} code=$code")
+            // A missing native runtime cannot be repaired by trying every server.
+            if (player != null && failure !is LinkageError) {
+                onSourceFailure(sourceUrl, "engine=${failure.javaClass.simpleName} code=$code")
+            }
             transition("error", listOfNotNull(code?.let { "code=$it" }, error).joinToString(" ").ifBlank { "playback failed" })
             logger.error(failure) { "mpv playback failed code=$code" }
             isLoading = false
@@ -300,6 +328,11 @@ class MpvPlaybackEngine(
                     reportPresence(force = true)
                 }
                 "mute" -> (event.value as? PropertyValue.Flag)?.value?.let { isMuted = it }
+                "paused-for-cache" -> pausedForCache = (event.value as? PropertyValue.Flag)?.value == true
+                "demuxer-cache-duration" -> {
+                    val seconds = (event.value as? PropertyValue.DoubleValue)?.value ?: 0.0
+                    bufferedSeconds = if (seconds.isFinite()) seconds.toInt().coerceAtLeast(0) else 0
+                }
                 "aid", "sid", "track-list/count" -> refreshTracks()
             }
             Event.FileLoaded -> {
@@ -323,10 +356,10 @@ class MpvPlaybackEngine(
                 player?.let(::applyDefaultSubtitlesInternal)
                 val restorePreference = pendingRestore?.subtitlePreference
                 if (restorePreference != null && restorePreference != "off" && findSubtitleTrack(restorePreference) == null) {
-                    sourceSubtitles.firstOrNull { subtitleLanguageMatches(it.language, restorePreference) }?.let(::addSubtitle)
-                } else if (pendingRestore == null && subtitlesByDefault && subtitleTracks.isEmpty()) {
-                    val preferred = sourceSubtitles.firstOrNull { subtitleLanguageMatches(it.language, subtitleLanguage) }
-                        ?: sourceSubtitles.firstOrNull()
+                    sourceSubtitles.firstOrNull { subtitleLanguageMatches(it.detectedLanguage, restorePreference) }?.let(::addSubtitle)
+                } else if (pendingRestore == null && subtitlesByDefault && findSubtitleTrack(subtitleLanguage) == null) {
+                    val preferred = sourceSubtitles.firstOrNull { subtitleLanguageMatches(it.detectedLanguage, subtitleLanguage) }
+                        ?: sourceSubtitles.firstOrNull()?.takeIf { subtitleTracks.isEmpty() }
                     preferred?.let(::addSubtitle)
                 }
                 lastGoodSource = LoadedSource(sourceUrl, sourceHeaders, sourceSubtitles, sourceAudioLanguage, sourceAudioIsDub)
@@ -352,6 +385,8 @@ class MpvPlaybackEngine(
             }
             is Event.EndFile -> {
                 positionClock.reset()
+                pausedForCache = false
+                bufferedSeconds = 0
                 if (event.reason == EndReason.EOF) {
                     isLoading = false
                     isPlaying = false
@@ -359,17 +394,19 @@ class MpvPlaybackEngine(
                     hasEnded = true
                     transition("idle")
                 } else if (event.reason == EndReason.ERROR) {
-                    onSourceFailure(sourceUrl, "mpv end-file error code=${event.code}")
-                    if (rollBackAfterFailedSwitch()) {
+                    val failedUrl = sourceUrl
+                    if (allowRollback && rollBackAfterFailedSwitch()) {
                         isLoading = true
+                        onRollback(failedUrl, sourceUrl)
                     } else {
                         isLoading = false
                         error = event.error ?: "mpv could not play this stream"
+                        onSourceFailure(failedUrl, "mpv end-file error code=${event.code}")
                         val code = event.code
                         logger.error { "mpv end-file error code=$code error=$error" }
                         transition("error", "code=$code $error")
                     }
-                } else {
+                } else if (pendingRestore == null) {
                     isLoading = false
                 }
                 if (!isLoading) onPresence(null)
@@ -569,8 +606,10 @@ class MpvPlaybackEngine(
         audioLanguage: AudioLanguage?,
         label: String? = null,
         audioIsDub: Boolean = false,
+        allowRollback: Boolean = true,
+        retry: Boolean = false,
     ) {
-        if (url.isBlank() || url == sourceUrl) return
+        if (url.isBlank() || (url == sourceUrl && !retry)) return
         synchronized(this) {
             // An unlabelled dub keeps the stream's own default track instead of guessing.
             val wantedAudio = when {
@@ -578,15 +617,21 @@ class MpvPlaybackEngine(
                 audioLanguage.known -> audioLanguage
                 else -> null
             }
+            // If a fallback also fails before FileLoaded, preserve the original
+            // transport position and subtitle choice across all remaining attempts.
+            val prior = pendingRestore
             pendingRestore = PlaybackRestore(
-                positionSeconds = positionSeconds,
+                positionSeconds = prior?.positionSeconds ?: positionSeconds,
                 // a switch before the first successful load should still autoplay
-                paused = !isPlaying && lastGoodSource != null,
-                subtitlePreference = subtitlePreference(),
+                paused = prior?.paused ?: (!isPlaying && lastGoodSource != null),
+                subtitlePreference = prior?.subtitlePreference ?: subtitlePreference(),
                 audioLanguage = wantedAudio,
                 audioIsDub = audioIsDub,
             )
             pendingSwitchLabel = label
+            this.allowRollback = allowRollback
+            pausedForCache = false
+            bufferedSeconds = 0
             sourceUrl = url
             sourceHeaders = headers
             sourceSubtitles = subtitles
@@ -628,15 +673,17 @@ class MpvPlaybackEngine(
             runCatching { mpv.setPropertyValue("sid", "no") }
             return
         }
-        if (subtitleTracks.any(PlayerSubtitleTrack::selected)) return
-        val track = chooseSubtitleTrack(subtitleTracks, subtitleLanguage) ?: return
+        val track = findSubtitleTrack(subtitleLanguage)
+            ?: subtitleTracks.firstOrNull { it.selected }
+            ?: chooseSubtitleTrack(subtitleTracks, subtitleLanguage) ?: return
+        if (track.selected) return
         runCatching { mpv.setPropertyValue("sid", track.id.toString()) }
     }
 
     fun addSubtitle(source: AnimeSubtitleSource) {
         val mpv = player ?: return
         try {
-            mpv.addSubtitle(source.url, source.label, source.language, select = true)
+            mpv.addSubtitle(source.url, source.label, source.detectedLanguage ?: source.language, select = true)
             refreshTracks()
             switchError = null
         } catch (failure: Exception) {
@@ -651,6 +698,19 @@ class MpvPlaybackEngine(
 
     fun setSpeed(speed: Double) {
         player?.setSpeed(speed)
+    }
+
+    // One bounded retry at the actual playhead. Keep the existing decoder, track
+    // selection and output surface alive while mpv refills from the current source.
+    fun recoverBuffer(expectedUrl: String) {
+        if (closed.get() || !isPlaying || isLoading || hasEnded || currentLoadedUrl != expectedUrl) return
+        val mpv = player ?: return
+        if (positionSeconds <= 0 || mpv.getFlagProperty("seekable") != true) return
+        try {
+            mpv.seekTo(positionSeconds)
+        } catch (failure: Exception) {
+            logger.warn { "Playback recovery unavailable: ${failure.javaClass.simpleName}" }
+        }
     }
 
     fun setMute(muted: Boolean) {
@@ -778,6 +838,7 @@ class MpvPlaybackEngine(
         return withHwdec(options, hwdec).toMutableList().apply {
             // Captions are drawn into the rendered frame, so they follow these options too.
             add("sub-visibility" to "yes")
+            if (experimentalBuffering) add("cache-pause-wait" to "2")
             addAll(subtitleAppearanceOptions(activeSubtitleAppearance))
             add("sub-ass-override" to "no")
             subtitleLanguage.trim().lowercase()
@@ -801,6 +862,8 @@ class MpvPlaybackEngine(
         }
     }
 }
+
+internal const val NORMALIZATION_FILTER = "@anilife-normalize:lavfi=[dynaudnorm=f=100:g=5:m=3:p=0.9]"
 
 internal fun httpHeaderFields(headers: Map<String, String>): String =
     headers.entries

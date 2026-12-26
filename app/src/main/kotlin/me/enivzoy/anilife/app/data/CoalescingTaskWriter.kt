@@ -15,7 +15,7 @@ internal class CoalescingTaskWriter(private val name: String, private val delayM
     private data class Key(val name: String, val file: File)
 
     companion object {
-        private val logger = KotlinLogging.logger("AniLife.storage")
+        private val logger by lazy { KotlinLogging.logger("AniLife.storage") }
         private val pending = ConcurrentHashMap<Key, () -> Unit>()
         private val writeLock = Any()
         private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->

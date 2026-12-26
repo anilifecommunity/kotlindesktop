@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import me.enivzoy.anilife.app.data.AnimeVideoSource
+import me.enivzoy.anilife.app.data.AnimeSubtitleSource
 import me.enivzoy.anilife.app.data.AudioLanguage
 import me.enivzoy.anilife.app.data.AudioLanguages
 
@@ -56,9 +57,11 @@ internal fun parseSubtitleTracks(elements: List<JsonObject>): List<PlayerSubtitl
     elements.mapNotNull { track ->
         if (track.string("type") != "sub") return@mapNotNull null
         val id = track.string("id")?.toIntOrNull() ?: return@mapNotNull null
-        val code = track.string("lang")?.takeIf(String::isNotBlank)
-        val parsed = AudioLanguages.parse(code)
         val title = track.string("title")?.takeIf(String::isNotBlank)
+        val raw = track.string("lang")?.takeIf(String::isNotBlank)
+        val code = raw?.takeIf { AudioLanguages.parse(it) != null }
+            ?: detectSubtitleLanguage(raw, title, track.string("external-filename")) ?: raw
+        val parsed = AudioLanguages.parse(code)
         val external = track.string("external") == "true"
         val label = title
             ?: parsed?.let(AudioLanguages::shortName)
@@ -66,6 +69,22 @@ internal fun parseSubtitleTracks(elements: List<JsonObject>): List<PlayerSubtitl
             ?: if (external) "External subtitle" else "Subtitle $id"
         PlayerSubtitleTrack(id, label, code, external, track.string("selected") == "true", track.string("external-filename"))
     }
+
+private val subtitleFileSuffix = Regex("\\.(?:ass|ssa|srt|vtt|sub|sup)$", RegexOption.IGNORE_CASE)
+
+internal fun detectSubtitleLanguage(code: String?, title: String?, filename: String? = null): String? {
+    AudioLanguages.parse(code)?.let { return it.key }
+    AudioLanguages.parse(title)?.let { return it.key }
+    // Inspect only common language suffixes, never a URL's query, domain or folder.
+    val basename = filename?.substringBefore('?')?.substringBefore('#')?.substringAfterLast('/')
+        ?.substringAfterLast('\\')?.replace(subtitleFileSuffix, "") ?: return null
+    return basename.split('.').asReversed()
+        .dropWhile { it.lowercase() in setOf("forced", "sdh", "cc", "default") }
+        .firstOrNull()?.let { AudioLanguages.parse(it)?.key }
+}
+
+internal val AnimeSubtitleSource.detectedLanguage: String?
+    get() = detectSubtitleLanguage(language, label, url)
 
 internal fun audioLanguageMatches(actual: AudioLanguage, wanted: AudioLanguage): Boolean {
     if (actual.code == null || wanted.code == null) {

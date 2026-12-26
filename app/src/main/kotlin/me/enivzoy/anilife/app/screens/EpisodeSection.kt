@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -52,7 +53,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
+import androidx.compose.runtime.key
 import me.enivzoy.anilife.app.data.AnimeEpisode
 import me.enivzoy.anilife.app.data.AnimeVideoProviders
 import me.enivzoy.anilife.app.data.ContinueProgress
@@ -76,28 +77,12 @@ internal fun EpisodeSection(
     aniListWatchedEpisodes: Int = 0,
     continueProgress: ContinueProgress? = null,
     localEpisodes: List<LocalEpisode> = emptyList(),
+    offline: Boolean = false,
     onWatchEpisode: (Double) -> Unit,
 ) {
-    var episodes by remember(detail.id) { mutableStateOf<List<AnimeEpisode>>(emptyList()) }
-    var loading by remember(detail.id) { mutableStateOf(true) }
-    var error by remember(detail.id) { mutableStateOf<String?>(null) }
     var retry by remember(detail.id) { mutableIntStateOf(0) }
-
-    LaunchedEffect(detail.id, retry) {
-        loading = true
-        error = null
-        try {
-            episodes = providers.episodes(detail.id, detail.episodes, detail.malId)
-                .sortedBy(AnimeEpisode::number)
-            if (episodes.isEmpty()) error = "No episode list is available for this title."
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            error = failure.message?.takeIf(String::isNotBlank) ?: "Couldn't load episodes."
-        } finally {
-            loading = false
-        }
-    }
+    val listing = rememberEpisodeListing(detail, providers, localEpisodes, offline = offline, retry = retry)
+    val episodes = listing.rows
 
     Column(
         Modifier.fillMaxWidth(),
@@ -121,7 +106,7 @@ internal fun EpisodeSection(
         }
 
         when {
-            loading -> Row(
+            listing.loading -> Row(
                 Modifier.fillMaxWidth().padding(vertical = 32.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
@@ -132,7 +117,7 @@ internal fun EpisodeSection(
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    "Finding episodes…",
+                    uiText(UiText.EPISODES_LOOKUP),
                     color = AniLifeColors.MutedForeground,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(start = 10.dp),
@@ -143,27 +128,34 @@ internal fun EpisodeSection(
                 Modifier.fillMaxWidth().padding(vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(error.orEmpty(), color = AniLifeColors.MutedForeground, fontSize = 13.sp)
-                Spacer(Modifier.width(10.dp))
-                EpisodeControl(uiText(UiText.ERROR_TRY_AGAIN)) { retry++ }
+                Text(
+                    if (offline) uiText(UiText.OFFLINE_NO_EPISODES) else listing.error ?: uiText(UiText.PLAYER_NO_EPISODES),
+                    color = AniLifeColors.MutedForeground, fontSize = 13.sp,
+                )
+                if (!offline) {
+                    Spacer(Modifier.width(10.dp))
+                    EpisodeControl(uiText(UiText.ERROR_TRY_AGAIN)) { retry++ }
+                }
             }
 
-            else -> EpisodePicker(
-                episodes = episodes,
-                fallbackArt = if (episodes.size == 1 || episodes.any { !it.thumbnail.isNullOrBlank() }) {
-                    detail.banner ?: detail.cover
-                } else {
-                    null
-                },
-                aniListWatchedEpisodes = aniListWatchedEpisodes,
-                continueProgress = continueProgress,
-                localByEpisode = remember(localEpisodes, detail.id, detail.title) {
-                    LocalPlayback.entriesFor(localEpisodes, detail.id, detail.title)
-                        .groupBy(LocalEpisode::episode)
-                        .mapValues { (_, list) -> list.firstOrNull { it.isUpscaled() } ?: list.first() }
-                },
-                onWatchEpisode = onWatchEpisode,
-            )
+            else -> key(detail.id, offline) {
+                EpisodePicker(
+                    episodes = episodes,
+                    fallbackArt = if (episodes.size == 1 || episodes.any { !it.thumbnail.isNullOrBlank() }) {
+                        detail.banner ?: detail.cover
+                    } else {
+                        null
+                    },
+                    aniListWatchedEpisodes = aniListWatchedEpisodes,
+                    continueProgress = continueProgress,
+                    localByEpisode = remember(localEpisodes, detail.id, detail.title) {
+                        LocalPlayback.entriesFor(localEpisodes, detail.id, detail.title)
+                            .groupBy(LocalEpisode::episode)
+                            .mapValues { (_, list) -> list.firstOrNull { it.isUpscaled() } ?: list.first() }
+                    },
+                    onWatchEpisode = onWatchEpisode,
+                )
+            }
         }
     }
 }
@@ -179,8 +171,8 @@ internal fun EpisodePicker(
 ) {
     var newestFirst by remember { mutableStateOf(false) }
     var compact by remember { mutableStateOf(false) }
-    var selectedRange by remember(episodes) { mutableIntStateOf(0) }
-    var searchQuery by remember(episodes) { mutableStateOf("") }
+    var selectedRange by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
     val ordered = remember(episodes, newestFirst) {
         if (newestFirst) episodes.asReversed() else episodes
     }
@@ -201,7 +193,7 @@ internal fun EpisodePicker(
     val rangeIndex = searchTarget?.rangeIndex ?: selectedRange.coerceIn(0, ranges.lastIndex)
     val visible = ranges[rangeIndex]
 
-    LaunchedEffect(searchTarget, rangeIndex, newestFirst, compact, episodes) {
+    LaunchedEffect(searchTarget, rangeIndex, newestFirst, compact) {
         val index = visible.indexOfFirst { it.number == searchTarget?.episodeNumber }.coerceAtLeast(0)
         if (ranges.size > 1 && (searchTarget != null || rangeIndex == 0)) rangeState.scrollToItem(rangeIndex)
         if (reducedMotion || searchTarget == null) gridState.scrollToItem(index)
@@ -303,6 +295,10 @@ private fun EpisodeCard(
     onClick: (Double) -> Unit,
 ) {
     val shape = RoundedCornerShape(12.dp)
+    val accent = AniLifeColors.Primary
+    val base = remember(accent) {
+        Brush.linearGradient(listOf(accent.copy(alpha = 0.14f), accent.copy(alpha = 0f)))
+    }
     Column(
         Modifier.fillMaxWidth()
             .clip(shape)
@@ -320,14 +316,20 @@ private fun EpisodeCard(
             Modifier.fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .clip(shape)
-                .background(AniLifeColors.CardHover),
+                .background(AniLifeColors.Card)
+                .background(base)
+                .border(1.dp, AniLifeColors.Border, shape),
         ) {
-            RemoteImage(
-                url = episode.thumbnail?.takeIf(String::isNotBlank) ?: fallbackArt,
-                contentDescription = "Episode ${formatEpisodeNumber(episode.number)}",
-                modifier = Modifier.fillMaxSize(),
-                placeholderColor = AniLifeColors.CardHover,
-            )
+            val art = episode.thumbnail?.takeIf(String::isNotBlank) ?: fallbackArt
+            if (!art.isNullOrBlank()) {
+                RemoteImage(
+                    url = art,
+                    contentDescription = "Episode ${formatEpisodeNumber(episode.number)}",
+                    modifier = Modifier.fillMaxSize(),
+                    placeholderColor = Color.Transparent,
+                    showMissingLabel = false,
+                )
+            }
             Box(
                 Modifier.align(Alignment.Center)
                     .size(42.dp)
