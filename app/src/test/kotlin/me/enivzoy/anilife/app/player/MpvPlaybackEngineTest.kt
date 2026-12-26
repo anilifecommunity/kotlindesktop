@@ -1,14 +1,77 @@
 package me.enivzoy.anilife.app.player
 
+import com.sun.net.httpserver.HttpServer
+import me.enivzoy.anilife.app.data.PlayerAction
 import me.enivzoy.anilife.app.data.SubtitleAppearance
 import me.enivzoy.anilife.mpv.Mpv
 import java.io.File
+import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MpvPlaybackEngineTest {
+
+    @Test
+    fun earlySeeksDoNotPublishUnconfirmedProgress() {
+        val engine = MpvPlaybackEngine("test", fallbackDurationSeconds = 60.0, renderWidth = 16, renderHeight = 16)
+        engine.use {
+            it.seekTo(42.0)
+            it.seekRelative(-5.0)
+            it.seekTo(Double.NaN)
+            assertEquals(0.0, it.positionSeconds)
+        }
+        engine.seekTo(10.0)
+        assertEquals(0.0, engine.positionSeconds)
+    }
+
+    @Test
+    fun seekingDuringSlowOpenOverridesResumeOnceTheFileLoads() {
+        val clip = File("src/main/resources/anilife-intro.mp4")
+        if (!playable(clip)) return
+        val bytes = clip.readBytes()
+        val opening = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/clip.mp4") { exchange ->
+            exchange.use {
+                opening.countDown()
+                if (!release.await(10, TimeUnit.SECONDS)) return@use
+                val offset = it.requestHeaders.getFirst("Range")?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull()
+                val start = offset ?: 0
+                it.responseHeaders.add("Accept-Ranges", "bytes")
+                it.responseHeaders.add("Content-Type", "video/mp4")
+                if (offset != null) it.responseHeaders.add("Content-Range", "bytes $start-${bytes.lastIndex}/${bytes.size}")
+                it.sendResponseHeaders(if (offset == null) 200 else 206, (bytes.size - start).toLong())
+                it.responseBody.write(bytes, start, bytes.size - start)
+            }
+        }
+        server.start()
+        val engine = MpvPlaybackEngine(
+            "http://127.0.0.1:${server.address.port}/clip.mp4",
+            startPositionSeconds = 0.5, fallbackDurationSeconds = 60.0, renderWidth = 160, renderHeight = 90,
+        )
+        try {
+            engine.start()
+            assertTrue(opening.await(10, TimeUnit.SECONDS), "mpv never requested the clip")
+            engine.seekTo(1.0)
+            engine.seekTo(7.5)
+            engine.runPlayerAction(PlayerAction.SEEK_BACKWARD_5)
+            engine.seekRelative(0.5)
+            assertEquals(0.0, engine.positionSeconds)
+            release.countDown()
+            assertTrue(await(10_000L) { !engine.isLoading || engine.error != null }, engine.error)
+            assertTrue(engine.positionSeconds in 2.9..4.0, "expected 3s after load, got ${engine.positionSeconds}")
+            assertNull(engine.error)
+        } finally {
+            release.countDown()
+            engine.close()
+            server.stop(0)
+        }
+    }
 
     @Test
     fun extendedBufferingCanBeTurnedOffWithoutLosingTheCacheOption() {
@@ -133,6 +196,9 @@ class MpvPlaybackEngineTest {
                 await(15_000L) { engine.error != null || !engine.isLoading },
                 "the engine stayed in the loading state for a missing file",
             )
+            engine.seekTo(15.0)
+            engine.seekRelative(10.0)
+            assertEquals(0.0, engine.positionSeconds)
         } finally {
             engine.close()
         }

@@ -227,6 +227,10 @@ class MpvPlaybackEngine(
     @Volatile private var lastPresenceReportAt = 0L
     @Volatile private var state = "idle"
     private val positionClock = PositionClock()
+    // UI requests race FileLoaded on the mpv event thread. Keep only the latest intent,
+    // separate from the clock that drives watch history and presence.
+    private val seekLock = Any()
+    private var queuedSeek: Double? = null
 
     @Synchronized
     fun start() {
@@ -338,7 +342,6 @@ class MpvPlaybackEngine(
             Event.FileLoaded -> {
                 val firstLoad = lastGoodSource == null
                 positionClock.reset()
-                isLoading = false
                 transition("playing")
                 ActionBreadcrumbs.record("Started playback")
                 if (!externalAudioAttached) {
@@ -363,19 +366,19 @@ class MpvPlaybackEngine(
                     preferred?.let(::addSubtitle)
                 }
                 lastGoodSource = LoadedSource(sourceUrl, sourceHeaders, sourceSubtitles, sourceAudioLanguage, sourceAudioIsDub)
-                loadedUrl = sourceUrl
                 pendingSwitchLabel = null
                 rollingBack = false
-                pendingRestore?.let { restore ->
-                    player?.let { mpv -> applyRestore(mpv, restore) }
+                val restore = pendingRestore
+                restore?.let { player?.let { mpv -> applyRestore(mpv, restore) } }
+                synchronized(seekLock) {
+                    if (closed.get()) return
+                    val resume = if (firstLoad) startPositionSeconds else restore?.positionSeconds
+                    val target = queuedSeek ?: resume?.takeIf { it > 0.0 }
+                    queuedSeek = null
                     pendingRestore = null
-                }
-                // Resume where the episode was left off, a few seconds back so the viewer hears the
-                // line before the one they missed.
-                if (firstLoad && startPositionSeconds > 0.0) {
-                    val target = startPositionSeconds
-                    positionSeconds = target
-                    runCatching { player?.seekTo(target) }
+                    if (target != null) performSeek(target)
+                    loadedUrl = sourceUrl
+                    isLoading = false
                 }
                 refreshTracks()
                 if (firstLoad) {
@@ -408,6 +411,9 @@ class MpvPlaybackEngine(
                     }
                 } else if (pendingRestore == null) {
                     isLoading = false
+                }
+                if (!isLoading || event.reason == EndReason.ERROR) {
+                    synchronized(seekLock) { queuedSeek = null }
                 }
                 if (!isLoading) onPresence(null)
             }
@@ -458,13 +464,16 @@ class MpvPlaybackEngine(
     }
 
     fun runPlayerAction(action: PlayerAction) {
+        when (action) {
+            PlayerAction.SEEK_FORWARD_5 -> return seekRelative(5.0)
+            PlayerAction.SEEK_BACKWARD_5 -> return seekRelative(-5.0)
+            PlayerAction.SEEK_FORWARD_10 -> return seekRelative(10.0)
+            PlayerAction.SEEK_BACKWARD_10 -> return seekRelative(-10.0)
+            else -> Unit
+        }
         val mpv = player ?: return
         when (action) {
             PlayerAction.PLAY_PAUSE -> mpv.command("cycle", "pause")
-            PlayerAction.SEEK_FORWARD_5 -> mpv.command("seek", "5")
-            PlayerAction.SEEK_BACKWARD_5 -> mpv.command("seek", "-5")
-            PlayerAction.SEEK_FORWARD_10 -> mpv.command("seek", "10")
-            PlayerAction.SEEK_BACKWARD_10 -> mpv.command("seek", "-10")
             PlayerAction.VOLUME_UP -> mpv.command("add", "volume", "5")
             PlayerAction.VOLUME_DOWN -> mpv.command("add", "volume", "-5")
             PlayerAction.MUTE -> mpv.command("cycle", "mute")
@@ -483,6 +492,7 @@ class MpvPlaybackEngine(
             PlayerAction.FRAME_STEP_FORWARD -> stepFrame(mpv, 1)
             PlayerAction.FRAME_STEP_BACKWARD -> stepFrame(mpv, -1)
             PlayerAction.TAKE_SCREENSHOT -> Unit
+            else -> Unit
         }
     }
 
@@ -496,21 +506,37 @@ class MpvPlaybackEngine(
         return runCatching { mpv.screenshotToFile(path.toString()) }.isSuccess
     }
 
-    fun seekTo(seconds: Double) {
-        val target = if (durationSeconds > 0.0) {
-            seconds.coerceIn(0.0, durationSeconds)
-        } else {
-            seconds.coerceAtLeast(0.0)
+    fun seekTo(seconds: Double) = requestSeek(seconds, relative = false)
+
+    fun seekRelative(deltaSeconds: Double) = requestSeek(deltaSeconds, relative = true)
+
+    private fun requestSeek(seconds: Double, relative: Boolean) {
+        if (!seconds.isFinite()) return
+        synchronized(seekLock) {
+            if (closed.get() || hasEnded || error != null) return
+            if (isLoading) {
+                val base = queuedSeek ?: pendingRestore?.positionSeconds ?: startPositionSeconds
+                queuedSeek = (if (relative) base + seconds else seconds).coerceAtLeast(0.0)
+                return
+            }
+            if (loadedUrl != sourceUrl || !performSeek(seconds, relative)) return
         }
-        positionSeconds = target
-        player?.seekTo(target)
         reportPresence(force = true)
     }
 
-    fun seekRelative(deltaSeconds: Double) {
-        player?.seekRelative(deltaSeconds)
-        positionSeconds = (positionSeconds + deltaSeconds).coerceAtLeast(0.0)
-        reportPresence(force = true)
+    private fun performSeek(seconds: Double, relative: Boolean = false): Boolean {
+        val mpv = player ?: return false
+        val target = restorePosition(if (relative) positionSeconds + seconds else seconds, durationSeconds)
+        if (!target.isFinite()) return false
+        try {
+            if (relative) mpv.seekRelative(seconds) else mpv.seekTo(target)
+        } catch (failure: IllegalStateException) {
+            // A stream can become unavailable even after FileLoaded. Keep the last real position.
+            logger.warn { "mpv rejected seek: ${failure.message}" }
+            return false
+        }
+        positionSeconds = target
+        return true
     }
 
     fun selectSubtitleTrack(id: Int?) {
@@ -611,6 +637,11 @@ class MpvPlaybackEngine(
     ) {
         if (url.isBlank() || (url == sourceUrl && !retry)) return
         synchronized(this) {
+            synchronized(seekLock) {
+                queuedSeek = null
+                isLoading = true
+                loadedUrl = null
+            }
             // An unlabelled dub keeps the stream's own default track instead of guessing.
             val wantedAudio = when {
                 audioLanguage == null -> currentAudioLanguage
@@ -641,7 +672,6 @@ class MpvPlaybackEngine(
             rollingBack = false
             error = null
             hasEnded = false
-            loadedUrl = null
             audioSwitchGeneration.incrementAndGet()
             audioSwitchPending = false
             audioTracks = emptyList()
@@ -650,7 +680,6 @@ class MpvPlaybackEngine(
             if (mpv != null) {
                 applyHeaders(mpv, headers)
                 runCatching { mpv.command("sub-remove") }
-                isLoading = true
                 transition("loading", "switch")
                 mpv.loadfile(url)
             }
@@ -751,11 +780,6 @@ class MpvPlaybackEngine(
                     mpv.setPropertyValue("sub-visibility", "yes")
                 }
             }
-        }
-        if (restore.positionSeconds > 0.0) {
-            val target = restorePosition(restore.positionSeconds, durationSeconds)
-            positionSeconds = target
-            runCatching { mpv.seekTo(target) }
         }
         if (restore.paused) {
             runCatching { mpv.setPaused(true) }
