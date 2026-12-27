@@ -60,24 +60,33 @@ private fun PageSurface(window: MangaPageWindow, index: Int, count: Int, modifie
     }
 }
 
-private fun MangaPageWindow.aspect(index: Int): Float {
+internal fun MangaPageWindow.aspect(index: Int): Float {
     val image = (get(index) as? LoadState.Ready<Image>)?.value ?: return 0.7f
     if (image.isClosed) return 0.7f
     return image.width.toFloat() / image.height
 }
 
 @Composable
-internal fun SingleMangaPage(window: MangaPageWindow, page: Int, count: Int, settings: AppSettings) {
-    LaunchedEffect(window, page) { window.show(page, page, false) }
-    key(page) {
+internal fun SingleMangaPage(window: MangaPageWindow, page: Int, count: Int, settings: AppSettings, pair: Boolean) {
+    key(page, pair) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val aspect = window.aspect(page)
+            val aspect = window.aspect(page) + if (pair) window.aspect(page + 1) else 0f
             val fit = if (settings.mangaFitWidth) maxWidth else minOf(maxWidth, maxHeight * aspect)
             val limit = with(LocalDensity.current) { 32000.toDp() }
             val width = minOf(fit * (settings.mangaZoom / 100f), limit, limit * aspect)
             Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
                 .sizeIn(minWidth = maxWidth, minHeight = maxHeight), contentAlignment = Alignment.Center) {
-                PageSurface(window, page, count, Modifier.size(width, width / aspect))
+                val indices = when {
+                    !pair -> listOf(page)
+                    settings.mangaRtl -> listOf(page + 1, page)
+                    else -> listOf(page, page + 1)
+                }
+                Row {
+                    val height = width / aspect
+                    indices.forEach { index ->
+                        PageSurface(window, index, count, Modifier.size(height * window.aspect(index), height))
+                    }
+                }
             }
         }
     }

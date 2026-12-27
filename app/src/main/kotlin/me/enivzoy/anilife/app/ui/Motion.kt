@@ -14,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -178,8 +179,8 @@ fun rememberAppLoop(durationMillis: Int = 1350): State<Float> {
 
 @Composable
 fun rememberAppScreenTransition(): ContentTransform {
-    val enter = fadeIn(appTween(240))
-    val exit = fadeOut(appTween(160))
+    val enter = fadeIn(appTween(175)) + slideInVertically(appTween(200)) { height -> height / 80 }
+    val exit = fadeOut(appTween(105))
     return enter togetherWith exit
 }
 

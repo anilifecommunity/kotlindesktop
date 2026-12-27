@@ -5,23 +5,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +44,7 @@ fun ColorPickerButton(
         modifier = modifier
             .clip(RoundedCornerShape(9.dp))
             .border(1.dp, AniLifeColors.Border, RoundedCornerShape(9.dp))
+            .pointerHoverIcon(PointerIcon.Hand)
             .clickable {
                 val picked = JColorChooser.showDialog(
                     null,
@@ -61,7 +60,7 @@ fun ColorPickerButton(
     ) {
         Box(
             Modifier
-                .size(16.dp)
+                .size(24.dp)
                 .clip(CircleShape)
                 .background(color)
                 .border(1.dp, AniLifeColors.Border, CircleShape),
@@ -74,49 +73,27 @@ fun ColorPickerButton(
  * The palette as a row of swatches, each showing the colour it currently resolves to. Tapping one
  * opens the picker for that token.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PaletteStrip(
     colors: Map<String, Long>,
     onPicked: (String, Color) -> Unit,
     modifier: Modifier = Modifier,
+    showAll: Boolean = true,
 ) {
-    FlowRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        ThemeCss.tokens.forEach { token ->
-            val argb = ThemeCss.resolved(colors, token.name) ?: ThemeCss.colorOf(token.default) ?: 0xFF000000L
-            val color = ThemeCss.color(argb)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.width(72.dp),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(color)
-                        .border(1.dp, AniLifeColors.Border, RoundedCornerShape(8.dp))
-                        .clickable {
-                            val picked = JColorChooser.showDialog(
-                                null,
-                                "Pick --${token.name}",
-                                color.toAwtColor(),
-                                true,
-                            )
-                            if (picked != null) onPicked(token.name, Color(picked.red, picked.green, picked.blue, picked.alpha))
-                        },
-                )
-                Text(
-                    token.name,
-                    color = AniLifeColors.MutedForeground,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                )
+    val main = listOf("primary", "secondary", "background", "card", "foreground", "muted-foreground")
+    val names = if (showAll) ThemeCss.tokens.map { it.name } else main
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val columns = ((maxWidth + 8.dp) / 170.dp).toInt().coerceIn(1, 6)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            names.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { name ->
+                        val token = ThemeCss.tokens.first { it.name == name }
+                        val argb = ThemeCss.resolved(colors, name) ?: ThemeCss.colorOf(token.default) ?: 0xFF000000L
+                        ColorPickerButton(ThemeCss.color(argb), name, { onPicked(name, it) }, Modifier.weight(1f))
+                    }
+                    repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                }
             }
         }
     }

@@ -15,6 +15,33 @@ class ProviderResourceRegressionTest {
 	}
 
 	@Test
+	fun lookupChecksTheIndexAndSelectedFileAgainBeforeRunningTheModule() = runBlocking {
+		val root = Files.createTempDirectory("provider-index")
+		val path = root.resolve("fixture.wasm")
+		try {
+			javaClass.getResourceAsStream("/providers/provider-fixture.wasm")!!.use { Files.copy(it, path) }
+			val loader = WasmAnimeProviders(WasmProviderFileStore(root))
+			val index = loader.providerIndex(false)
+			val name = index.keys.single()
+			assertEquals(path, index[name])
+			val job = coroutineContext[kotlinx.coroutines.Job]!!
+			fun lookup() = loader.sourcesFor(name, path, job, WasmAnimeTitle(1, null, emptyList()), 1.0, false, false)
+			ExtensionIndexer.setProviderSystemEnabledForTests(false)
+			assertTrue(lookup().isEmpty())
+			assertTrue(loader.providerIndex(false).isEmpty())
+			ExtensionIndexer.setProviderSystemEnabledForTests(true)
+			assertEquals(index, loader.providerIndex(false))
+			Files.delete(path)
+			assertTrue(lookup().isEmpty())
+			assertTrue(loader.providerIndex(false).isEmpty())
+			assertEquals(0, loader.activeInstanceCount())
+		} finally {
+			ExtensionIndexer.setProviderSystemEnabledForTests(true)
+			root.toFile().deleteRecursively()
+		}
+	}
+
+	@Test
 	fun optionalRealImportedProviderDoesNotRetainInstances() {
 		val source = System.getenv("ANILIFE_TEST_WASI_PROVIDER")
 		org.junit.jupiter.api.Assumptions.assumeTrue(source != null, "Set ANILIFE_TEST_WASI_PROVIDER to run the real-provider test")

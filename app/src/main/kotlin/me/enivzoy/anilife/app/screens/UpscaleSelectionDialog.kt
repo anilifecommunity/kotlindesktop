@@ -291,7 +291,9 @@ private fun UpscaleEpisodeButton(entry: LocalEpisode, selected: Boolean, onClick
             Text(uiText(UiText.DOWNLOAD_SCAN_EPISODE, formatEpisode(entry.episode)), color = AniLifeColors.Foreground, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             SelectionMark(selected)
         }
-        Text(entry.episodeTitle?.takeIf(String::isNotBlank) ?: entry.path.fileName.toString(), color = AniLifeColors.MutedForeground, fontSize = 11.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (!me.enivzoy.anilife.app.ui.LocalSpoilerProtection.current) {
+            Text(entry.episodeTitle?.takeIf(String::isNotBlank) ?: entry.path.fileName.toString(), color = AniLifeColors.MutedForeground, fontSize = 11.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         Text(upscaleVariant(entry), color = if (selected) AniLifeColors.Primary else AniLifeColors.MutedForeground, fontSize = 10.sp, fontWeight = FontWeight.Medium)
     }
 }

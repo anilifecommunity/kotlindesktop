@@ -11,6 +11,23 @@ import me.enivzoy.anilife.app.data.AudioLanguages
 
 class AudioTracksTest {
     @Test
+    fun alternateDubLanguagesSelectTheirServerAndNeverReplaceLocalTracks() {
+        val tracks = parseAudioTracks("""[{"type":"audio","id":7,"lang":"en","selected":true}]""")
+        val sources = listOf(source("first", ""), source("second", ""), source("third", ""))
+        val found = mapOf("first" to listOf(AudioLanguage("fr")),
+            "second" to listOf(AudioLanguage("en"), AudioLanguage("hi"), AudioLanguage("ta")),
+            "third" to listOf(AudioLanguage("ta")))
+        val choices = buildAudioChoices(tracks, sources, "first", "Dub", found)
+        assertEquals(listOf("en", "hi", "ta"), choices.map { it.language.key })
+        assertEquals(7, choices.single { it.selected }.embeddedTrackId)
+        val hindi = choices.single { it.label == "Hindi" }
+        assertNull(hindi.embeddedTrackId)
+        assertEquals("second", hindi.source?.url)
+        assertEquals("hi", hindi.source?.playbackAudioLanguage?.key)
+        assertEquals("", sources[1].language)
+    }
+
+    @Test
     fun malformedTrackFieldsDoNotDiscardOtherTracks() {
         val tracks = trackListElements(
             """[{"type":"audio","id":{}},{"type":"audio","id":1,"title":[]},{"type":"sub","id":2,"lang":{}}]""",
@@ -100,6 +117,19 @@ class AudioTracksTest {
     }
 
     @Test
+    fun providerLanguageHintsNeverReplaceTrackIdsOrConflictingMetadata() {
+        val tracks = listOf(
+            PlayerAudioTrack(3, "Japanese", AudioLanguage("ja"), "aac", 2, true),
+            PlayerAudioTrack(7, "Audio 7", AudioLanguage(), "aac", 2, false),
+        )
+        val filled = tracks.withProviderLanguages(listOf("ja", "mal"))
+        assertEquals("Malayalam", buildAudioChoices(filled, emptyList(), null).last().label)
+        assertEquals(7, filled.last().id)
+        assertEquals(tracks, tracks.withProviderLanguages(listOf("hi", "en")))
+        assertEquals(tracks, tracks.withProviderLanguages(listOf("hi", "en", "es")))
+    }
+
+    @Test
     fun embeddedTracksWinAndSourceLanguagesFillTheRest() {
         val tracks = parseAudioTracks(trackList)
         val choices = buildAudioChoices(
@@ -153,7 +183,7 @@ class AudioTracksTest {
     }
 
     @Test
-    fun unknownDubsCollapseIntoOneHonestRow() {
+    fun untaggedQualityVariantsOnTheSameServerCollapseIntoOneRow() {
         val choices = buildAudioChoices(
             tracks = emptyList(),
             sources = listOf(
@@ -167,6 +197,38 @@ class AudioTracksTest {
         assertEquals("dubbed", choices.single().language.key)
         assertEquals("Dubbed", choices.single().label)
         assertTrue(choices.single().selected)
+    }
+
+    @Test
+    fun singleAnonymousDubShowsOnceWithoutHidingOtherServersOrOriginalAudio() {
+        val zoko = source("https://cdn.example/z.m3u8", "").copy(provider = "zoko", server = "Zoko")
+        val mega = source("https://cdn.example/m.m3u8", "").copy(provider = "mega", server = "MegaPlay")
+        val stellar = source("https://cdn.example/p.m3u8", "").copy(provider = "pm", server = "Stellar")
+        val original = source("https://cdn.example/sub.m3u8", "", "Sub")
+        val track = PlayerAudioTrack(1, "Audio 1", AudioLanguage(), "aac", 2, true)
+        val choices = buildAudioChoices(listOf(track), listOf(mega, zoko, stellar, original), zoko.url, "Dub")
+
+        val playing = choices.single { it.selected }
+        assertEquals(1, playing.embeddedTrackId)
+        assertEquals("Dubbed", playing.label)
+        assertEquals("Zoko · AAC · 2 ch", playing.detail)
+        assertFalse(playing.language.known)
+        assertEquals(listOf(mega, stellar, original), choices.filterNot { it.selected }.map { it.source })
+        assertEquals("Original", choices.last().label)
+    }
+
+    @Test
+    fun separateAnonymousTracksKeepTheirIdsAndCurrentRoleOnSharedUrl() {
+        val dub = source("https://cdn.example/shared.m3u8", "")
+        val original = dub.copy(audio = "Sub")
+        val tracks = listOf(
+            PlayerAudioTrack(3, "Audio 3", AudioLanguage(), "aac", 2, false),
+            PlayerAudioTrack(7, "Audio 7", AudioLanguage(), "aac", 2, true),
+        )
+        val choices = buildAudioChoices(tracks, listOf(original, dub), dub.url, "Dub")
+        assertEquals(listOf(7, 3), choices.mapNotNull { it.embeddedTrackId })
+        assertEquals(7, choices.single { it.selected }.embeddedTrackId)
+        assertEquals(original, choices.single { !it.embedded }.source)
     }
 
     @Test
@@ -234,6 +296,18 @@ class AudioTracksTest {
         assertEquals("Audio 1", embedded.label)
         assertFalse(provider.selected)
         assertEquals("Portuguese (Brazil)", provider.label)
+    }
+
+    @Test
+    fun genericDubMatchesThePreferredLanguageOnlyWhenPresent() {
+        val spanish = PlayerAudioTrack(1, "Spanish", AudioLanguage("es"), "aac", 2, true)
+        val english = PlayerAudioTrack(2, "English", AudioLanguage("en"), "aac", 2, false)
+        val japanese = PlayerAudioTrack(3, "Japanese", AudioLanguage("ja"), "aac", 2, false)
+        val tracks = listOf(spanish, english, japanese)
+        assertEquals(english, preferredDubTrack(tracks, AudioLanguage("en")))
+        assertEquals(spanish, preferredDubTrack(tracks, AudioLanguage("de")))
+        assertEquals(spanish, preferredDubTrack(tracks, AudioLanguage("ja")))
+        assertNull(preferredDubTrack(listOf(japanese.copy(selected = true), japanese.copy(id = 4))))
     }
 
     @Test

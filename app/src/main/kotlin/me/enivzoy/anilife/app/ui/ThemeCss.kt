@@ -32,6 +32,8 @@ object ThemeCss {
 
     val tokens: List<Token> = listOf(
         Token("background", "App background", "#0A0F0A"),
+        Token("aurora-start", "Aurora gradient start", "#00000000"),
+        Token("aurora-end", "Aurora gradient end", "#00000000"),
         Token("foreground", "App text", "#F8F8F8"),
         Token("card", "Cards and panels", "#111A11"),
         Token("card-foreground", "Text on cards", "#F8F8F8"),
@@ -128,6 +130,19 @@ object ThemeCss {
         "accent" to 0xFF59331CL, "accent-foreground" to 0xFFFFF2DFL, "score" to 0xFFEFB86EL,
     ))
 
+    private fun gradientPreset(
+        name: String, description: String,
+        base: Long, card: Long, muted: Long, accent: Long, text: Long,
+        subdued: Long, primary: Long, start: Long, end: Long, sidebar: Long,
+    ) = ColorPreset(name, description, mapOf(
+        "background" to base, "foreground" to text, "card" to card, "card-foreground" to text,
+        "card-hover" to muted, "muted" to muted, "muted-foreground" to subdued,
+        "primary" to primary, "primary-foreground" to base, "secondary" to muted, "secondary-foreground" to text,
+        "accent" to accent, "accent-foreground" to text, "sidebar" to sidebar, "sidebar-accent" to accent,
+        "border" to (primary and 0xFFFFFFL or 0x38_000000L), "score" to primary, "chip" to card,
+        "checkbox" to primary, "checkbox-tick" to base, "aurora-start" to start, "aurora-end" to end,
+    ))
+
     /** One-click colour schemes. Each names the tokens it overrides; the rest keep the defaults. */
     val colorPresets: List<ColorPreset> = listOf(
         ColorPreset(
@@ -139,6 +154,26 @@ object ThemeCss {
                 "primary" to 0xFF87D66AL, "primary-foreground" to 0xFF0A0F0AL,
                 "sidebar" to 0xFF080F08L, "score" to 0xFF87D66AL,
             ),
+        ),
+        gradientPreset(
+            "Sakura Dusk", "Cherry pink to violet over plum.",
+            0xFF150E20L, 0xFF24172FL, 0xFF372448L, 0xFF4E3166L, 0xFFFFF3FDL,
+            0xFFDECAE7L, 0xFFFFA0D7L, 0xFFFF459EL, 0xFF9252FFL, 0xFF0F0A19L,
+        ),
+        gradientPreset(
+            "Lagoon", "Seafoam to sapphire over deep teal.",
+            0xFF06161BL, 0xFF0D252CL, 0xFF163841L, 0xFF204D59L, 0xFFE6FFFCL,
+            0xFFB9DDDFL, 0xFF76EAD6L, 0xFF16DBAFL, 0xFF2778EFL, 0xFF051115L,
+        ),
+        gradientPreset(
+            "Ember Sky", "Apricot to raspberry over dark cherry.",
+            0xFF1C0E17L, 0xFF301B24L, 0xFF482835L, 0xFF633445L, 0xFFFFF4EBL,
+            0xFFE9CDD0L, 0xFFFFBA85L, 0xFFFF873DL, 0xFFEB326BL, 0xFF150B12L,
+        ),
+        gradientPreset(
+            "Glacier", "Periwinkle to ice blue over midnight navy.",
+            0xFF0B1021L, 0xFF151D35L, 0xFF242F50L, 0xFF344477L, 0xFFF4F6FFL,
+            0xFFCDD9F4L, 0xFFB1BDFFL, 0xFF826BFFL, 0xFF43C8FAL, 0xFF070D1CL,
         ),
         ColorPreset(
             name = "Midnight",
@@ -192,24 +227,22 @@ object ThemeCss {
         val colors = LinkedHashMap<String, Long>()
         val issues = mutableListOf<Issue>()
         val cleaned = stripComments(css)
-        cleaned.lines().forEachIndexed { index, raw ->
-            val line = raw.trim()
-            if (line.isEmpty() || !line.contains(':')) return@forEachIndexed
-            if (line.endsWith("{") || line == "}") return@forEachIndexed
-            val colon = line.indexOf(':')
-            val name = line.substring(0, colon).trim().removePrefix("--").trim().lowercase()
-            val value = line.substring(colon + 1).trim().removeSuffix(";").trim()
-            if (name.isEmpty()) return@forEachIndexed
-            if (value.isEmpty()) {
-                issues += Issue(index + 1, IssueKind.MISSING_VALUE, name)
-                return@forEachIndexed
+        cleaned.lineSequence().forEachIndexed { index, raw ->
+            // Pasted and shared themes can place several declarations on the same line.
+            for (declaration in raw.substringAfter('{').substringBefore('}').split(';')) {
+                val colon = declaration.indexOf(':')
+                if (colon < 0) continue
+                val name = declaration.substring(0, colon).trim().removePrefix("--").trim().lowercase()
+                val value = declaration.substring(colon + 1).trim()
+                if (name.isEmpty()) continue
+                if (value.isEmpty()) {
+                    issues += Issue(index + 1, IssueKind.MISSING_VALUE, name)
+                    continue
+                }
+                val color = parseColor(value)
+                if (color == null) issues += Issue(index + 1, IssueKind.INVALID_COLOR, value)
+                else colors[name] = color
             }
-            val color = parseColor(value)
-            if (color == null) {
-                issues += Issue(index + 1, IssueKind.INVALID_COLOR, value)
-                return@forEachIndexed
-            }
-            colors[name] = color
         }
         return Parsed(colors, issues)
     }

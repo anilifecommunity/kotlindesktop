@@ -64,9 +64,7 @@ fun SetupScreen(manager: DependencyManager, onContinue: () -> Unit) {
 
     val scrollState = rememberScrollState()
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AniLifeColors.Background),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
         Column(

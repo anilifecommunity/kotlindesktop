@@ -12,6 +12,32 @@ import kotlin.test.assertTrue
 
 class LocalPlaybackTest {
     @Test
+    fun resumeUsesOneLibraryPassAndPreservesOfflineAndOnlineEpisodeLists() {
+        val root = Files.createTempDirectory("AniLife-resume")
+        try {
+            val local = episode(root, card(), 3.0)
+            val entries = listOf(local, episode(root, card(), 7.5, fileName = "special.mkv"))
+            var reads = 0
+            val counted = object : AbstractList<LocalEpisode>() {
+                override val size get() = entries.size
+                override fun get(index: Int): LocalEpisode {
+                    reads++
+                    return entries[index]
+                }
+            }
+            val online = LocalPlayback.lookup(counted, 46, "Sousou no Frieren", 3.0, "sub", 4, false)
+            assertEquals(entries.size, reads)
+            assertEquals(local, online.file)
+            assertEquals(listOf(1.0, 2.0, 3.0, 4.0, 7.5), online.episodes)
+            val offline = LocalPlayback.lookup(entries, 21, null, 3.0, "dub", 4, true)
+            assertNull(offline.file)
+            assertEquals(listOf(3.0, 7.5), offline.episodes)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun both4kModesKeepDistinctLibraryKeysAndUseThePreferredOnlineAudio() {
         val original = LocalEpisode(AnimeCard(21, "Sample"), 1.0, "dub", Path.of("sample.mkv"), 1)
         val ai = original.copy(audio = UpscaleMode.AIQuality.audioTag, path = Path.of("sample_4k.mkv"))

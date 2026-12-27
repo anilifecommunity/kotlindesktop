@@ -34,7 +34,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -78,11 +78,20 @@ suspend fun <T> loadState(block: suspend () -> T): LoadState<T> = try {
  
 @Composable
 fun Shimmer(modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(8.dp)) {
-    val progress by rememberAppLoop(1350)
-    val colors = listOf(AniLifeColors.Card, AniLifeColors.CardHover, AniLifeColors.Card)
-    Box(modifier.clip(shape).drawBehind {
-        val x = progress * 900f
-        drawRect(Brush.linearGradient(colors, start = Offset(x - 450f, 0f), end = Offset(x, 260f)))
+    val base = AniLifeColors.Card
+    val highlight = AniLifeColors.CardHover
+    val progress = rememberShimmerProgress()
+    Box(modifier.clip(shape).drawWithCache {
+        val band = (size.width * .6f).coerceIn(48.dp.toPx(), 320.dp.toPx())
+        val brush = Brush.horizontalGradient(listOf(base, highlight, base), 0f, band)
+        onDrawBehind {
+            drawRect(base)
+            if (progress != null) {
+                translate(left = progress.value * (size.width + band) - band) {
+                    drawRect(brush, size = Size(band, size.height))
+                }
+            }
+        }
     })
 }
 
@@ -214,7 +223,10 @@ fun cardMeta(anime: AnimeCard, language: UiLanguage = UiLanguage.ENGLISH): Strin
     return listOfNotNull(
         format,
         anime.year?.toString(),
-        anime.episodes?.let { String.format(java.util.Locale.ROOT, UiText.SCHEDULE_EPISODE_COUNT.inLanguage(language), it) },
+        anime.episodes?.let {
+            val label = if (it == 1) UiText.SCHEDULE_ONE_EPISODE else UiText.SCHEDULE_EPISODE_COUNT
+            String.format(java.util.Locale.ROOT, label.inLanguage(language), it)
+        },
     ).joinToString(" · ")
 }
 

@@ -149,7 +149,10 @@ class UpdaterLoggingTest {
         val deadPort = 1
         val fallback = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         fallback.createContext("/latest") { exchange ->
-            val body = """{"version":"1.0.2","url":"http://127.0.0.1:${fallback.address.port}/app.exe","sizeBytes":1}"""
+            val base = "http://127.0.0.1:${fallback.address.port}"
+            val body = """{"version":"1.0.2","url":"$base/app.exe","sizeBytes":1,"assets":[
+                {"name":"$LINUX_APPIMAGE","url":"$base/$LINUX_APPIMAGE","sizeBytes":1,"sha256":"${"a".repeat(64)}"}
+            ]}"""
             val bytes = body.toByteArray(Charsets.UTF_8)
             exchange.sendResponseHeaders(200, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }
@@ -193,7 +196,9 @@ class UpdaterLoggingTest {
 
     @Test
     fun updateStateBusyOnlyWhileDownloadingOrInstalling() {
-        assertTrue(UpdateState.Downloading(0.42f).busy)
+        assertTrue(UpdateState.Downloading(42, 100).busy)
+        assertTrue(UpdateState.Downloading(42, 100, paused = true).busy)
+        assertTrue(UpdateState.Cancelling.busy)
         assertTrue(UpdateState.Installing.busy)
         assertFalse(UpdateState.Idle.busy)
         assertFalse(UpdateState.Failed("failed").busy)

@@ -104,16 +104,19 @@ internal class WasmAnimeProviders(
 ) {
     private val engine: ComponentEngine by lazy { runtime.createComponentEngine() }
 
-    internal fun providerNames(includeAdult: Boolean): List<String> = synchronized(COMPONENT_LOCK) {
+    // One directory snapshot per search. Only recheck the selected file when its probe starts.
+    internal fun providerIndex(includeAdult: Boolean): Map<String, Path> = synchronized(COMPONENT_LOCK) {
         val priority = providerPriority().map { it.lowercase() }
         importedProviders(includeAdult)
-            .map { it.name }
-            .distinct()
-            .sortedBy { name -> priority.indexOf(name.lowercase()).let { if (it < 0) Int.MAX_VALUE else it } }
+            .filter { includeAdult || !isAdultProvider(it) }
+            .distinctBy { it.name.lowercase() }
+            .sortedBy { provider -> priority.indexOf(provider.name.lowercase()).let { if (it < 0) Int.MAX_VALUE else it } }
+            .associate { it.name to it.path }
     }
 
     internal fun sourcesFor(
         providerName: String,
+        path: Path,
         probe: Job,
         title: WasmAnimeTitle,
         episode: Double,
@@ -121,15 +124,17 @@ internal class WasmAnimeProviders(
         refresh: Boolean,
         language: String? = null,
         fallbackLanguage: String? = null,
+        resultSink: ProviderProbe? = null,
     ): List<AnimeVideoSource> {
         val provider = synchronized(COMPONENT_LOCK) {
             probe.ensureActive()
-            importedProviders(includeAdult = true)
-                .firstOrNull { it.name.equals(providerName, ignoreCase = true) }
+            if (!ExtensionIndexer.isProviderSystemEnabled || path.parent != files.directory() ||
+                !Files.isRegularFile(path)) return emptyList()
+            loadImported(path)?.takeIf { it.name == providerName }
         } ?: return emptyList()
-        ResourceTracker.webViewCreated(title.titles.firstOrNull() ?: "video provider")
+        ResourceTracker.webViewCreated("video provider")
         try {
-            return provider.sources(title, episode, dub, refresh, language, fallbackLanguage, probe)
+            return provider.sources(title, episode, dub, refresh, language, fallbackLanguage, probe, resultSink)
         } finally {
             ResourceTracker.webViewDestroyed()
         }
@@ -144,7 +149,7 @@ internal class WasmAnimeProviders(
         language: String? = null,
         fallbackLanguage: String? = null,
     ): List<AnimeVideoSource> = synchronized(COMPONENT_LOCK) {
-        val owner = title.titles.firstOrNull() ?: "video provider"
+        val owner = "video provider"
         // wasm provider stores are browser sandboxes; close them after each lookup
         ResourceTracker.webViewCreated(owner)
         try {
@@ -187,12 +192,16 @@ internal class WasmAnimeProviders(
         }
     }
 
-    private fun loadModule(label: String, bytes: ByteArray, imported: Boolean = false): LoadedProvider {
+    private fun loadModule(path: Path): LoadedProvider {
+        val label = path.fileName.toString()
+        val bytes = Files.readAllBytes(path)
+        require(bytes.size.toLong() in 8..MAX_PROVIDER_MODULE_BYTES)
         val component = engine.compileComponent(bytes, label)
         try {
-            if (imported) rejectUnsafeImports(label, component)
+            // Validate the exact compiled component that will run, before any guest export.
+            rejectUnsafeImports(label, component)
             val info = invokeInfo(component)
-            return LoadedProvider(component, info.first, info.second)
+            return LoadedProvider(path, component, info.first, info.second)
         } catch (failure: Throwable) {
             component.close()
             throw failure
@@ -272,16 +281,19 @@ internal class WasmAnimeProviders(
             importedCache.put(key, stamp to null)?.second?.close()
             return null
         }
-        val validation = validateImported(path)
-        if (validation.state != ImportedProviderState.Ready) {
+        val validation = validationCache[key]?.takeIf { it.first == stamp }?.second
+        if (validation != null && validation.state != ImportedProviderState.Ready) {
             ProviderLog.warn("Could not initialize imported provider ${path.fileName}: ${validation.reason}")
             importedCache.put(key, stamp to null)?.second?.close()
             return null
         }
-        val loaded = runCatching { loadModule(path.fileName.toString(), Files.readAllBytes(path), imported = true) }
+        val loaded = runCatching { loadModule(path) }
             .onFailure { ProviderLog.warn("Could not initialize imported provider ${path.fileName}", it) }
             .getOrNull()
-        if (loaded != null) ProviderLog.info("Initialized imported provider ${path.fileName} as ${loaded.name}")
+        if (loaded != null) {
+            validationCache[key] = stamp to ProviderValidation(ImportedProviderState.Ready)
+            ProviderLog.info("Initialized imported provider ${path.fileName} as ${loaded.name}")
+        }
         importedCache.put(key, stamp to loaded)?.second?.close()
         return loaded
     }
@@ -296,10 +308,7 @@ internal class WasmAnimeProviders(
     private fun isAdultProvider(provider: LoadedProvider): Boolean =
         isAdultModuleName(provider.name)
 
-    private fun isAdultModuleName(name: String): Boolean {
-        val value = name.lowercase()
-        return value.contains("hentai") || value.contains("hanime")
-    }
+    private fun isAdultModuleName(name: String): Boolean = isNsfwProviderName(name)
 
     private fun importedProviders(includeAdult: Boolean = true): List<LoadedProvider> {
         if (!ExtensionIndexer.isProviderSystemEnabled) {
@@ -374,6 +383,7 @@ internal class WasmAnimeProviders(
     }
 
     private inner class LoadedProvider(
+        val path: Path,
         private val component: Component,
         val name: String,
         private val hosts: Set<String>,
@@ -392,6 +402,7 @@ internal class WasmAnimeProviders(
             language: String? = null,
             fallbackLanguage: String? = null,
             probe: Job? = null,
+            resultSink: ProviderProbe? = null,
         ): List<AnimeVideoSource> {
             if (refresh) cache.clear()
             return withInstance(component, hosts, cache, probe) { instance ->
@@ -413,10 +424,19 @@ internal class WasmAnimeProviders(
                     ?: error("Provider servers response was not a result record.")
                 if (result["isOk"] != true) {
                     ProviderLog.warn("Provider $name returned an error for episode=$episode dub=$dub: ${result["err"]}")
+                    // The guest ABI returns an error string, losing the transport exception.
+                    // A guest can recover internally, so only surface a timeout on final failure.
+                    if (resultSink != null && currentCall().lastRequestTimedOut) throw ProviderLookupTimeout()
                     return@withInstance emptyList()
                 }
                 val servers = result["ok"] as? List<*> ?: error("Provider servers response did not contain a server list.")
                 val sources = servers.flatMap { value -> ProviderServerParser.parse(value, name, dub) }
+                // Some guests return Ok([]) after a transport timeout. Treat this as a
+                // timeout for backoff, but never discard a guest's successful fallback.
+                if (resultSink != null && sources.isEmpty() && currentCall().lastRequestTimedOut)
+                    throw ProviderLookupTimeout()
+                probe?.ensureActive()
+                resultSink?.resolved(sources)
                 ProviderLog.info("Provider $name resolved episode=$episode dub=$dub servers=${servers.size} streams=${sources.size}")
                 sources
             }
@@ -433,6 +453,7 @@ internal class WasmAnimeProviders(
         val hosts: Set<String>,
         val cache: ConcurrentHashMap<String, CacheValue>,
         val probe: Job?,
+        var lastRequestTimedOut: Boolean = false,
     )
 
     // JNI registers host imports process-wide. Closing a linker while another guest
@@ -540,7 +561,9 @@ internal class WasmAnimeProviders(
             val httpRequest = builder.method(method, publisher).build()
             val lease = ResourceTracker.networkOpened("provider ${uri.host}")
             val response = try {
-                http.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream())
+                providerRead(method, probe) {
+                    http.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream())
+                }
             } catch (failure: Throwable) {
                 lease.close()
                 throw failure
@@ -571,6 +594,8 @@ internal class WasmAnimeProviders(
             }
         }
         error("Provider request exceeded the redirect limit.")
+    }.also { result ->
+        currentCall().lastRequestTimedOut = result.exceptionOrNull()?.isProviderTransportTimeout() == true
     }.onFailure { if (probe?.isActive != false) ProviderLog.warn("Provider HTTP request failed", it) }
 
     private fun readCapped(input: InputStream, limit: Int, message: String): ByteArray {
@@ -608,7 +633,7 @@ internal class WasmAnimeProviders(
         val COMPONENT_LOCK = Any()
         val CURRENT_CALL = ThreadLocal<ProviderCall>()
         fun currentCall(): ProviderCall = checkNotNull(CURRENT_CALL.get()) { "No active provider call." }
-        val PROVIDER_GATE = java.util.concurrent.Semaphore(4)
+        val PROVIDER_GATE = java.util.concurrent.Semaphore(MAX_PROVIDER_PROBES)
         val WIT_HOSTS = listOf("anilili:provider/host@1.0.0", "AniLife:provider/host@1.0.0")
         const val MAX_CACHE_TTL_SECONDS = 2_592_000L
         const val MAX_CACHE_ENTRIES = 4096

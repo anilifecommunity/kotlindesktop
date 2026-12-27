@@ -28,6 +28,7 @@ internal data class SpotifyState(
     val setup: SpotifySetup? = null,
     val plan: SpotifyPlan = SpotifyPlan.UNKNOWN,
     val playbackAccepted: Boolean = false,
+    val activeItem: SpotifyItem? = null,
     val setupPrompt: Boolean = false,
 ) {
     fun choice(place: MusicPlace) = if (place == MusicPlace.HOME) home else reader
@@ -175,7 +176,7 @@ internal class SpotifyController(
     fun disconnect() = runAction {
         save(SpotifySaved())
         token = null
-        mutable.update { it.copy(page = null, plan = SpotifyPlan.UNKNOWN, playbackAccepted = false, setupPrompt = false) }
+        mutable.update { it.copy(page = null, plan = SpotifyPlan.UNKNOWN, playbackAccepted = false, setupPrompt = false, activeItem = null) }
     }
 
     fun choose(place: MusicPlace, item: SpotifyItem?) = runAction {
@@ -246,7 +247,7 @@ internal class SpotifyController(
     fun play(item: SpotifyItem? = null, pause: Boolean = false) = runAction {
         try {
             authenticated { api.control(it, item, pause) }
-            mutable.update { it.copy(commandSent = true, playbackAccepted = true) }
+            mutable.update { it.copy(commandSent = true, playbackAccepted = true, activeItem = if (pause) null else item ?: it.activeItem) }
         } catch (failure: SpotifyFailure) {
             if (failure.premiumRequired) {
                 mutable.update { it.copy(playbackAccepted = false, plan = SpotifyPlan.FREE) }

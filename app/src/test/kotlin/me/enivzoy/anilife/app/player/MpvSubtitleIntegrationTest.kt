@@ -72,6 +72,21 @@ class MpvSubtitleIntegrationTest {
 			engine.addSubtitle(AnimeSubtitleSource(subtitle.toString(), "External English", "en"))
 			withTimeout(10_000) { while (engine.subtitleTracks.size < 2) delay(50) }
 			assertEquals(subtitle.toString(), engine.subtitleTracks.first { it.external }.externalFilename)
+			engine.close()
+
+			// Exercise the interval before mpv publishes FileLoaded deterministically.
+			val early = MpvPlaybackEngine(url = video.toString(), renderWidth = 160, renderHeight = 90)
+			try {
+				early.selectSubtitleTrack(track.id)
+				early.selectSubtitleTrack(null)
+				early.start()
+				withTimeout(15_000) {
+					while (early.currentLoadedUrl == null || early.subtitleTracks.isEmpty() || early.subtitleTracks.any { it.selected }) delay(50)
+				}
+				assertEquals(null, early.error)
+			} finally {
+				early.close()
+			}
 		} finally {
 			engine.close()
 			if (previous == null) System.clearProperty("AniLife.mpv.library") else System.setProperty("AniLife.mpv.library", previous)
@@ -111,6 +126,10 @@ class MpvSubtitleIntegrationTest {
 				assertTrue(disabled.subtitleTracks.isEmpty())
 				disabled.addSubtitle(sources.first())
 				withTimeout(10_000) { while (disabled.subtitleTracks.none { it.selected }) delay(50) }
+				val other = Files.copy(video, root.resolve("other.mkv")).toString()
+				disabled.switchSource(other, emptyMap(), emptyList(), null)
+				withTimeout(10_000) { while (disabled.currentLoadedUrl != other) delay(50) }
+				assertTrue(disabled.subtitleTracks.isEmpty(), "A previous stream's external subtitles leaked into the new file")
 			} finally { disabled.close() }
 		} finally {
 			if (previous == null) System.clearProperty("AniLife.mpv.library") else System.setProperty("AniLife.mpv.library", previous)

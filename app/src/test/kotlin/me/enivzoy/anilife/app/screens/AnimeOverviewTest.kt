@@ -8,17 +8,75 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.AnimeEpisode
+import me.enivzoy.anilife.app.data.LocalEpisode
 import me.enivzoy.anilife.app.ui.AniLifeTheme
+import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.AnimeDetail
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 @OptIn(ExperimentalTestApi::class)
 class AnimeOverviewTest {
+    @Test
+    fun downloadedTitlesAreProtectedInBothViews() = runDesktopComposeUiTest(960, 650) {
+        val entry = LocalEpisode(AnimeCard(1, "Series"), 2.0, "sub", Path.of("test.mp4"), 100, "Surprise")
+        val grid = androidx.compose.runtime.mutableStateOf(false)
+        val enabled = androidx.compose.runtime.mutableStateOf(true)
+        setContent {
+            AniLifeTheme(AppSettings(reducedMotion = true, spoilerProtection = enabled.value)) {
+                if (grid.value) DownloadEpisodeGridCard(entry, null, false, {}, { _, _ -> }, {}, {})
+                else DownloadEpisodeRow(entry, null, false, {}, { _, _ -> }, {}, {})
+            }
+        }
+        for (useGrid in listOf(false, true)) {
+            runOnIdle { grid.value = useGrid; enabled.value = true }
+            onNodeWithText("Surprise").assertDoesNotExist()
+            runOnIdle { enabled.value = false }
+            onNodeWithText("Surprise").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun spoilersCanBeRevealedAndHiddenWithoutChangingPlayback() = runDesktopComposeUiTest(920, 600) {
+        var played: Double? = null
+        val episodes = listOf(AnimeEpisode(1.0, "Watched"), AnimeEpisode(2.0, "Surprise"))
+        setContent {
+            AniLifeTheme(AppSettings(reducedMotion = true, spoilerProtection = true)) {
+                Column { EpisodePicker(episodes, null, 1, null, emptyMap()) { played = it } }
+            }
+        }
+        onNodeWithText("Watched").assertIsDisplayed()
+        onNodeWithText("Surprise").assertDoesNotExist()
+        onNodeWithContentDescription("Reveal episode details").performClick()
+        onNodeWithText("Surprise").assertIsDisplayed().performClick()
+        runOnIdle { assertEquals(2.0, played) }
+        onNodeWithContentDescription("Hide episode details").performClick()
+        onNodeWithText("Surprise").assertDoesNotExist()
+    }
+
+    @Test
+    fun flaggedTagsAreHiddenOnlyWhenProtectionIsEnabled() = runDesktopComposeUiTest(510, 600) {
+        val protection = androidx.compose.runtime.mutableStateOf(false)
+        val detail = AnimeDetail(42, title = "A story", description = "Synopsis text",
+            tags = listOf("Adventure", "Surprise"), spoilerTags = setOf("Surprise"))
+        setContent {
+            AniLifeTheme(AppSettings(reducedMotion = true, spoilerProtection = protection.value)) {
+                Column(Modifier.verticalScroll(rememberScrollState())) { AnimeOverview(detail, false) {} }
+            }
+        }
+        onNodeWithText("Surprise").assertExists()
+        runOnIdle { protection.value = true }
+        onNodeWithText("Surprise").assertDoesNotExist()
+        onNodeWithText("Adventure").assertExists()
+    }
+
     @Test
     fun mangaIsOnlyRenderedWhenAvailableAndOpensOnce() = runDesktopComposeUiTest(475, 280) {
         var opened = 0

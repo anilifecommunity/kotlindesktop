@@ -131,6 +131,19 @@ class PlayerShortcutsTest {
     }
 
     @Test
+    @OptIn(androidx.compose.ui.InternalComposeUiApi::class)
+    fun feedbackOnlyReportsAcceptedActionsAndUsesCustomBindings() {
+        val actions = shortcuts(Recorder())
+        val custom = rebindPlayerKey(DefaultPlayerKeyBindings, PlayerAction.MUTE, Key.Q).bindings
+        val received = mutableListOf<PlayerAction>()
+        handlePlayerShortcut(KeyEvent(Key.Q, KeyEventType.KeyDown), actions, custom) { received += it }
+        handlePlayerShortcut(KeyEvent(Key.Q, KeyEventType.KeyUp), actions, custom) { received += it }
+        handlePlayerShortcut(KeyEvent(Key.Q, KeyEventType.KeyDown, isCtrlPressed = true), actions, custom) { received += it }
+        handlePlayerShortcut(KeyEvent(Key.Spacebar, KeyEventType.KeyDown), actions, custom, true) { received += it }
+        assertEquals(listOf(PlayerAction.MUTE), received)
+    }
+
+    @Test
     fun anUnknownKeyIsNotAShortcut() {
         assertNull(DefaultPlayerKeyBindings.playerActionFor(Key.Q))
     }

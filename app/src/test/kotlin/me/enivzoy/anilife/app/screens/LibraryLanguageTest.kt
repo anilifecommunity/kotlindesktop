@@ -105,7 +105,7 @@ class LibraryLanguageTest {
 			scene.sendPointerEvent(PointerEventType.Press, Offset(90f, 220f))
 			scene.sendPointerEvent(PointerEventType.Release, Offset(90f, 220f))
 			assertEquals(456L, opened)
-			// Editing the final Planning title removes its chip. All must become active.
+			// Moving the last Watchlist title returns to All while keeping the empty tab.
 			opened = null
 			entries.value = entries.value.take(1)
 			Snapshot.sendApplyNotifications()

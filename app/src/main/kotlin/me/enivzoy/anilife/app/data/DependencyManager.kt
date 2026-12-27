@@ -180,7 +180,7 @@ class DependencyManager(
     val ffmpegDir: Path = installDir.resolve("ffmpeg")
     val upscalerDir: Path = installDir.resolve("upscaler")
 
-    fun isSetupComplete(): Boolean = !isWindows || Dependency.entries.all(::isInstalled)
+    fun isSetupComplete(): Boolean = (!isWindows && !linuxHost()) || Dependency.entries.all(::isInstalled)
 
     fun start() {
         if (isSetupComplete() || installJob?.isActive == true) return
@@ -234,7 +234,7 @@ class DependencyManager(
 
     suspend fun downloadAndInstall(onProgress: (Dependency, Float) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
         callback = onProgress
-        if (!isWindows) {
+        if (!isWindows && !linuxHost()) {
             Dependency.entries.forEach { dependency ->
                 state(dependency) { copy(status = DependencyStatus.Installed, progress = 1f) }
             }
@@ -265,15 +265,16 @@ class DependencyManager(
 
     fun configurePaths() {
         System.setProperty("AniLife.jre.home", jreDir.toString())
-        System.setProperty("AniLife.jre.java", jreDir.resolve("bin/java.exe").toString())
+        System.setProperty("AniLife.jre.java", jreDir.resolve(if (isWindows) "bin/java.exe" else "bin/java").toString())
         System.setProperty("AniLife.ffmpeg.dir", ffmpegDir.toString())
         System.setProperty("AniLife.upscaler.dir", upscalerDir.toString())
         // A user-supplied override wins over the managed copy, so it survives setup.
         val override = System.getProperty("AniLife.mpv.library")?.takeIf(String::isNotBlank)
+            ?: System.getenv("ANILIFE_MPV_LIBRARY")?.takeIf { linuxHost() && it.isNotBlank() }
         if (override != null && File(override).isFile) {
             System.setProperty("AniLife.mpv.library", override)
         } else {
-            val mpvLibrary = findLibrary(mpvDir, "libmpv-2.dll")
+            val mpvLibrary = findLibrary(mpvDir, if (linuxHost()) LINUX_MPV else "libmpv-2.dll")
             if (mpvLibrary != null) {
                 System.setProperty("AniLife.mpv.library", mpvLibrary.toString())
             } else {
@@ -288,6 +289,7 @@ class DependencyManager(
     private fun isInstalled(dependency: Dependency): Boolean {
         val marker = installDir.resolve("${dependency.name.lowercase()}.installed")
         if (!Files.isRegularFile(marker) || marker.toFile().length() == 0L) return false
+        if (linuxHost()) return linuxX64() && linuxInstalled(installDir.resolve(dependency.name.lowercase()), dependency)
         val binaries = when (dependency) {
             Dependency.JRE -> listOf(jreDir.resolve("bin/java.exe"))
             Dependency.MPV -> listOf(mpvDir.resolve("libmpv-2.dll"))
@@ -314,7 +316,13 @@ class DependencyManager(
                 Dependency.UPSCALER -> upscalerDir
             }
             // Each candidate is resolved and installed in turn; a bad host or bad hash moves on.
-            firstWorkingSource(dependency, candidateSources(dependency, ::fetchText)) { source ->
+            val candidates = if (linuxHost()) {
+                check(linuxX64()) { "Managed Linux runtimes require x86-64." }
+                linuxSources(dependency, ::fetchText)
+            } else {
+                candidateSources(dependency, ::fetchText)
+            }
+            firstWorkingSource(dependency, candidates) { source ->
                 archive?.let(Files::deleteIfExists)
                 val file = Files.createTempFile("anilife-${dependency.name.lowercase()}-", archiveSuffix(source.url))
                 archive = file
@@ -323,7 +331,7 @@ class DependencyManager(
                     copy(status = DependencyStatus.Extracting, progress = 1f, error = null)
                 }
                 Files.createDirectories(installDir)
-                extract(file, target, dependency)
+                if (linuxHost()) installLinuxArchive(file, target, dependency) else extract(file, target, dependency)
                 installDir.resolve("${dependency.name.lowercase()}.installed").toFile()
                     .writeText("${source.version}|${source.sha256}")
                 state(dependency) { copy(status = DependencyStatus.Installed, progress = 1f) }
@@ -448,6 +456,8 @@ class DependencyManager(
 
     private fun archiveSuffix(url: String): String {
         val name = url.substringBefore('?').substringAfterLast('/')
+        if (name.endsWith(".tar.xz")) return ".tar.xz"
+        if (name.endsWith(".tar.gz")) return ".tar.gz"
         val extension = name.substringAfterLast('.', "").lowercase()
         return if (extension == "7z" || extension == "zip") ".$extension" else ".zip"
     }

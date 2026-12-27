@@ -31,6 +31,9 @@ internal class CaveDownloads(
 		resolve: suspend (DownloadSourceExclusions) -> AnimeVideoSource?,
 		episodeTitle: String? = null,
 		batchSize: Int = 1,
+		preferredServer: String = "Auto",
+		switchServers: Boolean = false,
+		strictResolution: Boolean = false,
 	): String {
 		require(anime.isAdult) { "Only Cave titles can be added to the Cave download queue." }
 		require(episode > 0.0 && episode.isFinite()) { "Enter a valid episode number." }
@@ -45,6 +48,9 @@ internal class CaveDownloads(
 			episodeTitle = episodeTitle,
 			maxHeight = maxHeight,
 			batchSize = batchSize,
+			preferredServer = preferredServer,
+			switchServers = switchServers,
+			strictResolution = strictResolution,
 			resolve = resolve,
 		)
 	}

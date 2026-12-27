@@ -56,12 +56,22 @@ class ChineseNewYearPresetTest {
 			val store = AppSettingsStore(file)
 			val css = ThemeCss.presetStylesheet(ThemeCss.chineseNewYearPreset)
 			ThemeMode.entries.forEach { mode ->
-				store.update { it.copy(themeMode = mode.storageKey, themeCss = css) }
+				// Fresh stores default to performance mode on hosts with up to four CPUs.
+				// Exercise both saved choices independently of the test runner's CPU count.
+				store.update { it.copy(themeMode = mode.storageKey, themeCss = css, performanceMode = false) }
 				val restored = AppSettingsStore(file).settings.value
 				assertEquals(mode.storageKey, restored.themeMode)
+				assertEquals(css, restored.themeCss)
+				assertFalse(restored.performanceMode)
 				assertEquals(AppearanceEffect.LANTERNS, effectiveAppearanceEffect(restored, false))
 				AniLifeColors.update(restored)
 				assertEquals(Color(ThemeCss.chineseNewYearPreset.colors.getValue("primary")), AniLifeColors.Primary)
+
+				store.update { it.copy(performanceMode = true) }
+				val reduced = AppSettingsStore(file).settings.value
+				assertTrue(reduced.performanceMode)
+				assertEquals(css, reduced.themeCss)
+				assertEquals(AppearanceEffect.NONE, effectiveAppearanceEffect(reduced, false))
 			}
 		} finally {
 			AniLifeColors.update(AppSettings())

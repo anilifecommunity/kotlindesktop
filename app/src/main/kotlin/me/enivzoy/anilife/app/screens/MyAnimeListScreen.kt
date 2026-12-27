@@ -19,10 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material3.Button
+import me.enivzoy.anilife.app.ui.GlassButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -91,7 +90,8 @@ fun MyAnimeListScreen(repository: AniListRepository) {
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                 )
-                Button(
+                GlassButton(
+                    accent = true,
                     onClick = {
                         MyAnimeListSync.configure()
                         scope.launch {
@@ -113,7 +113,6 @@ fun MyAnimeListScreen(repository: AniListRepository) {
                 ) {
                     if (loading) CircularProgressIndicator(Modifier.width(18.dp), strokeWidth = 2.dp)
                     else Icon(Icons.Rounded.Person, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
                     Text(if (loading) "Connecting…" else "Connect MyAnimeList")
                 }
             } else {
@@ -123,9 +122,7 @@ fun MyAnimeListScreen(repository: AniListRepository) {
                         Text(user?.name.orEmpty(), color = AniLifeColors.Foreground, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
                         Text("Connected to MyAnimeList", color = AniLifeColors.MutedForeground, fontSize = 12.sp)
                     }
-                    OutlinedButton(onClick = { scope.launch { refreshMalList() } }, enabled = !loading) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
+                    GlassButton(onClick = { scope.launch { refreshMalList() } }, enabled = !loading, leadingIcon = Icons.Rounded.Refresh) {
                         Text("Sync now")
                     }
                     TextButton(onClick = {

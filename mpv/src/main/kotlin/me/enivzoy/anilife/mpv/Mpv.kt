@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import io.github.oshai.kotlinlogging.KotlinLogging
+import me.enivzoy.anilife.core.diagnostics.MpvRole
 import me.enivzoy.anilife.core.diagnostics.ResourceTracker
 
 private val logger = KotlinLogging.logger {}
@@ -84,6 +85,7 @@ interface MpvPlayer {
 class Mpv(
     libraryPath: String? = null,
     initialOptions: List<Pair<String, String>> = defaultPlayerOptions(),
+    private val role: MpvRole = MpvRole.PLAYER,
 ) : MpvPlayer {
 
     private val library: NativeLibrary = NativeLibrary.getInstance(libraryPath ?: defaultLibraryPath())
@@ -141,7 +143,7 @@ class Mpv(
             eventThread = thread(name = "mpv-events") { eventLoop() }
         } catch (failure: Throwable) {
             runCatching { callVoid(mpvTerminateDestroy, arrayOf<Any?>(handle)) }
-            ResourceTracker.mpvDestroyed()
+            ResourceTracker.mpvDestroyed(role)
             throw failure
         }
     }
@@ -273,7 +275,7 @@ class Mpv(
         synchronized(this) {
             destroyed = true
             callVoid(mpvTerminateDestroy, arrayOf<Any?>(handle))
-            ResourceTracker.mpvDestroyed()
+            ResourceTracker.mpvDestroyed(role)
         }
         logger.debug { "mpv_terminate_destroy completed" }
     }
@@ -404,7 +406,7 @@ class Mpv(
 
     private fun eventLoop() {
         while (!stopRequested.get()) {
-            val ev: Pointer = callPointer(mpvWaitEvent, arrayOf<Any?>(handle, -1.0))
+            val ev = callPointer(mpvWaitEvent, arrayOf<Any?>(handle, -1.0)) ?: break
             val eventId: Int = ev.getInt(0)
             when (eventId) {
                 MPV_EVENT_SHUTDOWN -> {
@@ -495,12 +497,16 @@ class Mpv(
     private fun runCommand(value: String) {
         if (destroyed) return
         val code = callInt(mpvCommandString, arrayOf<Any?>(handle, cstr(value)))
-        if (code != MPV_ERROR_NONE) logger.error { "mpv command failed code=$code ${errorString(code)}" }
+        if (code != MPV_ERROR_NONE) {
+            // Command arguments can contain signed stream URLs, headers or local paths.
+            val name = value.substringBefore(' ').takeIf { it.matches(Regex("[a-z-]{1,32}")) } ?: "unknown"
+            logger.error { "mpv command failed code=$code command=$name ${errorString(code)}" }
+        }
         check(code == MPV_ERROR_NONE) { "mpv command failed: ${errorString(code)}" }
     }
 
     private fun errorString(code: Int): String {
-        val ptr: Pointer = callPointer(mpvErrorString, arrayOf<Any?>(code))
+        val ptr = callPointer(mpvErrorString, arrayOf<Any?>(code))
         return ptr?.getString(0, "UTF-8") ?: "unknown error ($code)"
     }
 
@@ -510,8 +516,8 @@ class Mpv(
     @Suppress("UNCHECKED_CAST")
     private fun callLong(fn: Function, args: Array<Any?>): Long = fn.invokeLong(args)
 
-    @Suppress("UNCHECKED_CAST")
-    private fun callPointer(fn: Function, args: Array<Any?>): Pointer = fn.invokePointer(args)
+    // mpv_get_property_string returns NULL for unavailable stats, including during startup.
+    private fun callPointer(fn: Function, args: Array<Any?>): Pointer? = fn.invokePointer(args)
 
     private fun callVoid(fn: Function, args: Array<Any?>) = fn.invokeVoid(args)
 
@@ -528,7 +534,7 @@ class Mpv(
     private fun createHandle(): Pointer {
         val handle: Pointer? = callPointer(mpvCreate, arrayOfNulls<Any?>(0))
         check(handle != null && handle != Pointer.NULL) { "mpv_create returned null" }
-        ResourceTracker.mpvCreated()
+        ResourceTracker.mpvCreated(role)
         logger.debug { "mpv_create returned handle=$handle" }
         return handle
     }
@@ -537,6 +543,14 @@ class Mpv(
         fun defaultLibraryPath(): String? {
             System.getProperty("AniLife.mpv.library")?.takeIf(String::isNotBlank)?.let { return it }
             System.getenv("ANILIFE_MPV_LIBRARY")?.takeIf(String::isNotBlank)?.let { return it }
+            val os = System.getProperty("os.name")
+            if (os.equals("Linux", true)) {
+                val roots = listOf(
+                    File(System.getProperty("user.home"), ".anilife/runtime/mpv").absolutePath,
+                    "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib",
+                )
+                return roots.map { File(it, "libmpv.so.2") }.firstOrNull(File::isFile)?.absolutePath
+            }
             val candidates = mutableListOf<String>()
             val codeSource = Mpv::class.java.protectionDomain?.codeSource
             val sourcePath = codeSource?.location?.toString()
@@ -546,9 +560,9 @@ class Mpv(
             }
             candidates.add(System.getProperty("user.dir") ?: ".")
             candidates.add(System.getProperty("user.home") ?: ".")
-            candidates.addAll(listOf("/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib"))
+            val names = if (os.startsWith("Windows", true)) listOf("libmpv-2.dll") else listOf("libmpv.dylib", "libmpv.so.2")
             for (dir in candidates) {
-                for (name in listOf("libmpv-2.dll", "libmpv.so.2", "libmpv.dylib")) {
+                for (name in names) {
                     val file = File(dir, name)
                     if (file.exists()) return file.absolutePath
                 }

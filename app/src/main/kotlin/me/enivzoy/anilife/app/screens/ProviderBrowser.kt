@@ -141,6 +141,7 @@ internal fun ProviderBrowser(
 					selectedItem.reason?.takeIf { it.isNotBlank() }?.let { Text(it, color = AniLifeColors.MutedForeground, fontSize = 12.sp) }
 					Text(uiText(UiText.PROVIDER_READY_HELP), color = AniLifeColors.MutedForeground, fontSize = 11.sp)
 				}
+				ProviderHealthCard(selectedItem.module.name)
 				InspectorSectionTitle(uiText(UiText.PROVIDER_MANAGE))
 				if (confirming) {
 					Text(uiText(UiText.PROVIDER_REMOVE_CONFIRM), color = AniLifeColors.Foreground, fontSize = 12.sp)

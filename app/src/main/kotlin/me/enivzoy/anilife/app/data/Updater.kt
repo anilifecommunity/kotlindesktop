@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -33,6 +34,8 @@ import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
@@ -52,6 +55,8 @@ private const val DEFAULT_MANIFEST_URL =
 private const val FALLBACK_MANIFEST_URL =
     "https://api.github.com/repos/anilifecommunity/kotlindesktop/releases/latest"
 
+internal const val LINUX_APPIMAGE = "AniLife-x86_64.AppImage"
+private val sha256Pattern = Regex("[0-9A-Fa-f]{64}")
 private const val PROGRESS_STEP_PERCENT = 25L
 private const val PROGRESS_STEP_BYTES = 10L * 1024L * 1024L
 private const val DOWNLOAD_BUFFER_BYTES = 1024 * 1024
@@ -197,6 +202,128 @@ private fun rateLimitMessage(reset: String?): String {
     }
 }
 
+/**
+ * Stage beside the original so an atomic rename never crosses filesystems. Keep the old inode
+ * accessible while it is mounted and until the replacement has survived the startup check.
+ */
+internal class AppImageInstall private constructor(
+    private val target: Path,
+    private val staging: Path,
+) : AutoCloseable {
+    val destination: Path = staging.resolve(LINUX_APPIMAGE)
+    private val previous = staging.resolve("previous.AppImage")
+    private var handedOff = false
+
+    fun install(launch: (Path, Path) -> Unit = ::restartAppImage) {
+        if (!isAppImage(destination) || Files.isSymbolicLink(target) || !Files.isSameFile(target, previous)) {
+            throw UpdateException("The AppImage has changed or is invalid. Restart AniLife and check for updates again.")
+        }
+        Files.setPosixFilePermissions(destination, Files.getPosixFilePermissions(previous) + PosixFilePermission.OWNER_EXECUTE)
+        if (!Files.isExecutable(destination)) {
+            throw UpdateException("Move AniLife to a folder that allows running executable files and try again.")
+        }
+        Files.move(destination, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        handedOff = true
+        try {
+            launch(target, previous)
+        } catch (failure: Exception) {
+            // If rollback itself fails, leave the backup available for manual recovery.
+            Files.move(previous, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            handedOff = false
+            throw failure
+        }
+    }
+
+    override fun close() {
+        if (!handedOff) {
+            try {
+                Files.deleteIfExists(destination)
+                Files.deleteIfExists(previous)
+                Files.deleteIfExists(staging)
+            } catch (failure: IOException) {
+                logger.warn { "AppImage staging cleanup failed: ${failure.javaClass.simpleName}" }
+            }
+        }
+    }
+
+    companion object {
+        fun prepare(
+            image: String? = System.getenv("APPIMAGE"),
+            appDir: String? = System.getenv("APPDIR"),
+            launcher: String? = System.getProperty("jpackage.app-path")
+                ?: ProcessHandle.current().info().command().orElse(null),
+        ): AppImageInstall {
+            val unsupported = "Open AniLife from the Linux AppImage to update it, or use your package manager."
+            val readOnly = "Move the AniLife AppImage to a writable folder in your home directory and try again."
+            if (image.isNullOrBlank() || appDir.isNullOrBlank() || launcher.isNullOrBlank()) {
+                throw UpdateException(unsupported)
+            }
+            val target = Path.of(image)
+            val mount = Path.of(appDir)
+            if (!target.isAbsolute || !mount.isAbsolute || mount.parent == null ||
+                !Path.of(launcher).normalize().startsWith(mount.normalize()) || !isAppImage(target)
+            ) throw UpdateException(unsupported)
+            if (!Files.isWritable(target.parent) || !Files.isWritable(target)) throw UpdateException(readOnly)
+            try {
+                val stage = AppImageInstall(target, Files.createTempDirectory(target.parent, ".anilife-update-"))
+                try {
+                    Files.createLink(stage.previous, target)
+                    return stage
+                } catch (failure: Exception) {
+                    stage.close()
+                    throw failure
+                }
+            } catch (_: IOException) {
+                throw UpdateException(readOnly)
+            } catch (_: UnsupportedOperationException) {
+                throw UpdateException(readOnly)
+            }
+        }
+
+        private fun isAppImage(path: Path): Boolean {
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return false
+            val header = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(20) }
+            // Type 2 AppImage, little-endian ELF64 for x86_64.
+            return header.size == 20 && header.copyOfRange(0, 6).contentEquals(byteArrayOf(127, 69, 76, 70, 2, 1)) &&
+                header.copyOfRange(8, 11).contentEquals(byteArrayOf(65, 73, 2)) &&
+                header[18].toInt() == 62 && header[19].toInt() == 0
+        }
+    }
+}
+
+// Do not interpolate paths into shell source. Wait for the old instance to release its lock.
+// If the new runtime exits early with an error, restore the previous AppImage before relaunching.
+internal val appImageRestartScript = """
+    while kill -0 "$1" 2>/dev/null; do sleep 1; done
+    "$2" &
+    child=$!
+    sleep 8
+    if ! kill -0 "${'$'}child" 2>/dev/null && ! wait "${'$'}child"; then
+        mv -f -- "$3" "$2" || exit 1
+        rmdir -- "$4"
+        exec "$2"
+    fi
+    rm -f -- "$3"
+    rmdir -- "$4"
+""".trimIndent()
+
+private fun restartAppImage(target: Path, previous: Path) {
+    val helper = ProcessBuilder(
+        "/bin/sh", "-c", appImageRestartScript, "anilife-restart",
+        ProcessHandle.current().pid().toString(), target.toString(), previous.toString(), previous.parent.toString(),
+    ).directory(target.parent.toFile())
+        .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+        .redirectError(ProcessBuilder.Redirect.DISCARD)
+    // Do not keep the old mount alive or load its shared objects into the replacement.
+    helper.environment().apply {
+        remove("APPDIR")
+        remove("APPIMAGE")
+        remove("ARGV0")
+        remove("LD_LIBRARY_PATH")
+    }
+    helper.start()
+}
+
 class Updater(
     private val http: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(15))
@@ -225,8 +352,9 @@ class Updater(
     suspend fun check(
         currentVersion: String,
         updateChannel: UpdateChannel = UpdateChannel.RELEASE,
+        skippedVersion: String? = null,
     ): Update? = withContext(Dispatchers.IO) {
-        val update = fetchUpdate(currentVersion, updateChannel)
+        val update = fetchUpdate(currentVersion, updateChannel)?.takeUnless { it.version == skippedVersion }
         mutableUpdate.value = update
         update
     }
@@ -239,6 +367,13 @@ class Updater(
         update: Update,
         destination: Path,
         onProgress: (Long, Long?) -> Unit = { _, _ -> },
+    ): Boolean = download(update, destination, { currentCoroutineContext().ensureActive() }, onProgress)
+
+    internal suspend fun download(
+        update: Update,
+        destination: Path,
+        checkpoint: suspend () -> Unit,
+        onProgress: (Long, Long?) -> Unit,
     ): Boolean = withContext(Dispatchers.IO) {
         logger.info { "download start version=${update.version} url=${redactForLog(update.url)}" }
         val uri = httpUri(update.url)
@@ -262,7 +397,8 @@ class Updater(
         val started = System.nanoTime()
         val total = update.sizeBytes.takeIf { it > 0L }
         try {
-            val copied = fetchToFile(uri, temporary, total, onProgress)
+            val copied = fetchToFile(uri, temporary, total, checkpoint, onProgress)
+            checkpoint()
             if (total != null && copied != total) {
                 logger.error { "size verification failed expected=$total actual=$copied" }
                 throw SizeMismatchException(total, copied)
@@ -270,12 +406,13 @@ class Updater(
             if (update.sha256.isBlank()) {
                 throw UpdateException("refusing to install version ${update.version} without a sha256 digest")
             }
-            val actual = sha256(temporary)
+            val actual = sha256(temporary, checkpoint)
             logger.info { "sha256 expected=${update.sha256} actual=$actual" }
             if (!actual.equals(update.sha256, ignoreCase = true)) {
                 logger.error { "sha256 mismatch expected=${update.sha256} actual=$actual" }
                 throw ChecksumException(update.sha256, actual)
             }
+            checkpoint()
             try {
                 Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {
@@ -284,6 +421,10 @@ class Updater(
             val durationMs = (System.nanoTime() - started) / 1_000_000
             logger.info { "download complete version=${update.version} bytes=$copied durationMs=$durationMs" }
             true
+        } catch (failure: IOException) {
+            // JDK HttpClient reports an interrupted response read as IOException.
+            currentCoroutineContext().ensureActive()
+            throw failure
         } finally {
             runCatching { Files.deleteIfExists(temporary) }
         }
@@ -293,24 +434,27 @@ class Updater(
         uri: URI,
         target: Path,
         total: Long?,
+        checkpoint: suspend () -> Unit,
         onProgress: (Long, Long?) -> Unit,
     ): Long {
         if (total != null && total >= PARALLEL_MIN_BYTES) {
-            val attempt = runCatching { fetchSegmented(uri, target, total, onProgress) }
+            val attempt = runCatching { fetchSegmented(uri, target, total, checkpoint, onProgress) }
             attempt.getOrNull()?.let { return it }
             val failure = attempt.exceptionOrNull()
+            if (failure is CancellationException) throw failure
             currentCoroutineContext().ensureActive()
             logger.warn {
                 "segmented download failed ${failure?.let { it::class.java.simpleName }}; using a single stream"
             }
         }
-        return fetchStreamed(uri, target, total, onProgress)
+        return fetchStreamed(uri, target, total, checkpoint, onProgress)
     }
 
-    private fun fetchStreamed(
+    private suspend fun fetchStreamed(
         uri: URI,
         target: Path,
         total: Long?,
+        checkpoint: suspend () -> Unit,
         onProgress: (Long, Long?) -> Unit,
     ): Long {
         val request = HttpRequest.newBuilder(uri)
@@ -320,11 +464,13 @@ class Updater(
             .header("Accept-Encoding", "identity")
             .GET()
             .build()
+        checkpoint()
         val lease = ResourceTracker.networkOpened(uri.host)
         val response = try {
-            http.send(request, HttpResponse.BodyHandlers.ofInputStream())
+            runInterruptible { http.send(request, HttpResponse.BodyHandlers.ofInputStream()) }
         } catch (failure: Throwable) {
             lease.close()
+            currentCoroutineContext().ensureActive()
             logger.error {
                 "download request failed ${failure::class.java.simpleName}: ${redactForLog(failure.message.orEmpty())}"
             }
@@ -346,8 +492,10 @@ class Updater(
                 Files.newOutputStream(target, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING).use { output ->
                     val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                     while (true) {
-                        val read = input.read(buffer)
+                        checkpoint()
+                        val read = runInterruptible { input.read(buffer) }
                         if (read < 0) break
+                        checkpoint()
                         output.write(buffer, 0, read)
                         copied += read
                         val now = System.currentTimeMillis()
@@ -382,6 +530,7 @@ class Updater(
         uri: URI,
         target: Path,
         total: Long,
+        checkpoint: suspend () -> Unit,
         onProgress: (Long, Long?) -> Unit,
     ): Long = coroutineScope {
         val segments = minOf(PARALLEL_SEGMENTS.toLong(), total / MIN_SEGMENT_BYTES)
@@ -417,16 +566,19 @@ class Updater(
                         .header("Range", "bytes=$start-$end")
                         .GET()
                         .build()
+                    checkpoint()
                     ResourceTracker.networkOpened(uri.host).use { lease ->
-                        val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
+                        val response = runInterruptible { http.send(request, HttpResponse.BodyHandlers.ofInputStream()) }
                         lease.track(response.body()).use { input ->
                             if (response.statusCode() != 206) throw RangeUnsupportedException()
                             val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
                             var position = start
                             var received = 0L
                             while (true) {
-                                val read = input.read(buffer)
+                                checkpoint()
+                                val read = runInterruptible { input.read(buffer) }
                                 if (read < 0) break
+                                checkpoint()
                                 val bytes = ByteBuffer.wrap(buffer, 0, read)
                                 while (bytes.hasRemaining()) {
                                     val wrote = channel.write(bytes, position)
@@ -447,11 +599,12 @@ class Updater(
         copied.get()
     }
 
-    private fun sha256(file: Path): String {
+    private suspend fun sha256(file: Path, checkpoint: suspend () -> Unit): String {
         val digest = MessageDigest.getInstance("SHA-256")
         Files.newInputStream(file).use { input ->
             val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
             while (true) {
+                checkpoint()
                 val read = input.read(buffer)
                 if (read < 0) break
                 digest.update(buffer, 0, read)
@@ -549,9 +702,9 @@ class Updater(
                 }
                 successfulResponses++
                 val update = if (url == releasesUrl) {
-                    parseReleaseList(response.body(), currentVersion, currentPlatform(), updateChannel, portableInstall)
+                    parseReleaseList(response.body(), currentVersion, currentUpdatePlatform(), updateChannel, portableInstall)
                 } else {
-                    parseUpdateManifest(response.body(), currentVersion, currentPlatform(), updateChannel, portable = portableInstall)
+                    parseUpdateManifest(response.body(), currentVersion, currentUpdatePlatform(), updateChannel, portable = portableInstall)
                 }
                 if (update != null) return update
                 logger.info { "manifest returned no compatible update url=$safeUrl" }
@@ -580,7 +733,7 @@ class Updater(
         }
         val pages = fetchCandidateReleasePages()
         logger.info { "candidate release pages fetched=${pages.size}" }
-        return parseCandidateReleases(pages, currentVersion, currentPlatform(), portableInstall)
+        return parseCandidateReleases(pages, currentVersion, currentUpdatePlatform(), portableInstall)
     }
 
     private suspend fun fetchCandidateReleasePages(): List<String> {
@@ -646,7 +799,7 @@ class Updater(
     }
 
     companion object {
-        const val FALLBACK_VERSION = "1.0.0"
+        const val FALLBACK_VERSION = "1.2.1-TESTING"
         const val UPDATES_DIRECTORY = "updates"
         const val RELEASES_URL =
             "https://api.github.com/repos/anilifecommunity/kotlindesktop/releases?per_page=30"
@@ -814,6 +967,28 @@ internal fun parseUpdateManifest(
         val url = assetUrl(this) ?: return true
         return urlMatchesReleaseTag(url, tagName)
     }
+
+    // Linux releases carry the version in the release tag and a stable, architecture-specific
+    // filename. The manifest may also carry the Windows URL, size and hash at the root.
+    if (platform == "linux") {
+        for (asset in assets) {
+            if (asset.string("platform")?.equals("linux", ignoreCase = true) == false) continue
+            if (asset.string("name") != LINUX_APPIMAGE) continue
+            val url = assetUrl(asset) ?: continue
+            if (!isDownloadableUrl(url) || !urlMatchesReleaseTag(url, tagName) ||
+                httpUri(url)?.path?.substringAfterLast('/') != LINUX_APPIMAGE
+            ) continue
+            val sha = asset.string("sha256") ?: asset.string("digest")?.removePrefix("sha256:") ?: continue
+            val size = asset.long("sizeBytes") ?: asset.long("size") ?: continue
+            if (size <= 0 || !sha256Pattern.matches(sha)) continue
+            return Update(
+                version, root.string("releaseNotes") ?: root.string("changelog") ?: root.string("body") ?: "",
+                url, size, sha, root.long("releasedAt") ?: root.publishedAtEpochSeconds() ?: 0L,
+            )
+        }
+        return null
+    }
+    if (platform != "windows") return null
 
     val platformAsset = assets.firstOrNull {
         val name = it.string("name").orEmpty()
@@ -1122,10 +1297,13 @@ private fun urlMatchesReleaseTag(url: String, tag: String?): Boolean {
     return segment.isNotEmpty() && segment == tag
 }
 
-private fun currentPlatform(): String = when {
-    System.getProperty("os.name").orEmpty().contains("windows", ignoreCase = true) -> "windows"
-    System.getProperty("os.name").orEmpty().contains("mac", ignoreCase = true) -> "macos"
-    else -> "linux"
+internal fun currentUpdatePlatform(
+    os: String = System.getProperty("os.name").orEmpty(),
+    arch: String = System.getProperty("os.arch").orEmpty(),
+): String = when {
+    os.startsWith("Windows", ignoreCase = true) -> "windows"
+    os.equals("Linux", ignoreCase = true) && arch.lowercase() in setOf("amd64", "x86_64") -> "linux"
+    else -> "unsupported"
 }
 
 private fun acceptHeaderFor(uri: URI): String =

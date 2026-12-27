@@ -16,6 +16,7 @@ object DiagnosticLogging {
 	/** Applies the saved preference plus the experimental-feature safety policy. */
 	fun syncWith(settings: AppSettings) {
 		enabled = settings.effectiveDiagnosticsEnabled
+		if (!enabled) RuntimeDiagnostics.clear()
 	}
 
 	/** Local-only session context: no account data, tokens, headers or paths. */
@@ -30,6 +31,7 @@ object DiagnosticLogging {
 
 	fun suppressForSession() {
 		suppressedForSession = true
+		RuntimeDiagnostics.clear()
 		me.enivzoy.anilife.core.diagnostics.ActionBreadcrumbs.suppressForSession()
 		me.enivzoy.anilife.core.diagnostics.MemoryProfiler.stop()
 	}

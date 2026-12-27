@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +18,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,11 +51,13 @@ private val PipDragHandleHeight = 32.dp
 @Composable
 internal fun PipPlayerWindow(
     videoSurface: @Composable (Modifier) -> Unit,
-    isPlaying: Boolean,
+    isPlaying: () -> Boolean,
     onTogglePause: () -> Unit,
     onSeek: (Double) -> Unit,
     onClose: () -> Unit,
     onPreviewKeyEvent: (KeyEvent, Boolean) -> Boolean,
+    onReady: (Boolean) -> Unit,
+    feedback: @Composable () -> String? = { null },
 ) {
     var showControls by remember { mutableStateOf(false) }
     val state = rememberWindowState(
@@ -72,6 +76,10 @@ internal fun PipPlayerWindow(
         resizable = true,
         transparent = true,
     ) {
+        DisposableEffect(window) {
+            onReady(true)
+            onDispose { onReady(false) }
+        }
         LaunchedEffect(Unit) {
             window.toFront()
             window.requestFocus()
@@ -94,28 +102,44 @@ internal fun PipPlayerWindow(
                 ) {
                     Box(Modifier.fillMaxSize())
                 }
-                AnimatedVisibility(
-                    visible = showControls,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
-                    enter = fadeIn(appTween(150)),
-                    exit = fadeOut(appTween(200)),
-                ) {
-                    Row(
-                        Modifier.background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PipIconButton(Icons.Default.Replay10, "Seek back 10 seconds") { onSeek(-10.0) }
-                        PipIconButton(
-                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            if (isPlaying) "Pause" else "Play",
-                            onTogglePause,
-                        )
-                        PipIconButton(Icons.Default.Forward10, "Seek forward 10 seconds") { onSeek(10.0) }
-                        PipIconButton(Icons.Default.Close, "Close picture in picture", onClose)
-                    }
-                }
+                PipPlaybackOverlay(showControls, isPlaying, feedback, onTogglePause, onSeek, onClose)
             }
+        }
+    }
+}
+
+@Composable
+internal fun BoxScope.PipPlaybackOverlay(
+    showControls: Boolean,
+    isPlaying: () -> Boolean,
+    feedback: @Composable () -> String?,
+    onTogglePause: () -> Unit,
+    onSeek: (Double) -> Unit,
+    onClose: () -> Unit,
+) {
+    // The main frame can stop receiving draws while hidden. Subscribe here so
+    // mpv events, keyboard shortcuts and clicks update the same transport icon.
+    feedback()?.let { PlayerFeedback(it, Modifier.align(Alignment.Center)) }
+    AnimatedVisibility(
+        visible = showControls,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+        enter = fadeIn(appTween(150)),
+        exit = fadeOut(appTween(200)),
+    ) {
+        val playing = isPlaying()
+        Row(
+            Modifier.background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PipIconButton(Icons.Default.Replay10, "Seek back 10 seconds") { onSeek(-10.0) }
+            PipIconButton(
+                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                if (playing) "Pause" else "Play",
+                onTogglePause,
+            )
+            PipIconButton(Icons.Default.Forward10, "Seek forward 10 seconds") { onSeek(10.0) }
+            PipIconButton(Icons.Default.Close, "Close picture in picture", onClose)
         }
     }
 }

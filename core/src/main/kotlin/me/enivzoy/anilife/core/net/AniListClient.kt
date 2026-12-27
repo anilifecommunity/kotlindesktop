@@ -3,6 +3,8 @@
 import me.enivzoy.anilife.core.model.AiringEntry
 import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.AnimeDetail
+import me.enivzoy.anilife.core.model.BrowseCriteria
+import me.enivzoy.anilife.core.model.Episode
 import me.enivzoy.anilife.core.model.Home
 import me.enivzoy.anilife.core.model.HomeCategory
 import me.enivzoy.anilife.core.model.HomeRowPage
@@ -46,11 +48,32 @@ private const val NEWEST_AIRED_BUFFER_SECONDS = 15 * 60L
 private const val HOME_BUCKET_SECONDS = 15 * 60L
 private val EPISODE_TITLE_PATTERN = Regex("""(?:episode|ep\.?)\s*#?\s*(\d+)\s*[:\--.]?\s*(.*)""", RegexOption.IGNORE_CASE)
 
+// Streaming entries can be in reverse order, span seasons, or include specials.
+// Only accept explicit whole episode numbers for this season, never a list index.
+private val STREAMING_EPISODE = Regex("""(?:episode|ep\.?)\s*#?\s*(\d+)(?:\s*[:–—-]\s*(.*))?""", RegexOption.IGNORE_CASE)
+
+private fun streamingMetadata(media: JsonObject, count: Int?): Map<Int, Episode> {
+    val entries = media["streamingEpisodes"] as? JsonArray ?: return emptyMap()
+    val rows = entries.mapNotNull { item ->
+        val row = item as? JsonObject ?: return@mapNotNull null
+        val label = (row["title"] as? JsonPrimitive)?.contentOrNull?.trim() ?: return@mapNotNull null
+        val match = STREAMING_EPISODE.matchEntire(label) ?: return@mapNotNull null
+        val number = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
+        if (number <= 0 || (count != null && number > count)) return@mapNotNull null
+        val image = (row["thumbnail"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { url ->
+            val uri = runCatching { URI(url) }.getOrNull()
+            uri != null && uri.scheme.equals("https", true) && uri.host != null && uri.userInfo == null
+        }
+        Episode(number, title = match.groupValues[2].trim().ifBlank { null }, thumbnail = image)
+    }
+    return rows.groupBy(Episode::number).filterValues { it.size == 1 }.mapValues { it.value.single() }
+}
+
 /** AniList caps a page at 50 items, which is also the most a by-id lookup can carry. */
 const val MAX_LOOKUP_BATCH = 50
 
  
-private const val CARD_FIELDS = """
+internal const val CARD_FIELDS = """
   id idMal isAdult format status episodes averageScore season seasonYear genres
   title { romaji english native userPreferred }
   coverImage { extraLarge large color }
@@ -228,6 +251,27 @@ class AniListClient(
         return HomeRowPage(cards, hasMore)
     }
 
+    suspend fun browseTags(showAdult: Boolean, hideSpoilers: Boolean): List<String> = withContext(Dispatchers.Default) {
+        val data = execute(
+            "query { MediaTagCollection { name isAdult isGeneralSpoiler } }",
+            maxAgeSeconds = 86_400,
+        )
+        val tags = data["MediaTagCollection"] as? JsonArray ?: throw AniListException("Missing AniList tags")
+        tags.mapNotNull { entry ->
+            val tag = entry as? JsonObject ?: return@mapNotNull null
+            if (!showAdult && tag.bool("isAdult") != false) return@mapNotNull null
+            if (hideSpoilers && tag.bool("isGeneralSpoiler") != false) return@mapNotNull null
+            tag.string("name")?.trim()?.takeIf { it.isNotEmpty() }
+        }.distinct().sortedWith(String.CASE_INSENSITIVE_ORDER)
+    }
+
+    suspend fun browse(query: String, criteria: BrowseCriteria, page: Int, showAdult: Boolean = false): SearchPage =
+        withContext(Dispatchers.Default) {
+            val request = BrowseRequest(query.trim(), criteria, page, showAdult, clock())
+            val data = execute(request.query, request.variables, maxAgeSeconds = 300)
+            request.parse(data, titleLanguage) { it.allowed(showAdult) }
+        }
+
     suspend fun search(
         query: String,
         genre: String? = null,
@@ -282,6 +326,7 @@ class AniListClient(
               Media(id: ${'$'}id, type: ANIME) {
                 $CARD_FIELDS
                 idMal duration source synonyms description(asHtml: false)
+                streamingEpisodes { title thumbnail }
                 title { native }
                 startDate { year month day }
                 endDate { year month day }
@@ -362,9 +407,7 @@ class AniListClient(
             }
             .orEmpty()
 
-        val tags = media["tags"].asArray()
-            ?.mapNotNull { (it as? JsonObject)?.string("name") }
-            .orEmpty()
+        val tags = media["tags"].asArray().orEmpty().filterIsInstance<JsonObject>()
 
         val trailer = (media["trailer"] as? JsonObject)?.let { t ->
             val site = t.string("site") ?: return@let null
@@ -374,6 +417,7 @@ class AniListClient(
 
         return AnimeDetail(
             id = card.id,
+            streamingEpisodes = streamingMetadata(media, card.episodes),
             malId = media.long("idMal"),
             titleNative = title?.string("native"),
             synonyms = media["synonyms"].asArray()?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty(),
@@ -391,7 +435,8 @@ class AniListClient(
             }.filter { it.isNotBlank() && it != "Untitled" }.distinct(),
             recommendations = recommendations,
             characters = characters,
-            tags = tags,
+            tags = tags.mapNotNull { it.string("name") },
+            spoilerTags = tags.filter { it.bool("isMediaSpoiler") == true }.mapNotNull { it.string("name") }.toSet(),
             logo = null,
             title = card.title,
             titleRomaji = card.titleRomaji,
@@ -718,6 +763,7 @@ internal fun parseCard(json: JsonObject, titleLanguage: String = "english"): Ani
             .asArray()
             ?.mapNotNull { (it as? JsonObject)?.string("name") }
             .orEmpty(),
+        description = json.string("description")?.let { plainDescription(it, limit = 400) },
     )
 }
 

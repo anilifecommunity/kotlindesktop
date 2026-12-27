@@ -207,6 +207,18 @@ class AniListAndAniSkipEdgeCaseTest {
                       "id": 10,
                       "idMal": 100,
                       "title": {"english": "Main Show"},
+                      "episodes": 12,
+                      "streamingEpisodes": [
+                        {"title":"Episode 13 - Different season","thumbnail":"https://images.test/13"},
+                        {"title":"Episode 3.5 - Special","thumbnail":"https://images.test/extra"},
+                        {"title":"Episode 3","thumbnail":"file:///example.jpg"},
+                        {"title":"Episode 2 - Second","thumbnail":"https://images.test/2"},
+                        {"title":"Episode 1 - First","thumbnail":"https://images.test/1"},
+                        {"title":"Episode 4 - Ambiguous"},
+                        {"title":"Episode 4 - Another"},
+                        {"title":"Trailer","thumbnail":"https://images.test/trailer"}
+                      ],
+                      "tags": [{"name":"Comedy","isMediaSpoiler":false},{"name":"Twist","isMediaSpoiler":true},{"name":"Drama"}],
                       "description": "Line 1<br>Line 2",
                       "startDate": {"year": 2026, "month": 4, "day": 5},
                       "endDate": {"year": 2026, "month": 9},
@@ -247,6 +259,12 @@ class AniListAndAniSkipEdgeCaseTest {
             val detail = client.detail(10)
 
             assertEquals("2026-04-05", detail.startDate)
+            assertEquals(setOf(1, 2, 3), detail.streamingEpisodes.keys)
+            assertEquals("Second", detail.streamingEpisodes[2]?.title)
+            assertEquals("https://images.test/1", detail.streamingEpisodes[1]?.thumbnail)
+            assertEquals(null, detail.streamingEpisodes[3]?.thumbnail)
+            assertEquals(listOf("Comedy", "Twist", "Drama"), detail.tags)
+            assertEquals(setOf("Twist"), detail.spoilerTags)
             assertEquals("2026-09", detail.endDate)
             assertEquals("Line 1\nLine 2", detail.description)
             assertEquals(listOf("Madhouse"), detail.studios)

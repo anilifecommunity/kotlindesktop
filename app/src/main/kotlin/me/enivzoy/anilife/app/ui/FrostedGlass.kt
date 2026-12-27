@@ -4,16 +4,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
@@ -23,6 +19,7 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import com.kashif_e.backdrop.Backdrop
 import com.kashif_e.backdrop.drawBackdrop
@@ -69,21 +66,22 @@ internal fun Modifier.frostedSurface(
     // the callbacks so changing a value invalidates the current layer immediately.
     val opacity by rememberUpdatedState(0.10f + alpha.coerceIn(0f, 1f) * (0.95f - 0.60f * appearance.glassTransparency))
     val blurIntensity by rememberUpdatedState(appearance.glassBlurIntensity)
-    val rim = remember(accent) {
-        val edge = accent ?: Color.White
+    val highlight = lerp(AniLifeColors.Foreground, AniLifeColors.Primary, .22f)
+    val rim = remember(accent, highlight) {
+        val edge = accent ?: highlight
         Brush.verticalGradient(
-            0f to edge.copy(alpha = if (accent == null) 0.24f else 0.48f),
-            1f to edge.copy(alpha = if (accent == null) 0.09f else 0.20f),
+            0f to edge.copy(alpha = if (accent == null) 0.19f else 0.44f),
+            1f to edge.copy(alpha = if (accent == null) 0.07f else 0.18f),
         )
     }
-    if (backdrop == null || !PlatformCapabilities.supportsBlur) {
+    if (appearance.performanceMode || backdrop == null || !PlatformCapabilities.supportsBlur) {
         return background(base.copy(alpha = 0.94f), shape)
-            .background((accent ?: Color.White).copy(alpha = if (accent == null) 0.08f else 0.22f), shape)
+            .background((accent ?: highlight).copy(alpha = if (accent == null) 0.055f else 0.22f), shape)
             .border(1.dp, rim, shape)
     }
     val grain = remember { ShaderBrush(frostGrain) }
-    val wash = remember {
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.095f), Color.White.copy(alpha = 0.035f)))
+    val wash = remember(highlight) {
+        Brush.verticalGradient(listOf(highlight.copy(alpha = 0.065f), highlight.copy(alpha = 0.018f)))
     }
     val response by frostedTransition(interaction)
     return drawBackdrop(
@@ -103,31 +101,7 @@ internal fun Modifier.frostedSurface(
             drawRect(wash)
             if (accent != null) drawRect(accent.copy(alpha = 0.22f))
             drawRect(grain, alpha = 0.025f)
-            if (response > 0f) drawRect(Color.White.copy(alpha = response * 0.12f))
+            if (response > 0f) drawRect(highlight.copy(alpha = response * 0.12f))
         },
     ).border(1.dp, rim, shape)
-}
-
-@Composable
-internal fun FrostedWallpaper() {
-    Box(Modifier.fillMaxSize().drawWithCache {
-        val base = AniLifeColors.Background
-        val radius = size.minDimension.coerceAtLeast(1f)
-        fun haze(color: Color, strength: Float, x: Float, y: Float, scale: Float) = Brush.radialGradient(
-            colors = listOf(color.copy(alpha = strength), color.copy(alpha = 0f)),
-            center = Offset(size.width * x, size.height * y),
-            radius = radius * scale,
-        )
-        val mint = haze(AniLifeColors.Primary, 0.23f, 0.14f, -0.08f, 0.72f)
-        val ice = haze(Color(0xFF569ED1), 0.38f, 0.06f, 0.43f, 0.63f)
-        val iris = haze(Color(0xFF8885DF), 0.32f, 0.88f, 0.20f, 0.76f)
-        val teal = haze(Color(0xFF43B6B2), 0.23f, 0.76f, 0.95f, 0.65f)
-        onDrawBehind {
-            drawRect(base)
-            drawRect(mint)
-            drawRect(ice)
-            drawRect(iris)
-            drawRect(teal)
-        }
-    })
 }

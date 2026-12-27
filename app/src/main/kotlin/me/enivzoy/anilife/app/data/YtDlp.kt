@@ -48,12 +48,24 @@ internal object YtDlp {
     } catch (_: Exception) {
         throw IOException("Could not install or update yt-dlp. Check your connection and try again.")
     }
+    suspend fun prepareLinuxRuntime() {
+        if (!linuxHost() || !linuxX64() || candidates().any { it.isFile && it.canExecute() }) return
+        try {
+            executable()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: IOException) {
+            ytDlpLogger.warn { "Initial yt-dlp setup failed. Will retry on demand." }
+        }
+    }
+
     suspend fun update(): File = executable(true)
     suspend fun installedVersion(): String? = manager.installedVersion()
 
     internal fun candidates(): List<File> {
         val name = if (System.getProperty("os.name").startsWith("Windows", true)) "yt-dlp.exe" else "yt-dlp"
         val roots = buildList {
+            if (linuxHost()) add(dependencyDirectory())
             runCatching { portableUserDataDirectory() }.getOrNull()?.let(::add)
             System.getenv("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let { add(File(it, "AniLife")) }
             System.getenv("APPDATA")?.takeIf(String::isNotBlank)?.let { add(File(it, "AniLife")) }

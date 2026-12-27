@@ -1,6 +1,7 @@
 package me.enivzoy.anilife.app.ui
 
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.BackgroundMode
 import me.enivzoy.anilife.app.ui.theme.AppearanceConfig
 import me.enivzoy.anilife.app.ui.theme.GlassStyle
 import me.enivzoy.anilife.app.ui.theme.ScrollAnimationDuration
@@ -26,6 +27,7 @@ class AppearanceConfigTest {
         val config = AppearanceConfig.from(
             AppSettings(
                 themeMode = "LIQUID_GLASS",
+                backgroundMode = BackgroundMode.SOLID,
                 smoothScrolling = false,
                 scrollbarVisibility = "HIDDEN",
                 scrollAnimationDuration = "SHORT",
@@ -38,6 +40,7 @@ class AppearanceConfigTest {
         )
 
         assertEquals(ThemeMode.LIQUID_GLASS, config.themeMode)
+        assertEquals(BackgroundMode.SOLID, config.backgroundMode)
         assertEquals(false, config.smoothScrolling)
         assertEquals(ScrollbarVisibility.HIDDEN, config.scrollbarVisibility)
         assertEquals(ScrollAnimationDuration.SHORT, config.scrollDuration)

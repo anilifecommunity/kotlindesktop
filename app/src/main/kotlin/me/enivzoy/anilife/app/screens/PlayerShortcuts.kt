@@ -56,11 +56,13 @@ internal fun handlePlayerShortcut(
     shortcuts: PlayerShortcuts,
     bindings: Map<PlayerAction, Key>,
     controlFocused: Boolean = false,
+    onHandled: (PlayerAction) -> Unit = {},
 ): Boolean {
     if (event.type != KeyEventType.KeyDown) return false
     if (controlFocused && event.key in controlNavigationKeys) return false
     if (event.isCtrlPressed || event.isMetaPressed || event.isAltPressed) return false
     val action = bindings.playerActionFor(event.key) ?: return false
     applyPlayerAction(action, shortcuts)
+    onHandled(action)
     return true
 }

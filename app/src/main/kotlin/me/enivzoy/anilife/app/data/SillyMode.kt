@@ -11,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.enivzoy.anilife.core.diagnostics.MpvRole
 import me.enivzoy.anilife.mpv.Mpv
 import me.enivzoy.anilife.mpv.Event
 import me.enivzoy.anilife.mpv.EndReason
@@ -120,7 +121,7 @@ object SillyMode {
                     downloadTrack(current, ytDlp, file, track)
                 }
                 coroutineContext.ensureActive()
-                val mpv = Mpv(initialOptions = discoPlayerOptions(track))
+                val mpv = Mpv(role = MpvRole.DISCO, initialOptions = discoPlayerOptions(track))
                 try {
                     val ended = CompletableDeferred<Event.EndFile>()
                     mpv.startEvents { event ->

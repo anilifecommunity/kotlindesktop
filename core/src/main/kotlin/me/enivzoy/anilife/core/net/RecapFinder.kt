@@ -6,7 +6,8 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import me.enivzoy.anilife.core.model.RecapVideo
 import java.io.File
 import java.io.IOException
-import java.util.Collections
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -14,33 +15,41 @@ data class RecapStream(val videoUrl: String, val audioUrl: String? = null)
 
 private val recapLogger = KotlinLogging.logger {}
 
+internal class RecapTransportFailure(message: String) : IOException(message)
+
 object RecapFinder {
-    private const val TIMEOUT_SECONDS = 30L
-    // An 80-result flat search takes noticeably longer than a single-video resolve.
-    private const val SEARCH_TIMEOUT_SECONDS = 60L
+    private const val ATTEMPT_SECONDS = 15L
     private const val MIN_DURATION_SECONDS = 1_200L
     private const val MAX_DURATION_SECONDS = 14_400L
     private val rejectedTitleParts = listOf("part 1", "part 2", "episode 1", "vol 1", "reaction", "react")
 
     suspend fun find(animeTitle: String, executable: File): List<RecapVideo> = runInterruptible(Dispatchers.IO) {
         if (!executable.isFile) throw IOException("yt-dlp is not installed. Update it from Settings > Downloads.")
-        val query = searchQuery(animeTitle)
         val command = listOf(
             executable.absolutePath,
             "--ignore-config",
-            "ytsearch25:$query",
+            searchArgument(animeTitle, windows = System.getProperty("os.name").startsWith("Windows", true)),
             "--flat-playlist",
             "--no-warnings",
             "--encoding", "utf-8",
-            "--socket-timeout", "15",
-            "--retries", "1",
+            "--socket-timeout", "6",
+            "--retries", "1", "--extractor-retries", "1",
             "--print", "%(id)s|||%(title)s|||%(channel)s|||%(duration)s|||%(thumbnail)s",
         )
-        parseRecapOutput(run(command, "search", SEARCH_TIMEOUT_SECONDS))
+        parseRecapOutput(runLookup(command, "search")).also {
+            recapLogger.info { "recap search: ${it.size} qualifying results" }
+        }
+    }
+
+    // On Windows, the embedded title quotes otherwise end the surrounding argv
+    // quotes early and yt-dlp treats each word as a separate URL. Pass one argument.
+    internal fun searchArgument(title: String, windows: Boolean): String {
+        val query = searchQuery(title)
+        return "ytsearch25:" + if (windows) query.replace("\"", "\\\"") else query
     }
 
     internal fun searchQuery(title: String): String {
-        val safeTitle = title.replace('"', ' ').replace(Regex("[\\r\\n]+"), " ").trim().take(200)
+        val safeTitle = title.replace('"', ' ').replace('\\', ' ').replace(Regex("[\\r\\n]+"), " ").trim().take(200)
         require(safeTitle.isNotBlank()) { "The series has no searchable title." }
         return "\"$safeTitle\" anime full season recap"
     }
@@ -54,11 +63,11 @@ object RecapFinder {
             "-g",
             "-f", "bestvideo[height<=1080]+bestaudio/best",
             "--no-warnings",
-            "--socket-timeout", "15",
-            "--retries", "1",
+            "--socket-timeout", "6",
+            "--retries", "1", "--extractor-retries", "1",
             "https://www.youtube.com/watch?v=$videoId",
         )
-        parseStreamUrls(run(command, "playback"))
+        parseStreamUrls(runLookup(command, "playback"))
     }
 
     internal fun parseStreamUrls(lines: List<String>): RecapStream? {
@@ -93,50 +102,81 @@ object RecapFinder {
             "http error 429" in text -> "YouTube rate limit"
             "http error 403" in text -> "access denied"
             "timed out" in text -> "network timeout"
+            "network is unreachable" in text || "network unreachable" in text || "failed to resolve" in text ||
+                "no route to host" in text || "connection refused" in text || "connection reset" in text ||
+                "address family" in text || "name resolution" in text || "getaddrinfo failed" in text ||
+                "failed to establish a new connection" in text -> "network unavailable"
             "unable to download" in text || "connection" in text || "certificate" in text -> "network or YouTube request failed"
             else -> "unclassified error"
         }
     }
 
-    private fun run(command: List<String>, operation: String, timeoutSeconds: Long = TIMEOUT_SECONDS): List<String> {
+    // On dual-stack connections with a broken IPv6 route the default search can spend
+    // almost a minute attempting connections. Keep normal address selection as a
+    // fallback for IPv6-only networks. Never replay rate limits or verification errors.
+    internal fun runLookup(
+        command: List<String>,
+        operation: String,
+        execute: (List<String>, String) -> List<String> = ::run,
+    ): List<String> {
+        val started = System.nanoTime()
+        val result = try {
+            execute(command + "--force-ipv4", operation)
+        } catch (_: RecapTransportFailure) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            recapLogger.info { "recap $operation: retrying with default network settings" }
+            execute(command, operation)
+        }
+        recapLogger.info { "recap $operation completed elapsedMs=${(System.nanoTime() - started) / 1_000_000}" }
+        return result
+    }
+
+    private fun run(command: List<String>, operation: String): List<String> {
         val process = try {
             ProcessBuilder(command).start()
         } catch (failure: IOException) {
             recapLogger.warn { "recap $operation: yt-dlp could not start" }
             throw IOException("Could not start yt-dlp.", failure)
         }
-        val output = Collections.synchronizedList(mutableListOf<String>())
-        val errors = Collections.synchronizedList(mutableListOf<String>())
-        val reader = thread(name = "recap-yt-dlp-out", isDaemon = true) {
-            process.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines -> lines.forEach(output::add) }
-        }
-        val errorReader = thread(name = "recap-yt-dlp-err", isDaemon = true) {
-            process.errorStream.bufferedReader(Charsets.UTF_8).useLines { lines -> lines.forEach(errors::add) }
+        val output = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        val pipeFailure = AtomicReference<IOException?>()
+        fun drain(pipe: InputStream, target: MutableList<String>, label: String) =
+            thread(name = "recap-yt-dlp-$label", isDaemon = true) {
+                try {
+                    pipe.bufferedReader(Charsets.UTF_8).useLines { lines -> lines.forEach(target::add) }
+                } catch (failure: IOException) {
+                    // A cancelled process can close the pipe while the worker is reading.
+                    pipeFailure.compareAndSet(null, failure)
+                }
         }
         return try {
-            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroyForcibly()
-                process.waitFor(5, TimeUnit.SECONDS)
-                reader.join()
-                errorReader.join()
+            val reader = drain(process.inputStream, output, "out")
+            val errorReader = drain(process.errorStream, errors, "err")
+            if (!process.waitFor(ATTEMPT_SECONDS, TimeUnit.SECONDS)) {
                 recapLogger.warn { "recap $operation: yt-dlp timed out" }
-                throw IOException("Recap $operation timed out. Try again.")
-            } else {
-                // The process has exited, so both pipes reach EOF. Joining without a short timeout
-                // avoids silently dropping the tail of a slow or large output stream.
-                reader.join()
-                errorReader.join()
-                val lines = synchronized(output) { output.toList() } + synchronized(errors) { errors.toList() }
-                if (process.exitValue() != 0) {
-                    val category = failureCategory(lines)
-                    recapLogger.warn { "recap $operation: yt-dlp exit=${process.exitValue()} category=$category" }
-                    throw IOException("yt-dlp failed (exit ${process.exitValue()}; $category). Check your connection or update yt-dlp from Settings > Downloads.")
-                }
-                lines
+                throw RecapTransportFailure("Recap $operation timed out. Try again.")
             }
+            // A subprocess may inherit a pipe. Never let an unbounded join stall the dialog.
+            reader.join(1_000)
+            errorReader.join(1_000)
+            if (reader.isAlive || errorReader.isAlive) throw IOException("Recap $operation output did not close.")
+            pipeFailure.get()?.let { throw IOException("Could not read recap $operation results.", it) }
+            if (process.exitValue() != 0) {
+                val category = failureCategory(output + errors)
+                recapLogger.warn { "recap $operation: yt-dlp exit=${process.exitValue()} category=$category" }
+                if (category == "network unavailable" || category == "network timeout") {
+                    throw RecapTransportFailure("Recap $operation failed ($category).")
+                }
+                throw IOException("yt-dlp failed (exit ${process.exitValue()}; $category). Check your connection or update yt-dlp from Settings > Downloads.")
+            }
+            output.toList()
         } finally {
-            if (process.isAlive) process.destroyForcibly()
+            if (process.isAlive) {
+                // The Windows single-file build starts a child that owns the network requests.
+                runCatching { process.descendants().use { children -> children.forEach { it.destroyForcibly() } } }
+                process.destroyForcibly()
+            }
         }
     }
 }

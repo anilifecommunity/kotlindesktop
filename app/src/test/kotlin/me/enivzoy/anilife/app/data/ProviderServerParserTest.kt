@@ -23,6 +23,30 @@ class ProviderServerParserTest {
     }
 
     @Test
+    fun nativeWitOptionsSurviveTheProviderBoundary() {
+        val raw = server(language = java.util.Optional.of("hi"), dub = false, streams = listOf(
+            mapOf("url" to "https://media.example/demo.m3u8", "format" to "hls",
+                "quality" to java.util.Optional.of("1080p")),
+        )) + ("audio-kind" to java.util.Optional.of("dub"))
+        val source = ProviderServerParser.parse(raw, "Fixture", requestedDub = true).single()
+        assertEquals("hi", source.language)
+        assertEquals("dub", source.audioKind)
+        assertEquals("Dub", source.audio)
+        assertEquals("1080p", source.quality)
+    }
+
+    @Test
+    fun absentOrInvalidWitOptionsNeverBecomeDisplayStrings() {
+        val raw = server(language = java.util.Optional.empty<String>(), streams = listOf(
+            mapOf("url" to "https://media.example/demo.m3u8", "quality" to java.util.Optional.empty<String>()),
+        )) + ("audio-kind" to java.util.Optional.of(42))
+        val source = ProviderServerParser.parse(raw, "Fixture", requestedDub = true).single()
+        assertEquals("", source.language)
+        assertEquals(null, source.quality)
+        assertEquals(null, source.audioKind)
+    }
+
+    @Test
     fun readsTheOptionalLanguageField() {
         val sources = ProviderServerParser.parse(server(language = "es-419"), "Provider", requestedDub = true)
 
@@ -77,6 +101,15 @@ class ProviderServerParserTest {
     fun acceptsAListOfLanguagesForOlderFlavoursOfTheExtension() {
         val sources = ProviderServerParser.parse(server(language = listOf("pt-BR", "en")), "Provider", requestedDub = true)
         assertEquals("pt-BR", sources.single().language)
+        assertEquals(listOf("pt-BR", "en"), sources.single().trackLanguages)
+    }
+
+    @Test
+    fun aJapaneseFirstListKeepsTrackOrderButPrefersADubWhenRequested() {
+        val value = server(language = listOf("jpn", "hin", "tam"), dub = true)
+        val source = ProviderServerParser.parse(value, "Provider", requestedDub = true).single()
+        assertEquals(listOf("ja", "hi", "ta"), source.trackLanguages)
+        assertEquals("Hindi", source.resolvedLanguage)
     }
 
     @Test
@@ -122,6 +155,16 @@ class ProviderServerParserTest {
         )
         assertEquals(1, sources.size)
         assertEquals("https://cdn.example/real/master.m3u8", sources.single().url)
+    }
+
+    @Test
+    fun iframeResultsCannotEndTheSearchButExtensionlessMediaStillWorks() {
+        val results = ProviderServerParser.parse(server(streams = listOf(
+            mapOf("format" to " Embed ", "url" to "https://embed.example/player/123"),
+            mapOf("format" to "iframe", "url" to "https://embed.example/123"),
+            mapOf("format" to "hls", "url" to " https://cdn.example/signed?episode=1 "),
+        )), "Provider", requestedDub = true)
+        assertEquals("https://cdn.example/signed?episode=1", results.single().url)
     }
 
     @Test

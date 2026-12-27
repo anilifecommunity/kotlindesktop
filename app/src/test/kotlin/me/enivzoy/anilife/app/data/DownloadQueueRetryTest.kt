@@ -1,7 +1,12 @@
 package me.enivzoy.anilife.app.data
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.enivzoy.anilife.core.model.AnimeCard
 import java.nio.file.Path
@@ -12,6 +17,258 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DownloadQueueRetryTest {
+    @Test
+    fun fiveMinuteRateLimitSkipsAliasesAndSwitchesImmediately() = runBlocking {
+        val blocked = source("https://cdn.test/a.m3u8")
+        val alias = blocked.copy(url = "https://CDN.test/b.m3u8", server = "mirror")
+        val healthy = blocked.copy(url = "https://other.test/c.m3u8", server = "other", provider = "Other")
+        val calls = mutableListOf<String>()
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, url, _, _ ->
+            calls += url
+            if (url == blocked.url) throw SourceException(SourceFailure.RateLimited, 429, retryAfterMillis = 300_000L)
+            episode
+        })
+        repeat(2) { index ->
+            val id = queue.enqueue("Test", index + 1.0, "", "sub", Path.of("anime"), resolve = { exclusions ->
+                listOf(blocked, alias, healthy).firstOrNull(exclusions::accepts)
+            })
+            try {
+                assertEquals(DownloadStatus.Done, withTimeout(2_000) { awaitTerminal(queue, id) }.status)
+            } finally {
+                queue.cancel(id)
+            }
+        }
+        assertEquals(listOf(blocked.url, healthy.url, healthy.url), calls)
+    }
+
+    @Test
+    fun cooldownReleasesTheSlotAndRefreshesAfterDeadline() = runBlocking {
+        val calls = mutableListOf<String>()
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, url, _, _ ->
+            calls += url
+            if (url == "first") throw SourceException(SourceFailure.RateLimited, 429, retryAfterMillis = 400L)
+            episode
+        })
+        val first = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = { request ->
+            source(if (request.forceRefresh) "renewed" else "first").takeIf(request::accepts)
+        })
+        val next = queue.enqueue("Test", 2.0, "other", "sub", Path.of("anime"))
+        val waiting = withTimeout(2_000) { queue.jobs.first { rows -> rows.any { it.retryAtNanos != null } } }
+        val deadline = assertNotNull(waiting.first { it.id == first }.retryAtNanos)
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, next).status)
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, first).status)
+        assertTrue(System.nanoTime() >= deadline)
+        assertEquals(listOf("first", "other", "renewed"), calls)
+    }
+
+    @Test
+    fun cooldownCannotOverridePauseOrCancellation() = runBlocking {
+        var calls = 0
+        val queue = DownloadQueueManager(null, this, runner = { _, _, _, _ ->
+            calls++
+            throw SourceException(SourceFailure.RateLimited, 429, retryAfterMillis = 200L)
+        })
+        val id = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = {
+            source("first").takeIf(it::accepts)
+        })
+        withTimeout(2_000) { queue.jobs.first { it.single().retryAtNanos != null } }
+        queue.pause(id)
+        withTimeout(2_000) { queue.jobs.first { it.single().retryAtNanos == null } }
+        assertEquals(DownloadPause.User, queue.jobs.value.single().pauseReason)
+        queue.cancel(id)
+        assertEquals(DownloadStatus.Cancelled, queue.jobs.value.single().status)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun cancellingDuringARealCooldownReleasesTheTimer() = runBlocking {
+        var calls = 0
+        val queue = DownloadQueueManager(null, this, runner = { _, _, _, _ ->
+            calls++
+            throw SourceException(SourceFailure.RateLimited, 429, retryAfterMillis = 300_000L)
+        })
+        val id = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = {
+            source("first").takeIf(it::accepts)
+        })
+        try {
+            withTimeout(2_000) { queue.jobs.first { it.single().retryAtNanos != null } }
+        } finally {
+            queue.cancel(id)
+        }
+        assertNull(queue.jobs.value.single().retryAtNanos)
+        assertEquals(DownloadStatus.Cancelled, queue.jobs.value.single().status)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun persistentRateLimitHasBoundedRetries() = runBlocking {
+        var calls = 0
+        val queue = DownloadQueueManager(null, this, runner = { _, _, _, _ ->
+            calls++
+            throw SourceException(SourceFailure.RateLimited, 429, retryAfterMillis = 150L)
+        })
+        val id = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = {
+            source("first").takeIf(it::accepts)
+        })
+        assertEquals(DownloadStatus.Failed, awaitTerminal(queue, id).status)
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun priorityEndsOnFirstFrameEvenForACachedStream() = runBlocking {
+        val frame = CompletableDeferred<Unit>()
+        val queue = DownloadQueueManager(null, this, runner = { _, _, _, _ -> episode })
+        val hold = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { queue.prioritizePlaybackLookup(frame) }
+        val id = queue.enqueue("Test", 1.0, "video", "sub", Path.of("anime"))
+        assertEquals(DownloadStatus.Queued, queue.jobs.value.single().status)
+        frame.complete(Unit)
+        withTimeout(1_000) { hold.join() }
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, id).status)
+    }
+
+    @Test
+    fun providerDeadlineRetriesOnceWithFreshSessionAndNoDuplicateTransfers() = runBlocking {
+        val transfers = mutableListOf<String>()
+        val requests = mutableListOf<Boolean>()
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, url, _, _ ->
+            transfers += url
+            episode
+        })
+        val first = queue.enqueue("Test", 1.0, "", "dub", Path.of("anime"), resolve = { request ->
+            requests += request.forceRefresh
+            if (!request.forceRefresh) throw ProviderLookupTimeout()
+            source("fresh")
+        })
+        val second = queue.enqueue("Test", 2.0, "", "dub", Path.of("anime"), resolve = { request ->
+            requests += request.forceRefresh
+            throw ProviderLookupTimeout()
+        })
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, first).status)
+        assertEquals(DownloadStatus.Failed, awaitTerminal(queue, second).status)
+        assertEquals(listOf(false, true, false, true), requests)
+        assertEquals(listOf("fresh"), transfers)
+    }
+
+    @Test
+    fun cancellingDuringLookupBackoffCannotStartAnotherProbe() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        var calls = 0
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, _, _, _ -> episode })
+        val id = queue.enqueue("Test", 1.0, "", "dub", Path.of("anime"), resolve = {
+            calls++
+            started.complete(Unit)
+            throw ProviderLookupTimeout()
+        })
+        withTimeout(2_000) { started.await() }
+        queue.cancel(id)
+        val next = queue.enqueue("Test", 2.0, "next", "dub", Path.of("anime"))
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, next).status)
+        assertEquals(DownloadStatus.Cancelled, awaitTerminal(queue, id).status)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun stalledTransferSwitchesServersAndClearsOldProgressBeforeLookup() = runBlocking {
+        val attempts = mutableListOf<String>()
+        val lookup = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, url, _, progress ->
+            attempts += url
+            reportDownloadEngine(DownloadEngine.TurboDL)
+            if (url == "first") {
+                progress(5000L, null, null)
+                reportDownloadEngine(DownloadEngine.Recovering)
+                throw SourceException(SourceFailure.Unreachable)
+            }
+            reportDownloadEngine(DownloadEngine.Fallback)
+            episode
+        })
+        val id = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = { exclusions ->
+            if (exclusions.urls.isEmpty()) source("first") else {
+                lookup.complete(Unit)
+                resume.await()
+                source("second").copy(server = "other")
+            }
+        })
+        try {
+            withTimeout(5000) { lookup.await() }
+            val searching = queue.jobs.value.single { it.id == id }
+            assertNull(searching.engine)
+            assertEquals(0L, searching.downloaded)
+        } finally {
+            resume.complete(Unit)
+        }
+        val done = awaitTerminal(queue, id)
+        assertEquals(DownloadStatus.Done, done.status)
+        assertEquals(DownloadEngine.Fallback, done.engine)
+        assertEquals(listOf("first", "second"), attempts)
+    }
+
+    @Test
+    fun removingAndRequeueingWaitsForTheOriginalWriterWithoutBlockingOtherEpisodes() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val releaseFile = CompletableDeferred<Unit>()
+        val attempts = mutableListOf<String>()
+        val queue = DownloadQueueManager(null, this, concurrency = 2, runner = { job, url, _, _ ->
+            attempts += url
+            if (url == "old") {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { releaseFile.await() }
+                }
+            }
+            episode.copy(episode = job.episode)
+        })
+        val first = queue.enqueue("Test", 1.0, "old", "sub", Path.of("anime"))
+        withTimeout(5000) { started.await() }
+        queue.remove(first)
+        val replacement = queue.enqueue(" TEST ", 1.0, "replacement", "sub", Path.of("anime/."))
+        try {
+            val other = queue.enqueue("Test", 2.0, "other", "sub", Path.of("anime"))
+            assertEquals(DownloadStatus.Done, awaitTerminal(queue, other).status)
+            assertEquals(listOf("old", "other"), attempts)
+            assertEquals(DownloadStatus.Queued, queue.jobs.value.single { it.id == replacement }.status)
+        } finally {
+            releaseFile.complete(Unit)
+        }
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, replacement).status)
+        assertEquals(listOf("old", "other", "replacement"), attempts)
+    }
+
+    @Test
+    fun providerTimeoutIsAFailedEpisodeAndTheRestOfTheBatchContinues() = runBlocking {
+        val events = mutableListOf<DownloadEventOutcome>()
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, _, _, _ -> episode },
+            onTerminalEvent = { events += it.outcome })
+        val first = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = {
+            withTimeout(10) { awaitCancellation() }
+        })
+        val second = queue.enqueue("Test", 2.0, "second", "sub", Path.of("anime"))
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, second).status)
+        val failed = awaitTerminal(queue, first)
+        assertEquals(DownloadStatus.Failed, failed.status)
+        assertTrue(failed.error.orEmpty().contains("timed out"))
+        assertEquals(listOf(DownloadEventOutcome.Failure, DownloadEventOutcome.Success), events)
+    }
+
+    @Test
+    fun immediateCancelAfterRetryDoesNotRestartAnEpisodeBehindTheUsersBack() = runBlocking {
+        var attempts = 0
+        val queue = DownloadQueueManager(null, this, runner = { _, _, _, _ ->
+            if (++attempts == 1) error("failed")
+            episode
+        })
+        val id = queue.enqueue("Test", 1.0, "first", "sub", Path.of("anime"))
+        assertEquals(DownloadStatus.Failed, awaitTerminal(queue, id).status)
+        queue.retry(id)
+        queue.cancel(id)
+        kotlinx.coroutines.yield()
+        assertEquals(DownloadStatus.Cancelled, queue.jobs.value.single().status)
+        assertEquals(1, attempts)
+    }
+
     @Test
     fun bulkDownloadFallsBackWhenProviderReturnsAnErrorPageBehindAnOpaquePlaylist(
         @org.junit.jupiter.api.io.TempDir root: Path,
@@ -179,6 +436,10 @@ class DownloadQueueRetryTest {
         assertEquals("replacement", finished.provider)
         assertEquals(1, performance.get("1", "replacement")?.successfulRequests)
         assertNull(performance.get("1", "original"))
+        val health = providerHealth("replacement", performance.snapshot())
+        assertEquals(1L, health.requests)
+        assertEquals(0L, health.playbackAttempts)
+        assertEquals(0L, providerHealth("original", performance.snapshot()).playbackAttempts)
     }
 
     @Test
@@ -444,6 +705,28 @@ class DownloadQueueRetryTest {
             ),
             avoidSets,
         )
+    }
+
+    @Test
+    fun singleServerMayIssueANewLinkOnceWithoutRepeatingARejectedUrl() = runBlocking {
+        val attempts = mutableListOf<String>()
+        val queue = DownloadQueueManager(null, this, runner = { _, url, _, _ ->
+            attempts += url
+            if (url == "old") throw SourceException(SourceFailure.Forbidden, 403)
+            episode
+        })
+        val id = queue.enqueue("Test", 1.0, "", "sub", Path.of("anime"), resolve = { exclusions ->
+            when {
+                exclusions.servers.isNotEmpty() -> null
+                exclusions.forceRefresh -> {
+                    assertEquals(setOf("old"), exclusions.urls)
+                    source("new")
+                }
+                else -> source("old")
+            }
+        })
+        assertEquals(DownloadStatus.Done, awaitTerminal(queue, id).status)
+        assertEquals(listOf("old", "new"), attempts)
     }
 
     @Test

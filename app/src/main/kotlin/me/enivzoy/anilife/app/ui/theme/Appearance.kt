@@ -5,9 +5,18 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import me.enivzoy.anilife.app.data.AppSettings
+import me.enivzoy.anilife.app.data.BackgroundMode
 
 data class AppearanceConfig(
     val themeMode: ThemeMode = ThemeMode.DEFAULT,
+    val backgroundMode: BackgroundMode = BackgroundMode.AURORA,
+    val performanceMode: Boolean = false,
+    val wallpaperPath: String = "",
+    val wallpaperBlur: Float = 8f,
+    val wallpaperDim: Float = .55f,
+    val adaptiveArtwork: Boolean = false,
+    val auroraSpeed: Float = 1f,
+    val auroraIntensity: Float = 1f,
     val smoothScrolling: Boolean = true,
     val scrollbarVisibility: ScrollbarVisibility = ScrollbarVisibility.AUTOMATIC,
     val scrollDuration: ScrollAnimationDuration = ScrollAnimationDuration.NORMAL,
@@ -20,6 +29,14 @@ data class AppearanceConfig(
     companion object {
         fun from(settings: AppSettings): AppearanceConfig = AppearanceConfig(
             themeMode = ThemeMode.fromStorage(settings.themeMode),
+            backgroundMode = settings.backgroundMode,
+            performanceMode = settings.performanceMode,
+            wallpaperPath = settings.wallpaperPath,
+            wallpaperBlur = settings.wallpaperBlur,
+            wallpaperDim = settings.wallpaperDim,
+            adaptiveArtwork = settings.adaptiveArtwork && !settings.performanceMode,
+            auroraSpeed = settings.auroraSpeed,
+            auroraIntensity = settings.auroraIntensity,
             smoothScrolling = settings.smoothScrolling,
             scrollbarVisibility = ScrollbarVisibility.fromStorage(settings.scrollbarVisibility),
             scrollDuration = ScrollAnimationDuration.fromStorage(settings.scrollAnimationDuration),
@@ -38,6 +55,14 @@ val LocalAppearance = compositionLocalOf { AppearanceConfig() }
 fun ProvideAppearance(settings: AppSettings, content: @Composable () -> Unit) {
     val config = remember(
         settings.themeMode,
+        settings.backgroundMode,
+        settings.performanceMode,
+        settings.wallpaperPath,
+        settings.wallpaperBlur,
+        settings.wallpaperDim,
+        settings.adaptiveArtwork,
+        settings.auroraSpeed,
+        settings.auroraIntensity,
         settings.smoothScrolling,
         settings.scrollbarVisibility,
         settings.scrollAnimationDuration,

@@ -46,19 +46,22 @@ object StreakConfigManager {
     @Volatile
     private var loaded = false
 
-    suspend fun ensureLoaded(): Map<Int, StreakTier> = lock.withLock {
+    suspend fun ensureLoaded(streak: Int): Map<Int, StreakTier> = lock.withLock {
         if (loaded) return@withLock tiers
-        loaded = true
         tiers = withContext(Dispatchers.IO) {
-            runCatching { loadTiers() }.onFailure { failure ->
+            runCatching { loadTiers(streak) }.onFailure { failure ->
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
                 streakLogger.warn(failure) { "Could not load streak configuration." }
             }.getOrDefault(emptyMap())
         }
+        loaded = true
         tiers
     }
 
-    fun tierFor(streak: Int): StreakTier? =
-        tiers.keys.filter { it <= streak }.maxOrNull()?.let(tiers::get)
+    fun tierFor(streak: Int): StreakTier? = currentTier(tiers, streak)
+
+    internal fun currentTier(config: Map<Int, StreakTier>, streak: Int): StreakTier? =
+        config.values.filter { it.threshold <= streak }.maxByOrNull { it.threshold }
 
     internal fun parseTiers(text: String): Map<Int, StreakTier> {
         val root = Json.parseToJsonElement(text) as? JsonObject ?: return emptyMap()
@@ -80,19 +83,20 @@ object StreakConfigManager {
         }.toMap().toSortedMap()
     }
 
-    private suspend fun loadTiers(): Map<Int, StreakTier> {
+    private suspend fun loadTiers(streak: Int): Map<Int, StreakTier> {
         val parsed = parseTiers(fetchText(CONFIG_URL, MAX_CONFIG_BYTES))
-        if (parsed.isEmpty()) return emptyMap()
+        val tier = currentTier(parsed, streak) ?: return parsed
         val roots = assetRoots()
         val fonts = roots.resolve("fonts").also(File::mkdirs)
         val icons = roots.resolve("icons").also(File::mkdirs)
-        return parsed.mapValues { (_, tier) ->
-            tier.copy(
-                iconFile = tier.iconUrl?.let { downloadAsset(it, icons, "svg", MAX_ICON_BYTES)?.absolutePath },
-                numberFontFile = tier.numberFontUrl?.let { downloadAsset(it, fonts, "ttf", MAX_FONT_BYTES)?.absolutePath },
-                dayFontFile = tier.dayFontUrl?.let { downloadAsset(it, fonts, "ttf", MAX_FONT_BYTES)?.absolutePath },
-            )
+        val fontFiles = listOfNotNull(tier.numberFontUrl, tier.dayFontUrl).distinct().associateWith {
+            downloadAsset(it, fonts, "ttf", MAX_FONT_BYTES)?.absolutePath
         }
+        return parsed + (tier.threshold to tier.copy(
+                iconFile = tier.iconUrl?.let { downloadAsset(it, icons, "svg", MAX_ICON_BYTES)?.absolutePath },
+                numberFontFile = tier.numberFontUrl?.let(fontFiles::get),
+                dayFontFile = tier.dayFontUrl?.let(fontFiles::get),
+            ))
     }
 
     private fun assetRoots(): File {
@@ -103,7 +107,8 @@ object StreakConfigManager {
 
     private fun downloadAsset(url: String, directory: File, fallbackExtension: String, maxBytes: Int): File? {
         val parsed = runCatching { URI(url) }.getOrNull() ?: return null
-        if (!parsed.scheme.equals("https", ignoreCase = true)) return null
+        if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host == null) return null
+        if (parsed.host.lowercase() in setOf("example.com", "example.org", "example.net")) return null
         val name = safeName(parsed.path.substringAfterLast('/'), fallbackExtension)
         val target = File(directory, name)
         if (target.isFile && target.length() > 0L) return target

@@ -48,6 +48,7 @@ internal suspend fun createEpisodeMashup(
             val sources = providers.sources(
                 detail.id, detail.malId, titles, number.toDouble(), audio.equals("dub", ignoreCase = true),
                 adult = adultProviderLookup(detail.isAdult, detail.genres),
+                preferAdultProviders = detail.isAdult,
                 mode = ProviderSelectionMode.DOWNLOAD,
                 language = SeriesAudioPreferenceStoreInstance.get(detail.id) ?: language,
                 fallbackLanguage = language,

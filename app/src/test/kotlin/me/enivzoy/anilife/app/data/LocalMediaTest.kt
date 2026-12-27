@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -248,7 +249,7 @@ class LocalMediaTest {
     @Test
     fun directVideoDownloadWritesAPlayableLocalFile() = runBlocking {
         val root = Files.createTempDirectory("AniLife-direct-download")
-        val payload = byteArrayOf(0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70)
+        val payload = checkNotNull(javaClass.getResourceAsStream("/anilife-intro.mp4")).use { it.readBytes() }
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/episode.mp4") { exchange ->
             exchange.sendResponseHeaders(200, payload.size.toLong())
@@ -269,7 +270,7 @@ class LocalMediaTest {
             )
             assertTrue(Files.isRegularFile(episode.path))
             assertTrue(episode.path.fileName.toString().contains("The Beginning"))
-            assertEquals(payload.toList(), Files.readAllBytes(episode.path).toList())
+            assertContentEquals(payload, Files.readAllBytes(episode.path))
             assertEquals(anime, episode.anime)
             assertEquals("The Beginning", episode.episodeTitle)
             assertEquals("sub", episode.audio)

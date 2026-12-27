@@ -69,6 +69,13 @@ class AudioLanguageTest {
     }
 
     @Test
+    fun mpvNameCanSpecifyRegionWithoutOverridingConflictingLanguage() {
+        assertEquals(AudioLanguage("es", "419"), AudioLanguages.fromMpv("spa", "Spanish (Latin America)"))
+        assertEquals(AudioLanguage("en"), AudioLanguages.fromMpv("eng", "Spanish (Spain)"))
+        assertEquals(AudioLanguage("pt", "PT"), AudioLanguages.fromMpv("pt-PT", "Portuguese (Brazil)"))
+    }
+
+    @Test
     fun neverInventsAVariantForAPlainLabel() {
         val parsed = AudioLanguages.parse("Spanish")!!
         assertNull(parsed.region)

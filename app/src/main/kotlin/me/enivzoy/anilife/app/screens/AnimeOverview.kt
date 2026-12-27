@@ -98,7 +98,7 @@ internal fun AnimeOverview(
                 Box(Modifier.matchParentSize().then(if (isGlassTheme) Modifier.layerBackdrop(artwork) else Modifier)
                     .background(base)) {
                     if (!detail.banner.isNullOrBlank()) {
-                        RemoteImage(detail.banner, null, Modifier.fillMaxSize(), placeholderColor = tint)
+                        RemoteImage(detail.banner, null, Modifier.fillMaxSize(), placeholderColor = tint, ambientArtwork = true)
                     } else {
                         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(tint, base))))
                     }
@@ -122,6 +122,7 @@ internal fun AnimeOverview(
                                 Modifier.width(coverWidth).aspectRatio(2f / 3f).shadow(16.dp, shape)
                                     .clip(shape).edgeOutline(1.dp, 16.dp, AniLifeColors.Foreground.copy(alpha = 0.20f)),
                                 placeholderColor = tint,
+                                ambientArtwork = detail.banner.isNullOrBlank(),
                             )
                             Column(Modifier.weight(1f)) {
                                 TitleBlock(detail, upscaled, wide, compact)
@@ -307,10 +308,13 @@ private fun Synopsis(detail: AnimeDetail, modifier: Modifier) {
                 Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.size(18.dp))
             }
         }
-        if (detail.tags.isNotEmpty()) {
+        val tags = if (me.enivzoy.anilife.app.ui.LocalSpoilerProtection.current) {
+            detail.tags.filterNot { it in detail.spoilerTags }
+        } else detail.tags
+        if (tags.isNotEmpty()) {
             Spacer(Modifier.height(if (expanded || truncated) 6.dp else 18.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                detail.tags.take(14).forEach { tag ->
+                tags.take(14).forEach { tag ->
                     Chip(tag, container = AniLifeColors.Foreground.copy(alpha = 0.075f),
                         content = AniLifeColors.Foreground.copy(alpha = 0.75f))
                 }

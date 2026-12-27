@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -93,16 +94,21 @@ internal class VideoFrames(width: Int, height: Int) : AutoCloseable {
 }
 
 @Composable
-internal fun VideoCanvas(frames: VideoFrames, modifier: Modifier) {
+internal fun VideoCanvas(frames: VideoFrames, modifier: Modifier, cinema: Boolean = false) {
+    val bars = if (cinema) remember(frames) { CinemaBars() } else null
     Canvas(modifier) {
         frames.withFrame { image ->
             val scale = minOf(size.width / image.width, size.height / image.height)
             val width = (image.width * scale).roundToInt()
             val height = (image.height * scale).roundToInt()
             if (width > 0 && height > 0) {
+                val offset = IntOffset((size.width.toInt() - width) / 2, (size.height.toInt() - height) / 2)
+                if (bars != null && (offset.x > 0 || offset.y > 0)) {
+                    bars.draw(this, image, offset)
+                }
                 drawImage(
                     image,
-                    dstOffset = IntOffset((size.width.toInt() - width) / 2, (size.height.toInt() - height) / 2),
+                    dstOffset = offset,
                     dstSize = IntSize(width, height),
                 )
             }

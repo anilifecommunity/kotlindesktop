@@ -3,11 +3,54 @@ package me.enivzoy.anilife.core.net
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import java.io.IOException
 
 class RecapFinderTest {
+    @Test
+    fun networkFallbackKeepsTheQueryAndRetriesOnlyOnce() {
+        val command = listOf("yt-dlp", "ytsearch25:${RecapFinder.searchQuery("SPY x FAMILY")}")
+        val calls = mutableListOf<List<String>>()
+        val rows = RecapFinder.runLookup(command, "search") { args, _ ->
+            calls += args
+            if (calls.size == 1) throw RecapTransportFailure("Network is unreachable")
+            listOf("candidate")
+        }
+        assertEquals(listOf(command + "--force-ipv4", command), calls)
+        assertEquals(listOf("candidate"), rows)
+        assertEquals("network unavailable", RecapFinder.failureCategory(listOf("Failed to resolve 'www.youtube.com'")))
+        assertEquals("network unavailable", RecapFinder.failureCategory(listOf("Network is unreachable")))
+        var attempts = 0
+        assertFailsWith<RecapTransportFailure> {
+            RecapFinder.runLookup(command, "search") { _, _ ->
+                attempts++
+                throw RecapTransportFailure("timeout")
+            }
+        }
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun successAndNonTransportErrorsNeverTriggerAnotherRequest() {
+        val command = listOf("yt-dlp", "--flat-playlist")
+        var attempts = 0
+        assertEquals(emptyList(), RecapFinder.runLookup(command, "search") { _, _ ->
+            attempts++
+            emptyList()
+        })
+        assertEquals(1, attempts)
+        assertFailsWith<IOException> {
+            RecapFinder.runLookup(command, "search") { _, _ ->
+                attempts++
+                throw IOException("YouTube rate limit")
+            }
+        }
+        assertEquals(2, attempts)
+    }
+
     @Test
     fun parsesValidYtDlpLines() {
         val videos = RecapFinder.parseRecapOutput(
@@ -81,6 +124,16 @@ class RecapFinderTest {
     fun searchQueryQuotesTheTitleForAnExactMatch() {
         assertEquals("\"Excuse My Younger Brothers\" anime full season recap", RecapFinder.searchQuery("Excuse My Younger Brothers"))
         assertEquals("\"A  B\" anime full season recap", RecapFinder.searchQuery("A \"B\""))
+    }
+
+    @Test
+    fun multiWordTitleStaysInsideOneSearchArgument() {
+        assertEquals("ytsearch25:\\\"SPY x FAMILY\\\" anime full season recap",
+            RecapFinder.searchArgument("SPY x FAMILY", windows = true))
+        assertEquals("ytsearch25:\"SPY x FAMILY\" anime full season recap",
+            RecapFinder.searchArgument("SPY x FAMILY", windows = false))
+        assertEquals(RecapFinder.searchArgument("SPY x FAMILY", true),
+            RecapFinder.searchArgument("SPY x FAMILY\\", true))
     }
 
     @Test

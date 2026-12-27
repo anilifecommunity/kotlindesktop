@@ -1,6 +1,7 @@
 package me.enivzoy.anilife.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -12,10 +13,12 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import me.enivzoy.anilife.app.ui.theme.AppearanceConfig
@@ -27,6 +30,84 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalComposeUiApi::class)
 class LiquidGlassTest {
+    @Test
+    fun reflectionFollowsThePointerFadesOutAndPreservesClicks() {
+        val liquid = AppearanceConfig(themeMode = ThemeMode.LIQUID_GLASS)
+        val appearance = mutableStateOf(liquid)
+        val enabled = mutableStateOf(true)
+        var clicks = 0
+        val scene = ImageComposeScene(180, 60, Density(1f)) {
+            CompositionLocalProvider(LocalAppearance provides appearance.value) {
+                Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    Box(
+                        Modifier.offset(10.dp, 10.dp).size(160.dp, 40.dp)
+                            .liquidGlint(CircleShape, enabled.value)
+                            .clickable(enabled = enabled.value) { clicks++ },
+                    )
+                }
+            }
+        }
+        var frame = 0L
+        fun sample(frames: Int): Pair<Int, Int> {
+            repeat(frames - 1) {
+                Snapshot.sendApplyNotifications()
+                scene.render(++frame * 16_666_667L).close()
+            }
+            Snapshot.sendApplyNotifications()
+            return scene.render(++frame * 16_666_667L).use { image ->
+                image.toComposeImageBitmap().asSkiaBitmap().use { bitmap ->
+                    (bitmap.getColor(36, 10) and 255) to (bitmap.getColor(144, 10) and 255)
+                }
+            }
+        }
+        val left = Offset(36f, 15f)
+        val right = Offset(144f, 15f)
+        fun move(point: Offset) = scene.sendPointerEvent(PointerEventType.Move, point)
+        try {
+            val idle = sample(3)
+            move(left)
+            val entering = sample(4)
+            val lit = sample(22)
+            assertTrue(entering.first in 1 until lit.first && lit.first > 100 && lit.second == 0)
+            move(right)
+            val moved = sample(24)
+            assertTrue(moved.second > 100 && moved.first == 0)
+            scene.sendPointerEvent(PointerEventType.Press, right)
+            scene.sendPointerEvent(PointerEventType.Release, right)
+            assertEquals(1, clicks)
+            move(Offset.Zero)
+            assertTrue(sample(4).second in 1 until moved.second)
+            assertEquals(idle, sample(30))
+            move(left)
+            sample(12)
+            scene.sendPointerEvent(PointerEventType.Press, left)
+            move(Offset.Zero)
+            scene.sendPointerEvent(PointerEventType.Release, Offset.Zero)
+            assertEquals(idle, sample(32))
+            assertEquals(1, clicks)
+            for (config in listOf(
+                liquid.copy(reducedMotion = true),
+                liquid.copy(performanceMode = true),
+                liquid.copy(glassHighlightIntensity = 0f),
+                liquid.copy(themeMode = ThemeMode.FROSTED_GLASS),
+                liquid.copy(themeMode = ThemeMode.DEFAULT),
+            )) {
+                appearance.value = config
+                sample(3)
+                move(left)
+                assertEquals(idle, sample(16))
+                move(Offset.Zero)
+            }
+            appearance.value = liquid
+            enabled.value = false
+            sample(3)
+            move(left)
+            assertEquals(idle, sample(16))
+        } finally {
+            scene.close()
+        }
+    }
+
     @Test
     fun selectionStretchesInTransitAndSettlesOnNestedTarget() {
         val selected = mutableStateOf(false)

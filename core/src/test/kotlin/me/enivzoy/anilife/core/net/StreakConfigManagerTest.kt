@@ -6,6 +6,17 @@ import kotlin.test.assertTrue
 
 class StreakConfigManagerTest {
     @Test
+    fun onlyTheCurrentTierNeedsArtwork() {
+        val tiers = StreakConfigManager.parseTiers(
+            """{"100":{"Title":"Gold"},"1":{"Title":"Bronze"},"50":{"Title":"Silver"}}"""
+        )
+        assertEquals(null, StreakConfigManager.currentTier(tiers, 0))
+        assertEquals("Bronze", StreakConfigManager.currentTier(tiers, 49)?.title)
+        assertEquals("Silver", StreakConfigManager.currentTier(tiers, 50)?.title)
+        assertEquals("Gold", StreakConfigManager.currentTier(tiers, 250)?.title)
+    }
+
+    @Test
     fun parsesRemoteTierShape() {
         val text = """
             {

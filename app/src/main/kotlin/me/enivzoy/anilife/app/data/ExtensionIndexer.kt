@@ -1,12 +1,16 @@
 package me.enivzoy.anilife.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -15,6 +19,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.IOException
+import java.lang.module.ModuleFinder
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -27,7 +33,35 @@ import java.util.concurrent.TimeUnit
 
 internal data class IndexAsset(val name: String, val url: String)
 
+internal enum class ProviderAccess { ENABLED, DISABLED, UNAVAILABLE }
+
 internal fun isIndexStatusOk(body: String): Boolean = body.trim() == "OK"
+
+// The packaged image includes jdk.compiler. The separate setup JRE may have
+// java.compiler (the API) without jdk.compiler (the source-file launcher).
+internal fun extensionJavaLauncher(
+    installDir: File?,
+    currentHome: File,
+    javaName: String,
+    currentHasCompiler: Boolean,
+): File? {
+    val bundled = installDir?.resolve("runtime/bin/$javaName")
+    val current = currentHome.resolve("bin/$javaName")
+    if (bundled != null && bundled != current && bundled.isFile) return bundled
+    return current.takeIf { currentHasCompiler && it.isFile }
+}
+
+// Both paths read the same file on main. Only a transport failure permits another
+// attempt. A response other than OK is authoritative, including an empty file.
+internal fun readIndexStatus(raw: () -> String, api: () -> String): Boolean {
+    val body = try {
+        raw()
+    } catch (failure: IOException) {
+        ProviderLog.warn("ExtIndex status connection failed, retrying via GitHub API", failure)
+        api()
+    }
+    return isIndexStatusOk(body)
+}
 
 internal fun parseIndexAssets(body: String): List<IndexAsset> {
     val root = runCatching { Json.parseToJsonElement(body) as? JsonArray }.getOrNull() ?: return emptyList()
@@ -53,7 +87,8 @@ internal fun parseIndexAssets(body: String): List<IndexAsset> {
  * Fails closed: until check.status answers exactly OK, nothing loads.
  */
 object ExtensionIndexer {
-    private const val STATUS_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/check.status"
+    internal const val STATUS_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/check.status"
+    private const val STATUS_API_URL = "https://api.github.com/repos/Enivzoy/extindex/contents/check.status?ref=main"
     private const val SCRIPT_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/run.java"
     private const val INDEX_URL = "https://api.github.com/repos/Enivzoy/extindex/contents/data"
     private const val USER_AGENT = "AniLife-ExtensionIndex"
@@ -61,17 +96,25 @@ object ExtensionIndexer {
     private const val MAX_SCRIPT_BYTES = 1L * 1024 * 1024
     private const val MAX_INDEX_BYTES = 4L * 1024 * 1024
     private const val SCRIPT_TIMEOUT_SECONDS = 60L
-    private val http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(15))
-        .followRedirects(HttpClient.Redirect.NORMAL)
-        .build()
+    // Build the first HTTP client (including TLS initialization) on the sync worker.
+    private val http = lazy {
+        HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(15))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build()
+    }
+    internal val connectionProbeClient: HttpClient get() = http.value
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lifecycle = Any()
+    private var scriptProcess: Process? = null
+    private var closed = false
     private val mutableSyncing = MutableStateFlow(false)
     val syncing = mutableSyncing.asStateFlow()
     private val mutableEnabled = MutableStateFlow(false)
     val enabled = mutableEnabled.asStateFlow()
     private val mutableChecked = MutableStateFlow(false)
     val checked = mutableChecked.asStateFlow()
+    @Volatile private var statusUnavailable = false
     private val mutableMangaIndexes = MutableStateFlow<List<IndexAsset>>(emptyList())
     internal val mangaIndexes = mutableMangaIndexes.asStateFlow()
 
@@ -80,7 +123,68 @@ object ExtensionIndexer {
         private set
 
     fun start() {
-        scope.launch { sync() }
+        if (beginSync()) scope.launch { syncClaimed(null) }
+    }
+
+    private fun beginSync(): Boolean {
+        if (!mutableSyncing.compareAndSet(false, true)) return false
+        mutableChecked.value = false
+        return true
+    }
+
+    // Join the startup check without waiting for the bootstrap script or module downloads.
+    // A new playback request after a network failure can retry without restarting AniLife.
+    internal suspend fun awaitPlaybackAccess(): ProviderAccess {
+        if (isProviderSystemEnabled) return ProviderAccess.ENABLED
+        if (!checked.value || statusUnavailable) start()
+        return kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+            checked.first { it }
+            when {
+                isProviderSystemEnabled -> ProviderAccess.ENABLED
+                statusUnavailable -> ProviderAccess.UNAVAILABLE
+                else -> ProviderAccess.DISABLED
+            }
+        } ?: ProviderAccess.UNAVAILABLE
+    }
+
+    /** Process exit only. Hiding the window must leave the indexer and its helper running. */
+    internal fun shutdown() {
+        val process = synchronized(lifecycle) {
+            if (closed) return
+            closed = true
+            scriptProcess
+        }
+        scope.cancel()
+        try {
+            if (process != null && process.isAlive) {
+                process.destroyForcibly()
+                process.waitFor(1, TimeUnit.SECONDS)
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            if (http.isInitialized()) http.value.shutdownNow()
+        }
+    }
+
+    private fun checkRunning() {
+        scope.ensureActive()
+        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+    }
+
+    private inline fun <T> attempt(message: String, block: () -> T): T? {
+        checkRunning()
+        return try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (interrupted: InterruptedException) {
+            throw interrupted
+        } catch (failure: Exception) {
+            checkRunning()
+            ProviderLog.warn(message, failure)
+            null
+        }
     }
 
     internal fun setProviderSystemEnabledForTests(enabled: Boolean) {
@@ -88,28 +192,37 @@ object ExtensionIndexer {
     }
 
     suspend fun sync(statusBodyOverride: String? = null) {
-        if (!mutableSyncing.compareAndSet(false, true)) return
+        if (beginSync()) syncClaimed(statusBodyOverride)
+    }
+
+    private suspend fun syncClaimed(statusBodyOverride: String?) {
         try {
-            withContext(Dispatchers.IO) {
+            runInterruptible(Dispatchers.IO) {
+                checkRunning()
                 val ok = if (statusBodyOverride != null) {
                     isIndexStatusOk(statusBodyOverride)
                 } else {
-                    runCatching { isIndexStatusOk(getText(STATUS_URL, MAX_STATUS_BYTES)) }
-                        .onFailure { ProviderLog.warn("Provider status check failed", it) }
-                        .getOrDefault(false)
+                    attempt("Provider status check failed") {
+                        readIndexStatus(
+                            raw = { getText(STATUS_URL, MAX_STATUS_BYTES) },
+                            api = { getText(STATUS_API_URL, MAX_STATUS_BYTES) },
+                        )
+                    }
                 }
-                setEnabled(ok)
+                statusUnavailable = ok == null
+                setEnabled(ok == true)
                 mutableChecked.value = true
-                if (!ok) {
+                if (ok != true) {
                     // check.status is the documented kill switch: when it does not return
                     // exactly OK, no remote script or module may be fetched or executed.
-                    ProviderLog.warn("Provider system disabled by check.status; skipping extension sync")
-                    return@withContext
+                    ProviderLog.warn(if (ok == null) "ExtIndex status unavailable; skipping extension sync"
+                        else "Provider system disabled by check.status; skipping extension sync")
+                    return@runInterruptible
                 }
-                runCatching { installScript() }
-                    .onFailure { ProviderLog.warn("Extension bootstrap script failed", it) }
-                runCatching { downloadProviders() }
-                    .onFailure { ProviderLog.warn("Extension index sync failed", it) }
+                if (attempt("Extension bootstrap script failed") { installScript() } == null) {
+                    RuntimeDiagnostics.extensionFailed()
+                }
+                attempt("Extension index sync failed") { downloadProviders() }
             }
         } finally {
             mutableSyncing.value = false
@@ -123,6 +236,9 @@ object ExtensionIndexer {
     }
 
     private fun installScript() {
+        val executable = checkNotNull(installedJava()) {
+            "Extension script needs a Java launcher with jdk.compiler"
+        }
         val directory = portableUserDataDirectory()
         Files.createDirectories(directory.toPath())
         val script = directory.toPath().resolve("run.java")
@@ -135,15 +251,10 @@ object ExtensionIndexer {
         } finally {
             Files.deleteIfExists(temporary)
         }
-        runScript(script)
+        runScript(script, executable)
     }
 
-    private fun runScript(script: Path) {
-        val executable = installedJava()
-        if (executable == null) {
-            ProviderLog.warn("Extension script skipped: no Java 21 runtime found")
-            return
-        }
+    private fun runScript(script: Path, executable: File) {
         val classpath = System.getProperty("java.class.path").orEmpty()
         val log = portableUserDataDirectory().toPath().resolve("extension-script.log")
         val command = buildList {
@@ -154,17 +265,23 @@ object ExtensionIndexer {
             }
             add(script.toAbsolutePath().toString())
         }
-        val process = ProcessBuilder(command)
+        val builder = ProcessBuilder(command)
             .directory(portableUserDataDirectory())
             .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
             .redirectError(ProcessBuilder.Redirect.appendTo(log.toFile()))
-            .start()
-        if (!process.waitFor(SCRIPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
-            ProviderLog.warn("Extension script timed out")
-            return
+        val process = synchronized(lifecycle) {
+            if (closed) throw CancellationException("Indexer stopped")
+            checkRunning()
+            builder.start().also { scriptProcess = it }
         }
-        if (process.exitValue() != 0) ProviderLog.warn("Extension script exited with ${process.exitValue()}")
+        try {
+            check(process.waitFor(SCRIPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) { "Extension script timed out" }
+            checkRunning()
+            check(process.exitValue() == 0) { "Extension script exited with ${process.exitValue()}" }
+        } finally {
+            if (process.isAlive) process.destroyForcibly()
+            synchronized(lifecycle) { if (scriptProcess === process) scriptProcess = null }
+        }
     }
 
     private fun installedJava(): File? {
@@ -172,10 +289,12 @@ object ExtensionIndexer {
             ?: System.getProperty("jpackage.app-path")?.takeIf(String::isNotBlank)?.let {
                 File(it).parentFile.absolutePath
             }
-        val bundled = install?.let { File(it, "runtime/bin/${javaName()}") }?.takeIf(File::isFile)
-        if (bundled != null) return bundled
-        val current = File(System.getProperty("java.home"), "bin/${javaName()}")
-        return current.takeIf(File::isFile)
+        return extensionJavaLauncher(
+            install?.let(::File),
+            File(System.getProperty("java.home")),
+            javaName(),
+            ModuleFinder.ofSystem().find("jdk.compiler").isPresent,
+        )
     }
 
     private fun javaName(): String =
@@ -195,6 +314,7 @@ object ExtensionIndexer {
         Files.createDirectories(directory)
         var downloaded = 0
         for (asset in assets) {
+            checkRunning()
             val json = asset.name.endsWith(".json")
             val target = directory.resolve(if (json) asset.name.removeSuffix(".json") + ".wasm" else asset.name)
             if (Files.isRegularFile(target)) continue
@@ -211,7 +331,12 @@ object ExtensionIndexer {
                     Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING)
                 }
                 downloaded++
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (interrupted: InterruptedException) {
+                throw interrupted
             } catch (failure: Exception) {
+                checkRunning()
                 ProviderLog.warn("Could not download extension ${asset.name}", failure)
             } finally {
                 Files.deleteIfExists(temporary)
@@ -228,7 +353,7 @@ object ExtensionIndexer {
         require(uri.scheme == "https") { "Extension index requests must use HTTPS." }
         val host = uri.host?.lowercase() ?: error("Extension index URL has no host.")
         when (host) {
-            "api.github.com" -> require(uri.path == "/repos/Enivzoy/extindex/contents/data") {
+            "api.github.com" -> require(url == INDEX_URL || url == STATUS_API_URL) {
                 "Extension index request has an unexpected API path."
             }
             "raw.githubusercontent.com" -> require(uri.path.orEmpty().startsWith("/Enivzoy/extindex/")) {
@@ -237,13 +362,17 @@ object ExtensionIndexer {
             else -> error("Extension index host is not allowed: $host")
         }
         val request = HttpRequest.newBuilder(uri)
-            .timeout(Duration.ofSeconds(30))
+            .timeout(Duration.ofSeconds(if (url == STATUS_URL || url == STATUS_API_URL) 3 else 30))
             .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/vnd.github+json, text/plain, */*")
+            .header("Accept", if (url == STATUS_API_URL) "application/vnd.github.raw+json" else "application/vnd.github+json, text/plain, */*")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .GET()
             .build()
-        val response = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
+        val client = synchronized(lifecycle) {
+            if (closed) throw CancellationException("Indexer stopped")
+            http.value
+        }
+        val response = client.send(request, HttpResponse.BodyHandlers.ofInputStream())
         val body = response.body()
         try {
             if (response.statusCode() !in 200..299) {
@@ -260,6 +389,7 @@ object ExtensionIndexer {
         val buffer = ByteArray(16 * 1024)
         var total = 0L
         while (true) {
+            checkRunning()
             val read = input.read(buffer)
             if (read < 0) break
             total += read

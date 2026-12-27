@@ -5,6 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.CheckCircle
+import me.enivzoy.anilife.app.ui.GlassButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,10 +42,8 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Palette
@@ -56,7 +57,7 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
+import me.enivzoy.anilife.app.ui.AppDropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
@@ -87,6 +88,10 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.hoverable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
@@ -107,8 +112,18 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.semantics.heading
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -131,11 +146,14 @@ import me.enivzoy.anilife.app.data.chooseTheme
 import me.enivzoy.anilife.app.data.chooseUiLanguage
 import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.AppBackup
+import me.enivzoy.anilife.app.data.RecoveryPoint
+import me.enivzoy.anilife.app.data.recoveryCopies
 import me.enivzoy.anilife.app.data.AppSettingsStore
 import me.enivzoy.anilife.app.data.AppearanceEffect
 import me.enivzoy.anilife.app.data.RecommendedSetting
 import me.enivzoy.anilife.app.data.applyRecommendedSettings
 import me.enivzoy.anilife.app.data.UpdateChannel
+import me.enivzoy.anilife.app.data.BackgroundMode
 import me.enivzoy.anilife.app.data.AutoDetectCandidate
 import me.enivzoy.anilife.app.data.AutoDetectScan
 import me.enivzoy.anilife.app.data.AutoDetectService
@@ -158,6 +176,7 @@ import me.enivzoy.anilife.app.data.PlayerAction
 import me.enivzoy.anilife.app.data.isBindablePlayerKey
 import me.enivzoy.anilife.app.data.rebindPlayerKey
 import me.enivzoy.anilife.app.data.ANILIFE_ICON_URL
+import me.enivzoy.anilife.app.data.DownloadJob
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.ArtworkBackdrop
 import me.enivzoy.anilife.app.ui.AmbientWallpaper
@@ -234,18 +253,25 @@ internal fun SettingsScreen(
     autoDetectStatus: AutoDetectStatus? = null,
     releaseNotifier: me.enivzoy.anilife.app.data.ReleaseNotifier? = null,
     modifier: Modifier = Modifier,
+    downloadJobs: StateFlow<List<DownloadJob>>? = null,
 ) {
     var page by remember { mutableStateOf(SettingsPage.Player) }
+    var jumpTo by remember { mutableStateOf<PlayerSection?>(null) }
     var query by remember { mutableStateOf("") }
+    var favoritesOpen by remember { mutableStateOf(false) }
     var appearancePresetTarget by remember { mutableStateOf<RemoteThemeSource?>(null) }
     var listeningForAction by remember { mutableStateOf<PlayerAction?>(null) }
     var shortcutMessage by remember { mutableStateOf<ShortcutMessage?>(null) }
 
     LaunchedEffect(caveMode) {
-        if (!caveMode && page == SettingsPage.Cave) page = SettingsPage.Player
+        if (!page.visibleInMode(caveMode)) page = SettingsPage.Player
     }
     val language = LocalUiLanguage.current
-    val results = remember(query, caveMode, language) { searchSettings(query, caveMode, language) }
+    val filtering = favoritesOpen || query.isNotBlank()
+    val favorites = remember(settings.favoriteSettings) { favoriteSettingIds(settings.favoriteSettings) }
+    val results = remember(query, caveMode, language, favoritesOpen, favorites) {
+        searchSettings(query, caveMode, language, if (favoritesOpen) favorites else null)
+    }
 
     Box(
         Modifier.fillMaxSize().onPreviewKeyEvent { event ->
@@ -267,34 +293,66 @@ internal fun SettingsScreen(
         }
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val settingsSidebarWidth = (maxWidth * 0.32f).coerceIn(180.dp, 300.dp)
+            val compact = maxWidth < 880.dp
+            val settingsSidebarWidth = (maxWidth * 0.26f).coerceIn(176.dp, 256.dp)
+            val inset = if (compact) 14.dp else 24.dp
             val glass = isGlassTheme
-            Row(modifier.fillMaxSize().then(if (glass) Modifier else Modifier.background(AniLifeColors.SettingsBackground))) {
+            Row(modifier.fillMaxSize()) {
                 SettingsSidebar(
                     page = page,
                     query = query,
                     caveMode = caveMode,
                     width = settingsSidebarWidth,
-                    onQueryChange = { query = it },
+                    favoritesOpen = favoritesOpen,
+                    onFavorites = {
+                        listeningForAction = null
+                        favoritesOpen = !favoritesOpen
+                        query = ""
+                    },
+                    onQueryChange = {
+                        listeningForAction = null
+                        favoritesOpen = false
+                        query = it
+                    },
                     onSelect = {
+                        listeningForAction = null
                         appearancePresetTarget = null
                         page = it
+                        favoritesOpen = false
                         query = ""
                     },
                 )
                 if (!glass) Box(Modifier.width(1.dp).fillMaxHeight().background(AniLifeColors.SettingsDivider))
                 Column(Modifier.weight(1f).fillMaxHeight()) {
+                    val playerPage = page == SettingsPage.Player && !filtering
+                    val offsets = remember(playerPage) { mutableStateMapOf<PlayerSection, Int>() }
                     SettingsHeader(
-                        title = if (query.isBlank()) uiText(page.titleKey) else uiText(UiText.SEARCH_RESULTS),
-                        subtitle = if (query.isBlank()) {
+                        inset = inset,
+                        onJump = if (playerPage) ({ jumpTo = it }) else null,
+                        title = when {
+                            favoritesOpen -> uiText(UiText.SETTINGS_FAVORITES)
+                            filtering -> uiText(UiText.SEARCH_RESULTS)
+                            else -> uiText(page.titleKey)
+                        },
+                        subtitle = if (favoritesOpen) {
+                            uiText(UiText.SETTINGS_FAVORITES_HELP)
+                        } else if (!filtering) {
                             uiText(page.subtitleKey)
                         } else {
                             uiText(if (results.size == 1) UiText.SETTINGS_SEARCH_ONE else UiText.SETTINGS_SEARCH_MANY, results.size, query.trim())
                         },
                     )
                     val settingsScrollState = rememberScrollState()
-                    LaunchedEffect(page, query.isBlank()) {
+                    LaunchedEffect(page, filtering, favoritesOpen) {
                         if (page != SettingsPage.Appearance || appearancePresetTarget == null) settingsScrollState.scrollTo(0)
+                    }
+                    LaunchedEffect(playerPage, jumpTo) {
+                        val target = jumpTo ?: return@LaunchedEffect
+                        if (playerPage) {
+                            val y = snapshotFlow { offsets[target] }.first { it != null }
+                            settingsScrollState.scrollTo(requireNotNull(y))
+                        }
+                        jumpTo = null
                     }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         Column(
@@ -311,12 +369,18 @@ internal fun SettingsScreen(
                                     },
                                 )
                                 .verticalScroll(settingsScrollState)
-                                .padding(horizontal = 26.dp, vertical = 16.dp),
+                                .padding(horizontal = inset, vertical = 8.dp),
                         ) {
-                            if (query.isNotBlank()) {
-                                SearchResults(results) {
+                            if (filtering) {
+                                SearchResults(results, favorites, favoritesOpen, onFavorite = { entry ->
+                                    onSettingsChange { current ->
+                                        current.copy(favoriteSettings = toggleSettingFavorite(current.favoriteSettings, entry))
+                                    }
+                                }) {
                                     appearancePresetTarget = null
-                                    page = it
+                                    page = it.page
+                                    jumpTo = it.playerSection
+                                    favoritesOpen = false
                                     query = ""
                                 }
                             } else {
@@ -337,6 +401,9 @@ internal fun SettingsScreen(
                                         listeningForAction = listeningForAction,
                                         onListen = { listeningForAction = it },
                                         shortcutMessage = shortcutMessage,
+                                        anchor = { section ->
+                                            Modifier.onPlaced { offsets[section] = it.positionInParent().y.toInt() }
+                                        },
                                     )
                                     SettingsPage.Cave -> CaveSettings(settings, onSettingsChange)
                                     SettingsPage.Subtitles -> SubtitleSettings(settings, onSettingsChange)
@@ -359,7 +426,7 @@ internal fun SettingsScreen(
                                     SettingsPage.Content -> ContentSettings(settings, onSettingsChange)
                                     SettingsPage.Appearance -> AppearanceSettings(settings, onSettingsChange, appearancePresetTarget) { appearancePresetTarget = null }
                                     SettingsPage.Data -> DataSettings(settings, onSettingsChange, repository)
-                                    SettingsPage.Diagnostics -> DiagnosticsSettings(settings, onSettingsChange)
+                                    SettingsPage.Diagnostics -> DiagnosticsSettings(settings, onSettingsChange, currentVersion, downloadJobs)
                                     SettingsPage.App -> AppSettingsPage(
                                         settings = settings,
                                         onSettingsChange = onSettingsChange,
@@ -391,7 +458,7 @@ internal fun SettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Text(
-                    "Press any key to bind to '${target.label}'... (Press ESC to cancel)",
+                    uiText(UiText.SETTING_BIND_KEY, uiText(playerActionText(target))),
                     color = AniLifeColors.Foreground,
                     fontSize = 13.sp,
                 )
@@ -415,11 +482,11 @@ internal enum class SettingsPage(
     Accounts("Accounts & sync", "Discord presence and list sync", Icons.Rounded.Sync, "discord rich presence myanimelist mal account"),
     Notifications("Notifications", "Release and episode alerts", Icons.Rounded.Notifications, "alerts reminders episodes releases"),
     Content("Content", "Titles and what the app opens with", Icons.Rounded.VideoLibrary, "title language romaji english native"),
-    Appearance("Appearance", "Theme and type", Icons.Rounded.Palette, "css theme colors palette font typeface editor"),
+    Appearance("Appearance", "Themes, colors, typography and motion", Icons.Rounded.Palette, "css theme colors palette font typeface editor"),
     Data("Data", "Backups, MyAnimeList files, and storage", Icons.Rounded.Storage, "buffer memory cache storage backup restore export import xml json"),
     Diagnostics("Diagnostics", "Local logs and troubleshooting", Icons.Rounded.Info, "logs diagnostic troubleshooting debug support report"),
     App("App", "Updates and startup", Icons.Rounded.Apps, "updates version release startup intro splash"),
-    About("About", "Version, keyboard shortcuts, and the people behind it", Icons.Rounded.Info, "app version metadata player providers credits links website discord shortcuts repository"),
+    About("About", "Version, community links and player shortcuts", Icons.Rounded.Info, "app version metadata player providers credits links website discord shortcuts repository"),
     ;
 
     val titleKey: UiText get() = when (this) {
@@ -457,35 +524,104 @@ internal enum class SettingsPage(
     }
 }
 
+internal enum class PlayerSection(val title: UiText) {
+    Playback(UiText.SETTING_PLAYBACK),
+    Next(UiText.SETTING_NEXT),
+    Streaming(UiText.SETTING_STREAM),
+    Controls(UiText.SETTING_CONTROLS),
+    Skipping(UiText.SETTING_SKIPPING),
+    Picture(UiText.SETTING_PICTURE),
+    Shortcuts(UiText.ABOUT_SHORTCUT_HEADING),
+    Performance(UiText.SETTING_PERFORMANCE),
+}
+
 internal data class SettingSearchEntry(
     val label: String,
     val page: SettingsPage,
     val keywords: String,
     val display: UiText,
-)
+) {
+    val playerSection: PlayerSection? get() = if (page != SettingsPage.Player) null else when (display) {
+        UiText.SETTING_AUTOPLAY, UiText.PLAYER_COUNTDOWN, UiText.PLAYER_FILLER -> PlayerSection.Next
+        UiText.PLAYER_AUTO_QUALITY, UiText.PLAYER_NORMALIZE, UiText.PLAYER_SERIES, UiText.SETTINGS_SEARCH_VOLUME -> PlayerSection.Streaming
+        UiText.PLAYER_AMBIENT, UiText.PLAYER_BUTTONS, UiText.PLAYER_TIMEOUT, UiText.SETTING_PAUSE_DETAILS -> PlayerSection.Controls
+        UiText.SETTING_SKIP, UiText.SETTING_SKIP_LENGTH, UiText.SETTING_SKIP_INTRO,
+        UiText.SETTING_SKIP_OUTRO -> PlayerSection.Skipping
+        UiText.SETTING_SCREEN_SIZE, UiText.SETTING_SCREENSHOT -> PlayerSection.Picture
+        UiText.ABOUT_SHORTCUT_HEADING -> PlayerSection.Shortcuts
+        UiText.SETTING_GPU, UiText.SETTING_MPV_BUFFER -> PlayerSection.Performance
+        else -> PlayerSection.Playback
+    }
+}
 
-internal fun searchSettings(query: String, caveMode: Boolean, language: UiLanguage): List<SettingSearchEntry> {
-    val needle = query.trim()
-    if (needle.isEmpty()) return emptyList()
+private fun SettingsPage.visibleInMode(caveMode: Boolean): Boolean = when (this) {
+    SettingsPage.Cave -> caveMode
+    SettingsPage.Servers, SettingsPage.Accounts, SettingsPage.Data, SettingsPage.Downloads -> !caveMode
+    else -> true
+}
+
+internal fun favoriteSettingIds(value: String): Set<String> = value.split(',').filter(String::isNotBlank).toSet()
+
+internal fun toggleSettingFavorite(value: String, entry: SettingSearchEntry): String {
+    val current = favoriteSettingIds(value)
+    val id = entry.display.name
+    return (if (id in current) current - id else current + id).joinToString(",")
+}
+
+internal fun searchSettings(
+    query: String,
+    caveMode: Boolean,
+    language: UiLanguage,
+    favorites: Set<String>? = null,
+): List<SettingSearchEntry> {
+    if (query.isBlank() && favorites == null) return emptyList()
+    val words = query.trim().split(Regex("\\s+"))
     return settingSearchEntries.filter { entry ->
-        (caveMode || entry.page != SettingsPage.Cave) &&
-            (!caveMode || entry.page !in setOf(SettingsPage.Servers, SettingsPage.Accounts, SettingsPage.Data, SettingsPage.Downloads)) &&
-            "${entry.label} ${entry.page.title} ${entry.keywords} ${entry.display.inLanguage(language)} ${entry.page.titleKey.inLanguage(language)}".contains(needle, ignoreCase = true)
+        (favorites == null || entry.display.name in favorites) &&
+            entry.page.visibleInMode(caveMode) &&
+            words.all { word ->
+                entry.label.contains(word, true) || entry.keywords.contains(word, true) ||
+                    entry.page.title.contains(word, true) || entry.display.inLanguage(language).contains(word, true) ||
+                    entry.page.titleKey.inLanguage(language).contains(word, true)
+            }
     }
 }
 
 private val settingSearchEntries = listOf(
     SettingSearchEntry("Recommended settings", SettingsPage.Recommended, "suggested recommendations apply all", UiText.SETTINGS_SEARCH_RECOMMENDED),
     SettingSearchEntry("Smart downloads", SettingsPage.App, "experimental automatic next episode download", UiText.RECOMMENDED_SMART),
+    SettingSearchEntry("Offline playback", SettingsPage.Downloads, "offline mode local chapters", UiText.OFFLINE_MODE),
+    SettingSearchEntry("Compact interface", SettingsPage.Appearance, "compact size density", UiText.COMPACT_UI),
+    SettingSearchEntry("Sidebar shortcuts", SettingsPage.Appearance, "sidebar navigation hide buttons", UiText.SHORTCUTS_SIDEBAR),
+    SettingSearchEntry("Activity indicator", SettingsPage.Appearance, "pill downloads music", UiText.ACTIVITY_PILL),
+    SettingSearchEntry("Recommendations", SettingsPage.Appearance, "watch history recommendations", UiText.WATCH_SUGGESTIONS),
+    SettingSearchEntry("Session recovery", SettingsPage.Data, "crash restore resume", UiText.SESSION_RESTORE),
+    SettingSearchEntry("Recently viewed", SettingsPage.Data, "clear recent anime history privacy browsing", UiText.RECENT_ANIME),
+    SettingSearchEntry("Export diagnostics", SettingsPage.Diagnostics, "report runtime memory", UiText.DIAG_EXPORT),
+    SettingSearchEntry("Performance mode", SettingsPage.Appearance, "performance hardware low power", UiText.PERFORMANCE_MODE),
+    SettingSearchEntry("Wallpaper", SettingsPage.Appearance, "image background blur dim artwork adaptive", UiText.APPEARANCE_IMAGE),
     SettingSearchEntry("DNS provider", SettingsPage.App, "network cloudflare google quad9 dns over https privacy", UiText.DNS_PROVIDER),
+    SettingSearchEntry("Test connection", SettingsPage.App, "network latency anilist extindex", UiText.NET_TEST),
     SettingSearchEntry("Proxy", SettingsPage.App, "network socks4 socks5 http proxy rate limit", UiText.PROXY),
     SettingSearchEntry("Menu Ambience", SettingsPage.App, "experimental relaxing music background soundtrack", UiText.APP_AMBIENCE),
     SettingSearchEntry("Manga", SettingsPage.App, "experimental reader suwayomi extensions web novels light novels webnovels lightnovels", UiText.MANGA),
     SettingSearchEntry("Interface language", SettingsPage.App, "experimental chinese english translation preview", UiText.INTERFACE_LANGUAGE),
-    SettingSearchEntry("Playback version", SettingsPage.Player, "audio sub dubbed language track", UiText.SETTINGS_SEARCH_PLAYBACK),
+    SettingSearchEntry("Default audio", SettingsPage.Player, "playback version audio sub dubbed language track", UiText.SETTING_AUDIO_DEFAULT),
+    SettingSearchEntry("Ambient cinema", SettingsPage.Player, "video color letterbox glow", UiText.PLAYER_AMBIENT),
+    SettingSearchEntry("Player buttons", SettingsPage.Player, "toolbar layout reorder hide customize", UiText.PLAYER_BUTTONS),
+    SettingSearchEntry("Hide controls after", SettingsPage.Player, "timeout delay seconds", UiText.PLAYER_TIMEOUT),
+    SettingSearchEntry("Automatic backups", SettingsPage.Data, "local recovery copies restore update", UiText.AUTO_BACKUPS),
     SettingSearchEntry("Resume where you left off", SettingsPage.Player, "continue progress resume", UiText.RECOMMENDED_RESUME),
     SettingSearchEntry("Start playback in fullscreen", SettingsPage.Player, "fullscreen window border player", UiText.SETTING_FULLSCREEN),
-    SettingSearchEntry("Autoplay next episode", SettingsPage.Player, "next episode countdown autoplay", UiText.SETTING_AUTOPLAY),
+    SettingSearchEntry("Autoplay next episode", SettingsPage.Player, "next episode autoplay", UiText.SETTING_AUTOPLAY),
+    SettingSearchEntry("Autoplay countdown", SettingsPage.Player, "next episode timer", UiText.PLAYER_COUNTDOWN),
+    SettingSearchEntry("Skip filler during autoplay", SettingsPage.Player, "next episode", UiText.PLAYER_FILLER),
+    SettingSearchEntry("Submit AniList progress", SettingsPage.Player, "watched percent threshold", UiText.SETTING_SUBMIT),
+    SettingSearchEntry("Lower quality on slow connections", SettingsPage.Player, "adaptive resolution streaming", UiText.PLAYER_AUTO_QUALITY),
+    SettingSearchEntry("Normalize volume", SettingsPage.Player, "audio sound", UiText.PLAYER_NORMALIZE),
+    SettingSearchEntry("Remember speed, audio and subtitles per series", SettingsPage.Player, "preferences delay", UiText.PLAYER_SERIES),
+    SettingSearchEntry("Screenshot resolution", SettingsPage.Player, "capture 4K 8K", UiText.SETTING_SCREENSHOT),
+    SettingSearchEntry("Pause details", SettingsPage.Player, "overlay", UiText.SETTING_PAUSE_DETAILS),
     SettingSearchEntry("Skip button", SettingsPage.Player, "opening ending intro outro forward", UiText.SETTING_SKIP),
     SettingSearchEntry("Skip button length", SettingsPage.Player, "seconds duration skip", UiText.SETTING_SKIP_LENGTH),
     SettingSearchEntry("Skip intro and recap automatically", SettingsPage.Player, "intro outro recap opening skip auto", UiText.SETTING_SKIP_INTRO),
@@ -508,18 +644,20 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("Preferred caption language", SettingsPage.Subtitles, "captions subtitles language", UiText.CAPTION_LANGUAGE),
     SettingSearchEntry("Caption size", SettingsPage.Subtitles, "captions subtitles text scale size", UiText.SETTINGS_SEARCH_CAPTION_SIZE),
     SettingSearchEntry("Download folder", SettingsPage.Downloads, "directory location path storage", UiText.DL_SETTING_FOLDER),
+    SettingSearchEntry("Generated recaps", SettingsPage.Downloads, "yt-dlp clear recap cache", UiText.DL_SETTING_RECAPS),
     SettingSearchEntry("Auto-detect downloads", SettingsPage.Downloads, "watch folder monitor auto import scan detect library", UiText.DL_SETTING_AUTO),
     SettingSearchEntry("Watched folders", SettingsPage.Downloads, "auto detect watch directory downloads inbox", UiText.SETTINGS_SEARCH_WATCHED),
     SettingSearchEntry("Wait before importing", SettingsPage.Downloads, "settle delay finish complete quiet auto detect", UiText.DL_SETTING_WAIT),
     SettingSearchEntry("Video providers", SettingsPage.Servers, "providers servers streaming wasm extensions", UiText.SETTINGS_SEARCH_PROVIDERS),
     SettingSearchEntry("Discord Rich Presence", SettingsPage.Accounts, "discord activity status watching idle connect", UiText.SETTINGS_SEARCH_DISCORD),
-    SettingSearchEntry("Discord Application ID", SettingsPage.Accounts, "discord developer application id", UiText.SETTINGS_SEARCH_DISCORD_ID),
     SettingSearchEntry("Episode notices", SettingsPage.Notifications, "airing release notifications check interval", UiText.NOTICE_SETTINGS_EPISODES),
     SettingSearchEntry("Download notices", SettingsPage.Notifications, "download alerts success failure", UiText.NOTICE_SETTINGS_DOWNLOADS),
     SettingSearchEntry("Desktop pop-ups", SettingsPage.Notifications, "notifications privacy hide playback quiet", UiText.NOTICE_SETTINGS_DESKTOP),
     SettingSearchEntry("Title display language", SettingsPage.Content, "anime name title romaji english native", UiText.TITLE_LANGUAGE),
+    SettingSearchEntry("Spoiler protection", SettingsPage.Content, "spoilers hide unwatched episode titles blur thumbnails tags", UiText.SPOILER_PROTECTION),
     SettingSearchEntry("High Refresh Rate UI", SettingsPage.Appearance, "120fps animation frame rate smooth refresh", UiText.RECOMMENDED_REFRESH),
     SettingSearchEntry("Appearance theme", SettingsPage.Appearance, "default frosted glass liquid glass christmas theme mode look preview", UiText.SETTINGS_SEARCH_THEME),
+    SettingSearchEntry("Background", SettingsPage.Appearance, "aurora speed intensity motion wallpaper still solid theme colors", UiText.APPEARANCE_BACKGROUND),
     SettingSearchEntry("Effects", SettingsPage.Appearance, "snow snowfall disco rain cloud lantern bird insect leaves petals stars bubbles fireflies animation overlay", UiText.APPEARANCE_EFFECTS),
     SettingSearchEntry("Smooth scrolling", SettingsPage.Appearance, "scroll animation programmatic jump fling", UiText.APPEARANCE_SMOOTH),
     SettingSearchEntry("Scrollbar visibility", SettingsPage.Appearance, "scrollbar automatic always hidden rounded thumb", UiText.APPEARANCE_SCROLLBAR),
@@ -548,51 +686,59 @@ private val settingSearchEntries = listOf(
 private fun SettingsSidebar(
     page: SettingsPage,
     query: String,
+    favoritesOpen: Boolean,
+    onFavorites: () -> Unit,
     caveMode: Boolean,
     width: Dp,
     onQueryChange: (String) -> Unit,
     onSelect: (SettingsPage) -> Unit,
 ) {
     val pageScrollState = rememberScrollState()
+    val narrow = width < 220.dp
+    val navInset = if (narrow) 8.dp else 16.dp
     Column(
         Modifier.width(width)
             .fillMaxHeight()
-            .then(if (isGlassTheme) Modifier else Modifier.background(AniLifeColors.SettingsBackground))
             .padding(top = 18.dp),
     ) {
-        Text(
-            uiText(UiText.SETTINGS),
-            color = AniLifeColors.Foreground,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 24.dp),
-        )
+        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = navInset), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                uiText(UiText.SETTINGS),
+                color = AniLifeColors.Foreground,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            FavoriteButton(favoritesOpen, uiText(UiText.SETTINGS_FAVORITES), onFavorites)
+        }
         Spacer(Modifier.height(12.dp))
-        SidebarSearch(query = query, onQueryChange = onQueryChange)
+        SidebarSearch(query = query, onQueryChange = onQueryChange, inset = navInset)
         Spacer(Modifier.height(12.dp))
         GlassSelectionColumn(
             Modifier.weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(pageScrollState)
-                .padding(horizontal = 20.dp),
-            lensHeight = 44.dp,
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+                .padding(horizontal = navInset, vertical = 2.dp),
+            lensHeight = 40.dp,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            SettingsPage.entries.filter {
-                (caveMode || it != SettingsPage.Cave) &&
-                    (!caveMode || it !in setOf(SettingsPage.Servers, SettingsPage.Accounts, SettingsPage.Data, SettingsPage.Downloads))
-            }.forEach { entry ->
-                val selected = entry == page && query.isBlank()
+            SettingsPage.entries.filter { it.visibleInMode(caveMode) }.forEach { entry ->
+                val selected = entry == page && query.isBlank() && !favoritesOpen
+                val requester = remember(entry) { BringIntoViewRequester() }
+                LaunchedEffect(selected) {
+                    if (selected) requester.bringIntoView()
+                }
                 Row(
-                    Modifier.fillMaxWidth()
-                        .height(44.dp)
+                    Modifier.fillMaxWidth().bringIntoViewRequester(requester)
+                        .height(40.dp)
                         .clip(if (isLiquidGlass) CircleShape else RoundedCornerShape(10.dp))
                         .then(
                             if (isGlassTheme && selected) Modifier.glassAnchor()
                             else Modifier.background(if (selected) AniLifeColors.SettingsSelected else Color.Transparent),
                         )
                         .clickable { onSelect(entry) }
-                        .padding(start = 17.dp, end = 12.dp),
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .padding(horizontal = if (narrow) 9.dp else 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -601,11 +747,11 @@ private fun SettingsSidebar(
                         tint = if (selected) AniLifeColors.SettingsSelectedForeground else AniLifeColors.MutedForeground,
                         modifier = Modifier.size(18.dp),
                     )
-                    Spacer(Modifier.width(13.dp))
+                    Spacer(Modifier.width(if (narrow) 8.dp else 12.dp))
                     Text(
                         uiText(entry.titleKey),
                         color = if (selected) AniLifeColors.SettingsSelectedForeground else AniLifeColors.MutedForeground,
-                        fontSize = 14.sp,
+                        fontSize = if (narrow) 13.sp else 14.sp,
                         fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                     )
                 }
@@ -615,9 +761,9 @@ private fun SettingsSidebar(
 }
 
 @Composable
-private fun SidebarSearch(query: String, onQueryChange: (String) -> Unit) {
+private fun SidebarSearch(query: String, onQueryChange: (String) -> Unit, inset: Dp) {
     Row(
-        Modifier.padding(horizontal = 16.dp)
+        Modifier.padding(horizontal = inset)
             .fillMaxWidth()
             .height(38.dp)
             .then(
@@ -645,29 +791,71 @@ private fun SidebarSearch(query: String, onQueryChange: (String) -> Unit) {
             decorationBox = { inner ->
                 Box {
                     if (query.isBlank()) {
-                        Text(uiText(UiText.SEARCH_SETTINGS), color = AniLifeColors.MutedForeground, fontSize = 13.sp)
+                        Text(uiText(UiText.SEARCH_SETTINGS), color = AniLifeColors.MutedForeground, fontSize = 13.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     inner()
                 }
             },
         )
+        if (query.isNotEmpty()) {
+            IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Rounded.Close, uiText(UiText.CLEAR_SEARCH), Modifier.size(15.dp), tint = AniLifeColors.Foreground)
+            }
+        }
     }
 }
 
 @Composable
-private fun SettingsHeader(title: String, subtitle: String) {
-    Column(Modifier.fillMaxWidth().padding(start = 26.dp, top = 20.dp, bottom = 14.dp)) {
-        Text(title, color = AniLifeColors.Foreground, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        Text(subtitle, color = AniLifeColors.MutedForeground, fontSize = 13.sp)
+private fun SettingsHeader(title: String, subtitle: String, inset: Dp, onJump: ((PlayerSection) -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = inset + 4.dp, end = 18.dp, top = 16.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = AniLifeColors.Foreground, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = AniLifeColors.MutedForeground, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (onJump != null) {
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                GlassButton(onClick = { expanded = true }, compact = true) {
+                    Text(uiText(UiText.SETTING_JUMP), fontSize = 13.sp)
+                    Icon(Icons.Rounded.ExpandMore, null, Modifier.size(16.dp))
+                }
+                AppDropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                    PlayerSection.entries.forEach { section ->
+                        DropdownMenuItem(
+                            text = { Text(uiText(section.title), fontSize = 13.sp) },
+                            onClick = { expanded = false; onJump(section) },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun SearchResults(results: List<SettingSearchEntry>, onOpen: (SettingsPage) -> Unit) {
+private fun FavoriteButton(active: Boolean, label: String, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand)) {
+        Icon(Icons.Rounded.Star, label, Modifier.size(19.dp),
+            tint = if (active) AniLifeColors.Primary else AniLifeColors.MutedForeground.copy(alpha = 0.6f))
+    }
+}
+
+@Composable
+private fun SearchResults(
+    results: List<SettingSearchEntry>,
+    favorites: Set<String>,
+    favoritesOpen: Boolean,
+    onFavorite: (SettingSearchEntry) -> Unit,
+    onOpen: (SettingSearchEntry) -> Unit,
+) {
     if (results.isEmpty()) {
         Text(
-            uiText(UiText.SETTINGS_SEARCH_EMPTY),
+            if (favoritesOpen) uiText(UiText.SETTINGS_FAVORITES_EMPTY) else uiText(UiText.SETTINGS_SEARCH_EMPTY),
             color = AniLifeColors.MutedForeground,
             fontSize = 13.sp,
             modifier = Modifier.padding(vertical = 12.dp),
@@ -678,13 +866,23 @@ private fun SearchResults(results: List<SettingSearchEntry>, onOpen: (SettingsPa
         Row(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .clickable { onOpen(result.page) }
+                .clickable { onOpen(result) }
+                .pointerHoverIcon(PointerIcon.Hand)
                 .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(result.page.icon, null, Modifier.size(18.dp), tint = AniLifeColors.MutedForeground)
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(if (LocalUiLanguage.current == UiLanguage.ENGLISH) result.label else uiText(result.display), color = AniLifeColors.Foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                Text(uiText(result.page.titleKey), color = AniLifeColors.MutedForeground, fontSize = 12.sp)
+                val section = result.playerSection
+                val path = uiText(result.page.titleKey) + if (section == null) "" else "  /  " + uiText(section.title)
+                Text(path, color = AniLifeColors.MutedForeground, fontSize = 12.sp)
+            }
+            val starred = result.display.name in favorites
+            val label = if (LocalUiLanguage.current == UiLanguage.ENGLISH) result.label else uiText(result.display)
+            FavoriteButton(starred, uiText(if (starred) UiText.SETTINGS_UNSTAR else UiText.SETTINGS_STAR, label)) {
+                onFavorite(result)
             }
             Icon(
                 Icons.Rounded.ChevronRight,
@@ -797,48 +995,46 @@ internal fun PlayerSettings(
     listeningForAction: PlayerAction?,
     onListen: (PlayerAction?) -> Unit,
     shortcutMessage: ShortcutMessage?,
+    anchor: (PlayerSection) -> Modifier = { Modifier },
 ) {
-    SettingsRow(
-        uiText(UiText.SETTING_PLAYBACK),
-        uiText(UiText.SETTING_PLAYBACK_HELP),
-    ) {
-        SettingsSegmented(
-            choices = listOf("sub" to uiText(UiText.SETTING_SUBTITLED), "dub" to uiText(UiText.SETTING_DUBBED)),
-            selected = settings.audio,
-            onSelect = { value -> onSettingsChange { it.copy(audio = value) } },
-        )
+    SettingsSection(uiText(PlayerSection.Playback.title), anchor(PlayerSection.Playback)) {
+        SettingsRow(
+            uiText(UiText.SETTING_AUDIO_DEFAULT),
+            uiText(UiText.SETTING_PLAYBACK_HELP),
+        ) {
+            SettingsSegmented(
+                choices = listOf("sub" to uiText(UiText.SETTING_SUBTITLED), "dub" to uiText(UiText.SETTING_DUBBED)),
+                selected = settings.audio,
+                onSelect = { value -> onSettingsChange { it.copy(audio = value) } },
+            )
+        }
+        SettingsRow(
+            uiText(UiText.RECOMMENDED_RESUME),
+            uiText(UiText.SETTING_RESUME_HELP),
+        ) {
+            SettingsSwitch(settings.resumePlayback) { enabled -> onSettingsChange { it.copy(resumePlayback = enabled) } }
+        }
+        SettingsRow(
+            uiText(UiText.SETTING_FULLSCREEN),
+            uiText(UiText.SETTING_FULLSCREEN_HELP),
+        ) {
+            SettingsSwitch(settings.fullscreenOnPlayback) { enabled -> onSettingsChange { it.copy(fullscreenOnPlayback = enabled) } }
+        }
+        SettingsRow(
+            uiText(UiText.SETTING_SUBMIT),
+            uiText(UiText.SETTING_SUBMIT_HELP),
+        ) {
+            SettingsStepper(
+                value = settings.aniListSubmitPercent,
+                valueLabel = "${settings.aniListSubmitPercent}%",
+                range = 10..100,
+                step = 5,
+                onChange = { value -> onSettingsChange { it.copy(aniListSubmitPercent = value) } },
+            )
+        }
     }
-    SettingsRow(
-        uiText(UiText.RECOMMENDED_RESUME),
-        uiText(UiText.SETTING_RESUME_HELP),
-    ) {
-        SettingsSwitch(settings.resumePlayback) { enabled -> onSettingsChange { it.copy(resumePlayback = enabled) } }
-    }
-    SettingsRow(
-        uiText(UiText.SETTING_FULLSCREEN),
-        uiText(UiText.SETTING_FULLSCREEN_HELP),
-    ) {
-        SettingsSwitch(settings.fullscreenOnPlayback) { enabled -> onSettingsChange { it.copy(fullscreenOnPlayback = enabled) } }
-    }
-    SettingsRow(
-        uiText(UiText.SETTING_AUTOPLAY),
-        uiText(UiText.SETTING_AUTOPLAY_HELP),
-    ) {
-        SettingsSwitch(settings.autoplayNextEpisode) { enabled -> onSettingsChange { it.copy(autoplayNextEpisode = enabled) } }
-    }
-    SettingsRow(
-        uiText(UiText.SETTING_SUBMIT),
-        uiText(UiText.SETTING_SUBMIT_HELP),
-    ) {
-        SettingsStepper(
-            value = settings.aniListSubmitPercent,
-            valueLabel = "${settings.aniListSubmitPercent}%",
-            range = 10..100,
-            step = 5,
-            onChange = { value -> onSettingsChange { it.copy(aniListSubmitPercent = value) } },
-        )
-    }
-    SettingsSection(uiText(UiText.SETTING_SKIPPING)) {
+    PlayerCustomizationSettings(settings, anchor, onSettingsChange)
+    SettingsSection(uiText(PlayerSection.Skipping.title), anchor(PlayerSection.Skipping)) {
         SettingsRow(
             uiText(UiText.SETTING_SKIP),
             uiText(UiText.SETTING_SKIP_HELP),
@@ -871,14 +1067,8 @@ internal fun PlayerSettings(
         ) {
             SettingsSwitch(settings.autoSkipOutro) { enabled -> onSettingsChange { it.copy(autoSkipOutro = enabled) } }
         }
-        SettingsRow(
-            uiText(UiText.SETTING_PAUSE_DETAILS),
-            uiText(UiText.SETTING_PAUSE_DETAILS_HELP),
-        ) {
-            SettingsSwitch(settings.pauseDetails) { enabled -> onSettingsChange { it.copy(pauseDetails = enabled) } }
-        }
     }
-    SettingsSection(uiText(UiText.SETTING_PICTURE)) {
+    SettingsSection(uiText(PlayerSection.Picture.title), anchor(PlayerSection.Picture)) {
         SettingsRow(
             uiText(UiText.SETTING_SCREEN_SIZE),
             uiText(UiText.SETTING_SCREEN_SIZE_HELP),
@@ -899,26 +1089,16 @@ internal fun PlayerSettings(
                 onSelect = { value -> onSettingsChange { it.copy(screenshotResolution = value) } },
             )
         }
-        SettingsRow(
-            uiText(UiText.SETTING_VOLUME),
-            uiText(UiText.SETTING_VOLUME_HELP),
-        ) {
-            SettingsSliderRow(
-                value = settings.volume.toFloat(),
-                valueRange = 0f..100f,
-                valueLabel = "${settings.volume}%",
-                onChange = { value -> onSettingsChange { it.copy(volume = value.toInt()) } },
-            )
-        }
     }
-KeyboardShortcutsSection(
+    KeyboardShortcutsSection(
+        modifier = anchor(PlayerSection.Shortcuts),
         bindings = settings.keyBindings,
         listeningForAction = listeningForAction,
         onListen = onListen,
         message = shortcutMessage,
         onBindingsChange = { bindings -> onSettingsChange { it.copy(keyBindings = bindings) } },
     )
-    SettingsSection(uiText(UiText.SETTING_PERFORMANCE)) {
+    SettingsSection(uiText(PlayerSection.Performance.title), anchor(PlayerSection.Performance)) {
         SettingsRow(
             uiText(UiText.SETTING_GPU),
             uiText(UiText.SETTING_GPU_HELP),
@@ -940,13 +1120,14 @@ KeyboardShortcutsSection(
 
 @Composable
 private fun KeyboardShortcutsSection(
+    modifier: Modifier,
     bindings: Map<PlayerAction, Key>,
     listeningForAction: PlayerAction?,
     onListen: (PlayerAction?) -> Unit,
     message: ShortcutMessage?,
     onBindingsChange: (Map<PlayerAction, Key>) -> Unit,
 ) {
-    SettingsSection(uiText(UiText.SHORTCUT_HEADING)) {
+    SettingsSection(uiText(PlayerSection.Shortcuts.title), modifier) {
         SettingsNote(uiText(UiText.SHORTCUT_HELP))
         val shape = RoundedCornerShape(12.dp)
         val shortcutListState = rememberLazyListState()
@@ -1548,6 +1729,11 @@ private fun DownloadSettings(
     val defaultDirectory = DirectMediaDownloader.defaultDownloadDirectory().toFile()
     val selectedDirectory = settings.downloadDirectory?.let(::File) ?: defaultDirectory
     val chooseDownloadTitle = uiText(UiText.DL_SETTING_CHOOSE_TITLE)
+    SettingsSectionTitle(uiText(UiText.SETTING_FILES))
+    SettingsRow(uiText(UiText.OFFLINE_MODE), uiText(UiText.OFFLINE_HELP)) {
+        SettingsSwitch(settings.offlineMode) { enabled -> onSettingsChange { it.copy(offlineMode = enabled) } }
+    }
+    DownloadStorageCleanup()
     SettingsRow(
         uiText(UiText.DL_SETTING_FOLDER),
         selectedDirectory.absolutePath,
@@ -1573,6 +1759,7 @@ private fun DownloadSettings(
         }
     }
     SettingsNote(uiText(UiText.DL_SETTING_URL_HELP))
+    SettingsSectionTitle(uiText(UiText.SETTING_RECAP_TOOLS))
     SettingsRow(
         uiText(UiText.DL_SETTING_RECAPS),
         recapSummary?.let {
@@ -1911,7 +2098,7 @@ private fun AutoDetectRow(
         if (folder.matches.size > 1) {
             Box {
                 SettingsButton(uiText(UiText.DL_SETTING_CHOOSE_MATCH)) { expanded = true }
-                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                     folder.matches.forEachIndexed { index, match ->
                         DropdownMenuItem(
                             text = { Text("${match.anime.title} · ${"%.0f".format(match.score * 100)}%", maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -2111,10 +2298,11 @@ internal fun NotificationSettings(
     val scope = rememberCoroutineScope()
     val status = notifier?.status?.collectAsState()?.value
     var testStatus by remember { mutableStateOf<me.enivzoy.anilife.app.data.DesktopNotificationResult?>(null) }
-    SettingsNote(uiText(UiText.NOTICE_SETTINGS_INTRO))
+    SettingsSectionTitle(uiText(UiText.SETTING_FEED))
     SettingsRow(uiText(UiText.NOTICE_SETTINGS_EPISODES), uiText(UiText.NOTICE_SETTINGS_EPISODES_HELP)) {
         SettingsSwitch(settings.episodeNotifications) { value -> onSettingsChange { it.copy(episodeNotifications = value) } }
     }
+    SettingsNote(uiText(UiText.NOTICE_SETTINGS_INTRO))
     SettingsRow(uiText(UiText.NOTICE_SETTINGS_RUNNING), uiText(UiText.NOTICE_SETTINGS_RUNNING_HELP)) {
         SettingsSwitch(settings.backgroundEpisodeChecks) { value -> onSettingsChange { it.copy(backgroundEpisodeChecks = value) } }
     }
@@ -2149,6 +2337,7 @@ internal fun NotificationSettings(
     SettingsRow(uiText(UiText.NOTICE_SETTINGS_DOWNLOADS), uiText(UiText.NOTICE_SETTINGS_DOWNLOADS_HELP)) {
         SettingsSwitch(settings.downloadNotifications) { value -> onSettingsChange { it.copy(downloadNotifications = value) } }
     }
+    SettingsSectionTitle(uiText(UiText.SETTING_SYSTEM_ALERTS))
     SettingsRow(uiText(UiText.NOTICE_SETTINGS_DESKTOP), uiText(UiText.NOTICE_SETTINGS_DESKTOP_HELP)) {
         SettingsSwitch(settings.desktopNotifications) { value -> onSettingsChange { it.copy(desktopNotifications = value) } }
     }
@@ -2177,6 +2366,11 @@ private fun ContentSettings(settings: AppSettings, onSettingsChange: ((AppSettin
             selected = settings.titleLanguage,
             onSelect = { value -> onSettingsChange { it.copy(titleLanguage = value) } },
         )
+    }
+    SettingsRow(uiText(UiText.SPOILER_PROTECTION), uiText(UiText.SPOILER_HELP)) {
+        SettingsSwitch(settings.spoilerProtection) { enabled ->
+            onSettingsChange { it.copy(spoilerProtection = enabled) }
+        }
     }
     SettingsRow(uiText(UiText.SETTINGS_DISCO_DISCO), uiText(UiText.SETTINGS_DISCO_HELP)) {
         SettingsSwitch(settings.showDiscoButton) { enabled ->
@@ -2316,19 +2510,96 @@ internal fun AppearanceSettings(
 
     SettingsSection(uiText(UiText.APPEARANCE_THEME)) {
         SettingsNote(uiText(UiText.APPEARANCE_THEME_HELP))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ThemeMode.entries.forEach { mode ->
-                ThemePreviewCard(
-                    mode = mode,
-                    selected = mode == themeMode,
-                    modifier = Modifier.weight(1f),
-                    onClick = { onSettingsChange { it.copy(themeMode = mode.storageKey) } },
-                )
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            val stacked = maxWidth < 450.dp
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThemeMode.entries.forEach { mode ->
+                    ThemePreviewCard(
+                        mode = mode,
+                        selected = mode == themeMode,
+                        modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
+                        onClick = { onSettingsChange { it.copy(themeMode = mode.storageKey) } },
+                    )
+                }
             }
         }
+    }
+    SettingsRow(uiText(UiText.APPEARANCE_BACKGROUND), uiText(UiText.APPEARANCE_BACKGROUND_HELP)) {
+        SettingsDropdown(
+            choices = listOf(
+                BackgroundMode.AURORA.name to uiText(UiText.APPEARANCE_AURORA),
+                BackgroundMode.STILL.name to uiText(UiText.APPEARANCE_STILL),
+                BackgroundMode.SOLID.name to uiText(UiText.APPEARANCE_SOLID),
+                BackgroundMode.IMAGE.name to uiText(UiText.APPEARANCE_IMAGE),
+            ),
+            selected = settings.backgroundMode.name,
+            onSelect = { mode -> onSettingsChange { it.copy(backgroundMode = BackgroundMode.parse(mode)) } },
+        )
+    }
+    if (settings.backgroundMode == BackgroundMode.AURORA) {
+        SettingsRow(uiText(UiText.APPEARANCE_AURORA_SPEED)) {
+            SettingsSliderRow(settings.auroraSpeed, .25f..2f, "${(settings.auroraSpeed * 100).roundToInt()}%") { speed ->
+                onSettingsChange { it.copy(auroraSpeed = speed) }
+            }
         }
+    }
+    if (settings.backgroundMode == BackgroundMode.AURORA || settings.backgroundMode == BackgroundMode.STILL) {
+        SettingsRow(uiText(UiText.APPEARANCE_AURORA_INTENSITY)) {
+            SettingsSliderRow(settings.auroraIntensity, 0f..1.5f, "${(settings.auroraIntensity * 100).roundToInt()}%") { intensity ->
+                onSettingsChange { it.copy(auroraIntensity = intensity) }
+            }
+        }
+    }
+    WallpaperSettings(settings, onSettingsChange)
+    TypefaceSettings(settings, onSettingsChange)
+    SettingsSection(uiText(UiText.APPEARANCE)) {
+        SettingsRow(uiText(UiText.COMPACT_UI)) {
+            SettingsSwitch(settings.compactInterface) { on -> onSettingsChange { it.copy(compactInterface = on) } }
+        }
+        SettingsRow(uiText(UiText.ACTIVITY_PILL)) {
+            SettingsSwitch(settings.activityPill) { on -> onSettingsChange { it.copy(activityPill = on) } }
+        }
+        SettingsRow(uiText(UiText.WATCH_SUGGESTIONS)) {
+            SettingsSwitch(settings.historySuggestions) { on -> onSettingsChange { it.copy(historySuggestions = on) } }
+        }
+        var editing by remember { mutableStateOf(false) }
+        SettingsRow(uiText(UiText.SHORTCUTS_SIDEBAR)) {
+            SettingsButton(uiText(if (editing) UiText.DONE else UiText.PLAYER_EDIT)) { editing = !editing }
+        }
+        if (editing) {
+            val shortcuts = listOfNotNull(
+                UiText.BROWSE, UiText.SCHEDULE, UiText.LIBRARY,
+                UiText.MANGA_LIBRARY.takeIf { settings.expManga },
+                UiText.NOVELS.takeIf { settings.expLightNovels || settings.expWebNovels },
+                UiText.DOWNLOADS, UiText.PROVIDERS, UiText.SPOTIFY, UiText.RANDOM_PICK,
+            )
+            val hidden = settings.hiddenShortcuts.split(',')
+            for (shortcut in shortcuts) {
+                SettingsRow(uiText(shortcut)) {
+                    SettingsSwitch(shortcut.name !in hidden) { visible ->
+                        onSettingsChange {
+                            val updated = it.hiddenShortcuts.split(',').filter(String::isNotBlank).toMutableSet()
+                            if (visible) updated.remove(shortcut.name) else updated.add(shortcut.name)
+                            it.copy(hiddenShortcuts = updated.joinToString(","))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SettingsSection(uiText(UiText.APPEARANCE_THEME_COLORS)) {
+        ThemeEditor(
+            css = settings.themeCss,
+            onChange = { css -> onSettingsChange { it.chooseTheme(css) } },
+            replacementVersion = presetReplacementVersion,
+            onEditStarted = { onSettingsChange { it.chooseTheme(it.themeCss) } },
+        )
+    }
 
-        SettingsSection(uiText(UiText.APPEARANCE_MOTION)) {
+    SettingsSection(uiText(UiText.APPEARANCE_MOTION)) {
+        SettingsRow(uiText(UiText.PERFORMANCE_MODE), uiText(UiText.PERFORMANCE_HELP)) {
+            SettingsSwitch(settings.performanceMode) { enabled -> onSettingsChange { it.copy(performanceMode = enabled) } }
+        }
         SettingsRow(
             uiText(UiText.RECOMMENDED_REFRESH),
             uiText(UiText.APPEARANCE_REFRESH_HELP),
@@ -2440,51 +2711,6 @@ internal fun AppearanceSettings(
         }
     }
 
-    val chooseFontTitle = uiText(UiText.APPEARANCE_CHOOSE_FONT)
-    SettingsSection(uiText(UiText.APPEARANCE_TYPEFACE)) {
-        SettingsRow(
-            uiText(UiText.APPEARANCE_FONT),
-            uiText(UiText.APPEARANCE_FONT_HELP),
-        ) {
-            SettingsDropdown(
-                choices = AppSettingsStore.fontFamilies.map { it to uiText(fontLabel(it)) },
-                selected = settings.appFont,
-                onSelect = { value -> onSettingsChange { it.copy(appFont = value) } },
-            )
-        }
-        SettingsRow(
-            uiText(UiText.APPEARANCE_CUSTOM_FONT),
-            uiText(UiText.APPEARANCE_CUSTOM_FONT_HELP),
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        val parent = java.awt.Frame()
-                        parent.isVisible = false
-                        val dialog = java.awt.FileDialog(parent, chooseFontTitle, java.awt.FileDialog.LOAD)
-                        dialog.isVisible = true
-                        val selected = dialog.file?.let { java.io.File(dialog.directory, it) }
-                        parent.dispose()
-                        if (selected != null) {
-                            onSettingsChange { it.copy(appFontFile = selected.absolutePath) }
-                        }
-                    },
-                ) { Text(uiText(UiText.APPEARANCE_CHOOSE_FONT_FILE)) }
-                if (settings.appFontFile.isNotBlank()) {
-                    OutlinedButton(onClick = { onSettingsChange { it.copy(appFontFile = "") } }) { Text(uiText(UiText.APPEARANCE_CLEAR_FONT)) }
-                }
-            }
-        }
-    }
-
-    SettingsSection(uiText(UiText.APPEARANCE_THEME_COLORS)) {
-        ThemeEditor(
-            css = settings.themeCss,
-            onChange = { css -> onSettingsChange { it.chooseTheme(css) } },
-            replacementVersion = presetReplacementVersion,
-            onEditStarted = { onSettingsChange { it.chooseTheme(it.themeCss) } },
-        )
-    }
     Column(Modifier.fillMaxWidth().bringIntoViewRequester(holidayRequester).onGloballyPositioned { holidayPositioned = true }) {
         SettingsSection(uiText(UiText.PRESET_HOLIDAY)) {
             SettingsNote(uiText(UiText.APPEARANCE_HOLIDAY_HELP))
@@ -2514,6 +2740,64 @@ internal fun AppearanceSettings(
 }
 
 @Composable
+private fun TypefaceSettings(settings: AppSettings, onSettingsChange: ((AppSettings) -> AppSettings) -> Unit) {
+    val chooseFontTitle = uiText(UiText.APPEARANCE_CHOOSE_FONT)
+    val custom = settings.appFontFile.isNotBlank()
+    SettingsSection(uiText(UiText.APPEARANCE_TYPEFACE)) {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().padding(top = 8.dp)
+                .background(AniLifeColors.Card.copy(alpha = .62f), RoundedCornerShape(16.dp))
+                .border(1.dp, AniLifeColors.Border, RoundedCornerShape(16.dp)).padding(14.dp),
+        ) {
+            val stacked = maxWidth < if (custom) 660.dp else 550.dp
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text("Aa", color = AniLifeColors.Primary, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+                    Column(Modifier.weight(1f)) {
+                        Text(if (custom) java.io.File(settings.appFontFile).name else uiText(UiText.APPEARANCE_FONT),
+                            color = AniLifeColors.Foreground, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(uiText(if (custom) UiText.APPEARANCE_CUSTOM_FONT else UiText.APPEARANCE_CUSTOM_FONT_HELP),
+                            color = AniLifeColors.MutedForeground, fontSize = 12.sp, lineHeight = 17.sp)
+                    }
+                }
+                if (!custom) {
+                    SettingsDropdown(
+                        choices = AppSettingsStore.fontFamilies.map { it to uiText(fontLabel(it)) },
+                        selected = settings.appFont,
+                        onSelect = { value -> onSettingsChange { it.copy(appFont = value) } },
+                    )
+                } else {
+                    GlassButton(onClick = { onSettingsChange { it.copy(appFontFile = "") } }) {
+                        Text(uiText(UiText.APPEARANCE_CLEAR_FONT), fontSize = 13.sp)
+                    }
+                }
+                GlassButton(
+                    onClick = {
+                        val dialog = java.awt.FileDialog(null as java.awt.Frame?, chooseFontTitle, java.awt.FileDialog.LOAD)
+                        try {
+                            dialog.isVisible = true
+                            dialog.file?.let { name ->
+                                val file = java.io.File(dialog.directory, name)
+                                onSettingsChange { it.copy(appFontFile = file.absolutePath) }
+                            }
+                        } finally {
+                            dialog.dispose()
+                        }
+                    },
+                    leadingIcon = Icons.Rounded.FolderOpen,
+                    containerColor = AniLifeColors.SettingsControl,
+                ) { Text(uiText(UiText.APPEARANCE_CHOOSE_FONT_FILE), fontSize = 13.sp) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ThemePreviewCard(
     mode: ThemeMode,
     selected: Boolean,
@@ -2526,45 +2810,50 @@ private fun ThemePreviewCard(
             .clip(RoundedCornerShape(12.dp))
             .border(if (selected) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
             .background(AniLifeColors.Card)
-            .clickable(onClick = onClick)
-            .padding(8.dp),
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         val appearance = LocalAppearance.current
         CompositionLocalProvider(LocalAppearance provides appearance.copy(themeMode = mode)) {
             ArtworkBackdrop(
-                modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.Background),
-                source = { if (isGlassTheme) AmbientWallpaper(mode.glassStyle) },
+                modifier = Modifier.fillMaxWidth().height(68.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.Background),
+                source = { AmbientWallpaper(mode.glassStyle) },
             ) {
                 Box(
-                    Modifier.padding(5.dp).size(width = 11.dp, height = 38.dp)
+                    Modifier.padding(7.dp).size(width = 15.dp, height = 54.dp)
                         .then(
                             if (isGlassTheme) Modifier.glassSurface(if (isLiquidGlass) CircleShape else RoundedCornerShape(4.dp))
                             else Modifier.clip(RoundedCornerShape(4.dp)).background(AniLifeColors.Sidebar),
                         ),
                 )
-                Box(
-                    Modifier.align(Alignment.TopEnd).padding(7.dp).size(width = 34.dp, height = 6.dp)
-                        .clip(RoundedCornerShape(3.dp)).background(AniLifeColors.Muted),
-                )
+                Column(Modifier.align(Alignment.CenterStart).padding(start = 30.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.size(56.dp, 6.dp).background(AniLifeColors.Foreground.copy(alpha = .80f), CircleShape))
+                    Box(Modifier.size(38.dp, 4.dp).background(AniLifeColors.MutedForeground, CircleShape))
+                    Box(Modifier.size(29.dp, 11.dp).background(AniLifeColors.Primary, CircleShape))
+                }
                 Box(
                     Modifier.align(Alignment.BottomEnd).padding(7.dp)
-                        .size(width = 52.dp, height = 18.dp)
+                        .size(width = 44.dp, height = 24.dp)
                         .glassSurface(shape = if (isLiquidGlass) CircleShape else RoundedCornerShape(5.dp), alpha = 0.4f),
                 )
             }
         }
-        Text(
-            uiText(when (mode) {
-                ThemeMode.DEFAULT -> UiText.APPEARANCE_THEME_DEFAULT
-                ThemeMode.FROSTED_GLASS -> UiText.APPEARANCE_THEME_FROSTED
-                ThemeMode.LIQUID_GLASS -> UiText.APPEARANCE_THEME_LIQUID
-            }),
-            color = if (selected) AniLifeColors.Primary else AniLifeColors.Foreground,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                uiText(when (mode) {
+                    ThemeMode.DEFAULT -> UiText.APPEARANCE_THEME_DEFAULT
+                    ThemeMode.FROSTED_GLASS -> UiText.APPEARANCE_THEME_FROSTED
+                    ThemeMode.LIQUID_GLASS -> UiText.APPEARANCE_THEME_LIQUID
+                }),
+                modifier = Modifier.weight(1f),
+                color = if (selected) AniLifeColors.Primary else AniLifeColors.Foreground,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (selected) Icon(Icons.Rounded.CheckCircle, null, Modifier.size(17.dp), tint = AniLifeColors.Primary)
+        }
     }
 }
 
@@ -2658,6 +2947,7 @@ private fun DataSettings(
     var busy by remember { mutableStateOf<Pair<UiText, Pair<Int, Int>?>?>(null) }
     var result by remember { mutableStateOf<DataResult?>(null) }
     var pendingRestore by remember { mutableStateOf<BackupDocument?>(null) }
+    var localRestore by remember { mutableStateOf(false) }
     val saveTitle = uiText(UiText.DATA_SAVE_TITLE)
     val chooseTitle = uiText(UiText.DATA_CHOOSE_TITLE)
     val exportTitle = uiText(UiText.DATA_EXPORT_TITLE)
@@ -2695,6 +2985,7 @@ private fun DataSettings(
     }
 
     fun chooseBackup() {
+        localRestore = false
         val source = chooseDataFile(chooseTitle, save = false) ?: return
         run(UiText.DATA_BUSY_READING) {
             val document = withContext(Dispatchers.IO) {
@@ -2708,7 +2999,8 @@ private fun DataSettings(
 
     fun restore(document: BackupDocument) {
         run(UiText.DATA_BUSY_RESTORING) {
-            val summary = transfer.restore(document, applySettings = onSettingsChange, onProgress = progressLabel(UiText.DATA_BUSY_RESTORING))
+            val importer = if (localRestore) DataTransfer(repository, syncSaved = { false }) else transfer
+            val summary = importer.restore(document, applySettings = onSettingsChange, onProgress = progressLabel(UiText.DATA_BUSY_RESTORING))
             DataResult.Restored(summary, document)
         }
     }
@@ -2742,7 +3034,24 @@ private fun DataSettings(
         }
     }
 
+    RecentAnimeSettings(settings, onSettingsChange)
     SettingsSection(uiText(UiText.DATA_BACKUP_SECTION)) {
+        SettingsRow(uiText(UiText.SESSION_RESTORE)) {
+            SettingsSwitch(settings.recoverSession) { on -> onSettingsChange { it.copy(recoverSession = on) } }
+        }
+        RecoverySettings(settings, onSettingsChange, busy == null) { point ->
+            run(UiText.DATA_BUSY_READING) {
+                try {
+                    pendingRestore = withContext(Dispatchers.IO) { recoveryCopies.read(point) }
+                    localRestore = true
+                    DataResult.Empty
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    DataResult.Message(SettingsFeedback(UiText.RECOVERY_BAD), isError = true)
+                }
+            }
+        }
         SettingsRow(
             uiText(UiText.DATA_BACKUP),
             uiText(UiText.DATA_BACKUP_HELP),
@@ -2945,6 +3254,7 @@ private fun AppSettingsPage(
         if (DnsProvider.parse(settings.dnsProvider).isFiltering) {
             SettingsNote(uiText(UiText.DNS_FILTERING_NOTE))
         }
+        ConnectionCheck(settings)
     }
 
     Spacer(Modifier.height(26.dp))
@@ -2989,8 +3299,17 @@ private fun AppSettingsPage(
         ExperimentalRow(uiText(UiText.MANGA), uiText(UiText.MANGA_HELP), settings.expManga) { enabled ->
             onSettingsChange { it.copy(expManga = enabled) }
         }
-        ExperimentalRow(uiText(UiText.WEB_NOVELS), uiText(UiText.NOVEL_PLANNED), false, enabled = false) {}
-        ExperimentalRow(uiText(UiText.LIGHT_NOVELS), uiText(UiText.NOVEL_PLANNED), false, enabled = false) {}
+        if (settings.expManga) {
+            ExperimentalRow(uiText(UiText.READING_CLEANUP), uiText(UiText.READING_CLEANUP_HELP), settings.mangaAutoCleanup) { on ->
+                onSettingsChange { it.copy(mangaAutoCleanup = on) }
+            }
+        }
+        ExperimentalRow(uiText(UiText.WEB_NOVELS), uiText(UiText.WEB_HELP), settings.expWebNovels) { on ->
+            onSettingsChange { it.copy(expWebNovels = on) }
+        }
+        ExperimentalRow(uiText(UiText.LIGHT_NOVELS), uiText(UiText.EPUB_HELP), settings.expLightNovels) { on ->
+            onSettingsChange { it.copy(expLightNovels = on) }
+        }
         ExperimentalRow(
             title = uiText(UiText.APP_AMBIENCE),
             description = uiText(UiText.APP_AMBIENCE_HELP),
@@ -3144,7 +3463,13 @@ private fun ExperimentalRow(
 private fun DiagnosticsSettings(
     settings: AppSettings,
     onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
+    currentVersion: String,
+    downloadJobs: StateFlow<List<DownloadJob>>?,
 ) {
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<UiText?>(null) }
+    val title = uiText(UiText.DIAG_EXPORT)
     val requiredByExperiment = settings.diagnosticsLocked
     SettingsSection(uiText(UiText.DIAGNOSTICS)) {
         SettingsRow(
@@ -3158,6 +3483,27 @@ private fun DiagnosticsSettings(
                 onSettingsChange { it.copy(diagnosticsEnabled = enabled) }
             }
         }
+        SettingsRow(title, uiText(UiText.DIAG_HELP)) {
+            SettingsButton(uiText(UiText.DATA_EXPORT_BUTTON), enabled = !saving) {
+                val file = chooseDataFile(title, save = true, suggested = "AniLife-diagnostics.txt", extension = ".txt")
+                    ?: return@SettingsButton
+                saving = true
+                result = null
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { Files.writeString(file, diagnosticSummary(settings, currentVersion)) }
+                        result = UiText.DIAG_SAVED
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        result = UiText.DATA_FAILED
+                    } finally {
+                        saving = false
+                    }
+                }
+            }
+        }
+        result?.let { SettingsNote(uiText(it)) }
         SettingsNote(uiText(UiText.DIAGNOSTIC_PRIVACY))
         if (requiredByExperiment) {
             SettingsNote(uiText(UiText.DIAGNOSTIC_UNLOCK))
@@ -3166,202 +3512,9 @@ private fun DiagnosticsSettings(
             SettingsNote(uiText(UiText.DIAGNOSTIC_PAUSED))
         }
     }
+    LiveDiagnostics(downloadJobs)
 }
 
-@Composable
-private fun AboutSettings(currentVersion: String, settings: AppSettings) {
-    val uriHandler = LocalUriHandler.current
-    var linkError by remember { mutableStateOf(false) }
-
-    fun openLink(uri: String) {
-        try {
-            uriHandler.openUri(uri)
-            linkError = false
-        } catch (_: Exception) {
-            linkError = true
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        AboutCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(54.dp).clip(CircleShape).background(AniLifeColors.Primary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Rounded.PlayCircle,
-                        contentDescription = null,
-                        tint = AniLifeColors.PrimaryForeground,
-                        modifier = Modifier.size(38.dp),
-                    )
-                }
-                Column(
-                    Modifier.padding(start = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text("AniLife", color = AniLifeColors.Foreground, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    Text(uiText(UiText.ABOUT_VERSION, currentVersion), color = AniLifeColors.MutedForeground, fontSize = 13.sp)
-                }
-            }
-
-            AboutLinkRow("W", uiText(UiText.ABOUT_WEBSITE), "anilife.cc") {
-                openLink("https://anilife.cc")
-            }
-            AboutLinkRow("D", uiText(UiText.ABOUT_DISCORD), uiText(UiText.ABOUT_COMMUNITY)) {
-                openLink("https://discord.gg/C3EUYzdfZZ")
-            }
-
-            Text(
-                uiText(UiText.ABOUT_DESCRIPTION),
-                color = AniLifeColors.MutedForeground,
-                fontSize = 13.sp,
-                lineHeight = 20.sp,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    Icons.Rounded.Favorite,
-                    contentDescription = null,
-                    tint = AniLifeColors.Primary,
-                    modifier = Modifier.size(17.dp),
-                )
-                Text(
-                    uiText(UiText.ABOUT_LOVE),
-                    color = AniLifeColors.Foreground,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Row(
-                Modifier.clip(RoundedCornerShape(8.dp))
-                    .clickable { openLink("https://github.com/anilifecommunity/kotlindesktop") }
-                    .padding(vertical = 3.dp, horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Rounded.Star,
-                    contentDescription = null,
-                    tint = AniLifeColors.MutedForeground,
-                    modifier = Modifier.size(15.dp),
-                )
-                Text(
-                    uiText(UiText.ABOUT_STAR),
-                    color = AniLifeColors.MutedForeground,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            if (linkError) {
-                Text(
-                    uiText(UiText.ABOUT_LINK_ERROR),
-                    color = AniLifeColors.Destructive,
-                    fontSize = 12.sp,
-                )
-            }
-        }
-
-        AboutCard {
-            Text(uiText(UiText.ABOUT_SHORTCUT_HEADING), color = AniLifeColors.Foreground, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                uiText(UiText.ABOUT_SHORTCUT_HELP),
-                color = AniLifeColors.MutedForeground,
-                fontSize = 12.sp,
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PlayerAction.entries.chunked(2).forEach { actions ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        actions.forEach { action ->
-                            AboutShortcut(
-                                Modifier.weight(1f),
-                                playerKeyText(settings.keyBindings[action] ?: DefaultPlayerKeyBindings.getValue(action), LocalUiLanguage.current),
-                                uiText(playerActionText(action)),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AboutCard(content: @Composable ColumnScope.() -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    Column(
-        Modifier.fillMaxWidth()
-            .clip(shape)
-            .background(AniLifeColors.Card)
-            .border(1.dp, AniLifeColors.Border, shape)
-            .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        content = content,
-    )
-}
-
-@Composable
-private fun AboutLinkRow(
-    badge: String,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(shape)
-            .background(AniLifeColors.Background)
-            .border(1.dp, AniLifeColors.Border, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(32.dp).clip(CircleShape).background(AniLifeColors.Primary),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(badge, color = AniLifeColors.PrimaryForeground, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        }
-        Column(
-            Modifier.weight(1f).padding(start = 10.dp, end = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(title, color = AniLifeColors.Foreground, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = AniLifeColors.MutedForeground, fontSize = 12.sp, lineHeight = 17.sp)
-        }
-        Icon(
-            Icons.Rounded.Link,
-            contentDescription = uiText(UiText.ABOUT_OPEN, title),
-            tint = AniLifeColors.MutedForeground,
-            modifier = Modifier.size(17.dp),
-        )
-    }
-}
-
-@Composable
-private fun AboutShortcut(modifier: Modifier, keyLabel: String, description: String) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        val shape = RoundedCornerShape(7.dp)
-        Text(
-            keyLabel,
-            Modifier.clip(shape)
-                .background(AniLifeColors.Background)
-                .border(1.dp, AniLifeColors.Border, shape)
-                .padding(horizontal = 7.dp, vertical = 5.dp),
-            color = AniLifeColors.Foreground,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-        Text(
-            description,
-            Modifier.weight(1f).padding(start = 8.dp),
-            color = AniLifeColors.MutedForeground,
-            fontSize = 11.sp,
-            maxLines = 2,
-            lineHeight = 15.sp,
-        )
-    }
-}
 
 private fun fontLabel(value: String): UiText = when (value) {
     "Serif" -> UiText.CAPTION_SERIF
@@ -3371,18 +3524,63 @@ private fun fontLabel(value: String): UiText = when (value) {
 }
 
 @Composable
-private fun SettingsRow(
+private fun RecoverySettings(
+    settings: AppSettings,
+    onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
+    enabled: Boolean,
+    onChoose: (RecoveryPoint) -> Unit,
+) {
+    val revision by recoveryCopies.revision.collectAsState()
+    val failed by recoveryCopies.failed.collectAsState()
+    var points by remember { mutableStateOf(emptyList<RecoveryPoint>()) }
+    var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(revision) {
+        points = withContext(Dispatchers.IO) { recoveryCopies.list() }
+    }
+    SettingsRow(uiText(UiText.AUTO_BACKUPS), uiText(UiText.AUTO_BACKUPS_HELP)) {
+        SettingsSwitch(settings.automaticBackups) { value -> onSettingsChange { it.copy(automaticBackups = value) } }
+    }
+    if (failed && settings.automaticBackups) SettingsNote(uiText(UiText.RECOVERY_FAILED))
+    if (points.isEmpty()) return
+    SettingsButton(uiText(UiText.RECOVERY_LIST) + " (" + points.size + ")") { expanded = !expanded }
+    if (expanded) {
+        val format = remember { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT) }
+        points.forEach { point ->
+            SettingsRow(
+                uiText(if (point.beforeUpdate) UiText.RECOVERY_UPDATE else UiText.RECOVERY_DAILY),
+                format.format(java.util.Date(point.timestamp)),
+            ) {
+                SettingsButton(uiText(UiText.DATA_RESTORE_BUTTON), enabled) { onChoose(point) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsRow(
     title: String,
     description: String? = null,
     control: @Composable () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered = interaction.collectIsHoveredAsState()
+    val highlight = AniLifeColors.Foreground.copy(alpha = 0.045f)
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 13.dp),
+        Modifier.fillMaxWidth()
+            .hoverable(interaction)
+            .drawBehind {
+                if (hovered.value) {
+                    val inset = 6.dp.toPx()
+                    drawRoundRect(highlight, Offset(-inset, 0f), size.copy(width = size.width + 2 * inset),
+                        CornerRadius(10.dp.toPx()))
+                }
+            }
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
-            Modifier.weight(1f).padding(end = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            Modifier.weight(1f).padding(end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(title, color = AniLifeColors.Foreground, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             if (description != null) {
@@ -3394,16 +3592,32 @@ private fun SettingsRow(
 }
 
 @Composable
-private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
+internal fun SettingsSection(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier.fillMaxWidth()) {
+        SettingsSectionTitle(title)
+        content()
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(title: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Text(
             title,
-            color = AniLifeColors.Foreground,
+            color = AniLifeColors.Primary,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = 16.dp, bottom = 2.dp),
+            modifier = Modifier.semantics { heading() },
         )
-        content()
+        Box(Modifier.weight(1f).height(1.dp).background(AniLifeColors.SettingsDivider))
     }
 }
 
@@ -3521,7 +3735,7 @@ internal fun SettingsSwitch(checked: Boolean, enabled: Boolean = true, modifier:
 }
 
 @Composable
-private fun SettingsStepper(
+internal fun SettingsStepper(
     value: Int,
     valueLabel: String,
     range: IntRange,
@@ -3530,27 +3744,28 @@ private fun SettingsStepper(
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(valueLabel, color = AniLifeColors.Foreground, fontSize = 13.sp)
-        StepperButton("−") { onChange((value - step).coerceIn(range.first, range.last)) }
-        StepperButton("+") { onChange((value + step).coerceIn(range.first, range.last)) }
+        StepperButton("−", value > range.first) { onChange((value - step).coerceIn(range.first, range.last)) }
+        StepperButton("+", value < range.last) { onChange((value + step).coerceIn(range.first, range.last)) }
     }
 }
 
 @Composable
-private fun StepperButton(label: String, onClick: () -> Unit) {
+private fun StepperButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.size(28.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(AniLifeColors.SettingsControl)
             .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = AniLifeColors.Foreground, fontSize = 15.sp)
+        Text(label, color = if (enabled) AniLifeColors.Foreground else AniLifeColors.MutedForeground, fontSize = 15.sp)
     }
 }
 
 @Composable
-private fun SettingsSliderRow(
+internal fun SettingsSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     valueLabel: String,
@@ -3583,16 +3798,8 @@ internal fun SettingsDropdown(
     val selectedLabel = choices.firstOrNull { it.first == selected }?.second ?: selected
     var expanded by remember { mutableStateOf(false) }
     Box {
-        Row(
-            Modifier.clip(RoundedCornerShape(8.dp))
-                .background(AniLifeColors.SettingsControl)
-                .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp))
-                .clickable { expanded = true }
-                .padding(start = 12.dp, end = 9.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(selectedLabel, color = AniLifeColors.Foreground, fontSize = 12.sp)
-            Spacer(Modifier.width(6.dp))
+        GlassButton(onClick = { expanded = true }, compact = true) {
+            Text(selectedLabel, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Icon(
                 Icons.Rounded.ExpandMore,
                 contentDescription = null,
@@ -3600,10 +3807,11 @@ internal fun SettingsDropdown(
                 modifier = Modifier.size(16.dp),
             )
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.appEnter()) {
+        AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             choices.forEach { (value, label) ->
                 DropdownMenuItem(
-                    text = { Text(label, fontSize = 13.sp) },
+                    text = { Text(label, fontSize = 13.sp, fontWeight = if (value == selected) FontWeight.Bold else FontWeight.Normal) },
+                    trailingIcon = if (value == selected) ({ Icon(Icons.Rounded.CheckCircle, null, Modifier.size(16.dp), tint = AniLifeColors.Primary) }) else null,
                     onClick = {
                         onSelect(value)
                         expanded = false
@@ -3616,19 +3824,8 @@ internal fun SettingsDropdown(
 
 @Composable
 internal fun SettingsButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(
-        Modifier.clip(RoundedCornerShape(8.dp))
-            .background(AniLifeColors.SettingsControl)
-            .border(1.dp, AniLifeColors.SettingsControlBorder, RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text,
-            color = if (enabled) AniLifeColors.Foreground else AniLifeColors.MutedForeground,
-            fontSize = 12.sp,
-        )
+    GlassButton(onClick = onClick, enabled = enabled, compact = true) {
+        Text(text, fontSize = 12.sp)
     }
 }
 

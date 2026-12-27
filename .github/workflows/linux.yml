@@ -1,0 +1,66 @@
+name: Linux AppImage
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ANILIFE_LINUX_FIXTURES: ${{ github.workspace }}/app/build/linux-fixtures
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install desktop runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xz-utils xvfb xauth xdotool pulseaudio pulseaudio-utils libarchive13t64 \
+            libva-drm2 libva-x11-2 libva-wayland2 libvdpau1 libunwind8 libpulse0 libasound2t64 \
+            libxss1 libxv1 libegl1 libgbm1 libwayland-cursor0 libwayland-egl1 libxrandr2 \
+            libxkbcommon0 libgl1 libgles2 libfribidi0 liblcms2-2 libharfbuzz0b libfontconfig1
+          chmod +x gradlew
+      - name: Verify first-run provisioning and build the application
+        env:
+          ANILIFE_LIVE_TEST: '1'
+        run: |
+          args=()
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(HOTFIX|RELEASE|PRE|TESTING)$ ]]
+            args+=("-PappVersion=${GITHUB_REF_NAME#v}")
+          fi
+          ./gradlew :app:createDistributable :app:test --tests '*LinuxRuntimeTest' "${args[@]}" --no-configuration-cache
+          test -x "$ANILIFE_LINUX_FIXTURES/ffmpeg/ffmpeg"
+          test -s "$ANILIFE_LINUX_FIXTURES/mpv/libmpv.so.2"
+      - name: Play local fixtures, verify downloads and exercise AppImage rollback
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl info
+          export ANILIFE_TEST_FFMPEG_DIR="$ANILIFE_LINUX_FIXTURES/ffmpeg"
+          export ANILIFE_TEST_FFMPEG="$ANILIFE_TEST_FFMPEG_DIR/ffmpeg"
+          export ANILIFE_TEST_MPV_LIBRARY="$ANILIFE_LINUX_FIXTURES/mpv/libmpv.so.2"
+          export ANILIFE_MPV_LIBRARY="$ANILIFE_TEST_MPV_LIBRARY"
+          xvfb-run -a ./gradlew :mpv:test --tests '*MpvBindingTest.unavailableStringPropertyReturnsNullWhilePlayerIsAlive' :app:test --no-configuration-cache \
+            --tests '*DiscordSocketTest' --tests '*MainLauncherTest' --tests '*AppImageUpdateTest' --tests '*HlsDubPlaybackTest' \
+            --tests '*PlaybackDownloadIntegrationTest' --tests '*MultiAudioPlaybackTest' \
+            --tests '*TurboHlsRecoveryTest' --tests '*HlsDownloadTracksTest'
+      - name: Package and inspect AppImage
+        run: bash scripts/build-appimage.sh
+      - name: Launch the packaged desktop under Xvfb
+        run: xvfb-run -a bash scripts/smoke-appimage.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-appimage
+          path: dist/AniLife-x86_64.AppImage
+          if-no-files-found: error

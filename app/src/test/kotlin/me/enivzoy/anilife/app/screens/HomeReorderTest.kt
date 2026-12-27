@@ -56,6 +56,18 @@ class HomeReorderTest {
 	}
 
 	@Test
+	fun lateRecommendationsAppearInTheirSavedSlotWithoutChangingHiddenRows() {
+		val order = moveHomeSection(HomeSection.defaultOrder, HomeSection.MOVIES, HomeSection.BECAUSE_YOU_WATCHED)
+		val hidden = setOf(HomeSection.NEW_EPISODES)
+		val before = visibleHomeSections(order, hidden, true, false, false)
+		val after = visibleHomeSections(order, hidden, true, true, false)
+		assertEquals(listOf(HomeSection.CONTINUE_WATCHING, HomeSection.MOVIES, HomeSection.BECAUSE_YOU_WATCHED), after.take(3))
+		assertEquals(before, after - HomeSection.BECAUSE_YOU_WATCHED)
+		assertEquals(order - hidden - HomeSection.MY_LIBRARY, after)
+		assertEquals(HomeSection.defaultOrder, visibleHomeSections(HomeSection.defaultOrder, emptySet(), true, true, true))
+	}
+
+	@Test
 	fun droppedOrderAndVisibilitySurviveRestart() {
 		val root = Files.createTempDirectory("home-reorder")
 		try {

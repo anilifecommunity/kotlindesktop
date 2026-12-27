@@ -232,18 +232,18 @@ internal fun parseAzulPackageDetails(body: String): DependencySource {
     )
 }
 
-/** checksums.sha256 lines are "<sha256>  <filename>"; only the exact win64-gpl.zip is accepted. */
-internal fun parseBtbNChecksums(body: String): DependencySource {
+/** checksums.sha256 lines are "<sha256>  <filename>"; accept only the exact platform asset. */
+internal fun parseBtbNChecksums(body: String, asset: String = BTBN_ASSET): DependencySource {
     val match = body.lineSequence()
         .map { it.trim() }
         .firstOrNull { line ->
             val parts = line.split(Regex("\\s+"))
             parts.size >= 2 &&
-                parts.last().removePrefix("*") == BTBN_ASSET &&
+                parts.last().removePrefix("*") == asset &&
                 SHA256.matches(parts.first())
         }
-        ?: error("BtbN checksums do not list $BTBN_ASSET")
-    return DependencySource(BTBN_DOWNLOAD_BASE + BTBN_ASSET, match.substringBefore(' ').trim().lowercase(), "latest")
+        ?: error("BtbN checksums do not list $asset")
+    return DependencySource(BTBN_DOWNLOAD_BASE + asset, match.substringBefore(' ').trim().lowercase(), "latest")
 }
 
 internal fun parseGyanChecksum(body: String): DependencySource {

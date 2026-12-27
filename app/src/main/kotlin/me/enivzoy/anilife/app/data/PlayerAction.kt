@@ -139,5 +139,5 @@ fun rebindPlayerKey(
 fun playerKeyLabel(key: Key): String = when {
     !key.isBindablePlayerKey() -> "Unassigned"
     key in PlayerKeyLabels -> PlayerKeyLabels.getValue(key)
-    else -> key.toString().removePrefix("Key.").ifBlank { "Unknown" }
+    else -> key.toString().removePrefix("Key: ").removePrefix("Key.").ifBlank { "Unknown" }
 }

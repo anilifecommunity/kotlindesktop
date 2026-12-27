@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Density
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlinx.coroutines.CompletableDeferred
 import me.enivzoy.anilife.app.Screen
 import me.enivzoy.anilife.app.data.AppSettings
 import me.enivzoy.anilife.app.ui.AniLifeTheme
@@ -32,6 +33,55 @@ import me.enivzoy.anilife.core.model.AnimeCard
 
 @OptIn(ExperimentalComposeUiApi::class)
 class CommandPaletteLanguageTest {
+	@OptIn(ExperimentalTestApi::class)
+	@Test
+	fun lateMangaMatchDoesNotStealTheSelectedAnime() = runDesktopComposeUiTest(480, 340) {
+		val manga = CompletableDeferred<List<AnimeCard>>()
+		val opened = mutableListOf<Long>()
+		setContent {
+			AniLifeTheme(AppSettings()) {
+				PaletteContent(
+					false, { opened += it }, { error("Unexpected navigation") }, debounceMillis = 0L,
+					mangaEnabled = true, mangaSearch = { manga.await() },
+				) { listOf(AnimeCard(1, "First anime"), AnimeCard(2, "Second anime")) }
+			}
+		}
+		val field = onNode(hasSetTextAction())
+		field.performTextReplacement("anime")
+		onNodeWithText("Second anime").assertIsDisplayed()
+		field.performKeyInput {
+			pressKey(Key.DirectionDown)
+			pressKey(Key.DirectionDown)
+		}
+		runOnIdle { manga.complete(listOf(AnimeCard(2, "Late manga"))) }
+		onNodeWithText("Late manga").assertIsDisplayed()
+		field.performKeyInput { pressKey(Key.Enter) }
+		runOnIdle { assertEquals(listOf(2L), opened) }
+	}
+
+	@OptIn(ExperimentalTestApi::class)
+	@Test
+	fun localMatchesStayAvailableWhenOnlineSearchNeedsRetry() = runDesktopComposeUiTest(480, 310) {
+		val local = localDestinations(listOf(AnimeCard(1, "Local match")), emptyList(), emptyList(), false)
+		var attempts = 0
+		setContent {
+			AniLifeTheme(AppSettings()) {
+				PaletteContent(false, {}, {}, debounceMillis = 0L, local = local) {
+					if (++attempts == 1) error("Offline")
+					listOf(AnimeCard(2, "Online match"))
+				}
+			}
+		}
+		val field = onNode(hasSetTextAction())
+		field.performTextReplacement("match")
+		onNodeWithText("Local match").assertIsDisplayed()
+		onNodeWithText(UiText.ERROR_TRY_AGAIN.english).performClick()
+		field.assertIsFocused()
+		onNodeWithText(UiText.ERROR_TRY_AGAIN.english).assertDoesNotExist()
+		onNodeWithText("Local match").assertIsDisplayed()
+		onNodeWithText("Online match").assertIsDisplayed()
+	}
+
 	@OptIn(ExperimentalTestApi::class)
 	@Test
 	fun keyboardReachesTheLastPageInAShortWindow() = runDesktopComposeUiTest(470, 230) {

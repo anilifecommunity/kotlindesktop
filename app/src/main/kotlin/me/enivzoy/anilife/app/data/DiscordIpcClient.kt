@@ -4,9 +4,7 @@ import xyz.orbitary.perigee.ConnectionState
 import xyz.orbitary.perigee.activity.Activity
 import xyz.orbitary.perigee.json.Json
 import xyz.orbitary.perigee.protocol.ActivityPayload
-import java.io.FileInputStream
 import java.io.IOException
-import java.io.InputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -63,7 +61,7 @@ class DiscordIpcClient(
 ) : AutoCloseable {
 
     @Volatile private var state: ConnectionState = ConnectionState.IDLE
-    @Volatile private var pipe: RandomAccessFile? = null
+    @Volatile private var pipe: DiscordTransport? = null
     @Volatile private var closeDeadline = 0L
     @Volatile private var connectionStarted = false
     private val closed = AtomicBoolean(false)
@@ -89,14 +87,11 @@ class DiscordIpcClient(
         var attempt = 0
         try {
         while (!closed.get()) {
-            var active: RandomAccessFile? = null
+            var active: DiscordTransport? = null
             var wasReady = false
             try {
                 active = openPipe()
                 pipe = active
-                // Only used for available(): it must not read from the same handle as the
-                // connection thread's readFrame(), or writes can block behind that read.
-                val availability: InputStream = FileInputStream(active.fd)
                 DiscordPresenceLog.d("IPC pipe opened")
 
                 val handshake = mapOf<String, Any>("v" to 1, "client_id" to applicationId)
@@ -105,7 +100,7 @@ class DiscordIpcClient(
 
                 // A stale pipe or a Discord build that accepts the connection but never replies
                 // must not block the only connection thread forever.
-                waitUntilReadable(availability, "handshake", HANDSHAKE_TIMEOUT_MS)
+                waitUntilReadable(active, "handshake", HANDSHAKE_TIMEOUT_MS)
                 val (_, readyPayload) = readFrame(active)
                 val user = parseReadyUser(readyPayload)
                 state = ConnectionState.READY
@@ -114,7 +109,7 @@ class DiscordIpcClient(
                 DiscordPresenceLog.d("IPC READY received (user=${user.username ?: "unknown"})")
                 onReady(user)
 
-                // All reads and writes happen on this thread. available() tells us when a reply
+                // All reads and writes happen on this thread. readable() tells us when a reply
                 // is waiting so we never block in readFrame() before queued writes are flushed.
                 // On close we still flush pending frames and wait briefly for their ACKs, so a
                 // queued CLEAR_ACTIVITY is not thrown away by shutdown.
@@ -122,7 +117,7 @@ class DiscordIpcClient(
                     flushOutgoing(active)
                     if (closed.get() && outgoing.isEmpty() && pending.isEmpty()) break
                     if (closed.get() && System.currentTimeMillis() >= closeDeadline) break
-                    if (!isReadable(availability)) {
+                    if (!active.readable()) {
                         Thread.sleep(10)
                         continue
                     }
@@ -212,7 +207,7 @@ class DiscordIpcClient(
 
     /** Called only from the connection thread, between reads. */
     @Throws(IOException::class)
-    private fun flushOutgoing(active: RandomAccessFile) {
+    private fun flushOutgoing(active: DiscordTransport) {
         while (true) {
             val frame = outgoing.poll() ?: break
             DiscordPresenceLog.d("IPC writing frame opcode=${frame.opcode} len=${frame.payload.length}")
@@ -243,22 +238,14 @@ class DiscordIpcClient(
         }
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun isReadable(stream: InputStream): Boolean =
-        try {
-            stream.available() > 0
-        } catch (failure: IOException) {
-            throw failure
-        }
-
     /**
      * Waits for the first byte of a frame without a blocking pipe read. The connection thread is
-     * the only reader on this handle, so polling `available()` keeps the timeout local.
+     * the only reader on this handle, so polling `readable()` keeps the timeout local.
      */
-    private fun waitUntilReadable(stream: InputStream, label: String, timeoutMs: Long) {
+    private fun waitUntilReadable(stream: DiscordTransport, label: String, timeoutMs: Long) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (isReadable(stream)) return
+            if (stream.readable()) return
             try {
                 Thread.sleep(10)
             } catch (interrupt: InterruptedException) {
@@ -282,13 +269,14 @@ class DiscordIpcClient(
     }
 
     @Throws(IOException::class)
-    private fun openPipe(): RandomAccessFile {
+    private fun openPipe(): DiscordTransport {
+        if (linuxHost()) return DiscordSocket.open()
         var last: IOException? = null
         for (index in 0..9) {
             // java.io rejects the \\?\ extended-length prefix for named pipes; \\.\ is the form it accepts.
             val path = "\\\\.\\pipe\\discord-ipc-$index"
             try {
-                return RandomAccessFile(path, "rw")
+                return DiscordNamedPipe(RandomAccessFile(path, "rw"))
             } catch (denied: IOException) {
                 last = denied
             }
@@ -297,7 +285,7 @@ class DiscordIpcClient(
     }
 
     @Throws(IOException::class)
-    private fun writeFrame(target: RandomAccessFile, opcode: Int, payload: String) {
+    private fun writeFrame(target: DiscordTransport, opcode: Int, payload: String) {
         val body = payload.toByteArray(StandardCharsets.UTF_8)
         // Write the entire frame in one call. Discord's Windows named-pipe reader treats each
         // write as a message boundary; splitting the header and body made it ignore the frame.
@@ -307,7 +295,7 @@ class DiscordIpcClient(
     }
 
     @Throws(IOException::class)
-    private fun readFrame(target: RandomAccessFile): Pair<Int, String> {
+    private fun readFrame(target: DiscordTransport): Pair<Int, String> {
         val header = ByteArray(8)
         target.readFully(header)
         val buffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)

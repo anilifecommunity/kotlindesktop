@@ -35,12 +35,14 @@ object AudioLanguages {
         "urd" to "ur", "pol" to "pl", "nld" to "nl", "dut" to "nl", "swe" to "sv", "nor" to "no",
         "dan" to "da", "fin" to "fi", "ell" to "el", "gre" to "el", "ces" to "cs", "cze" to "cs",
         "hun" to "hu", "ron" to "ro", "rum" to "ro", "fil" to "tl", "swa" to "sw",
+        "mal" to "ml", "kan" to "kn", "mar" to "mr", "pan" to "pa", "guj" to "gu", "div" to "dv",
     )
 
     private val knownCodes = setOf(
         "ja", "en", "es", "pt", "fr", "de", "it", "ru", "ar", "hi", "zh", "ko", "th", "id", "ms",
         "tr", "vi", "uk", "he", "fa", "ta", "te", "bn", "ur", "pl", "nl", "sv", "no", "da", "fi",
         "el", "cs", "hu", "ro", "tl", "sw",
+        "ml", "kn", "mr", "pa", "gu", "dv",
     )
 
     private val languageNames = mapOf(
@@ -52,6 +54,7 @@ object AudioLanguages {
         "bn" to "Bengali", "ur" to "Urdu", "pl" to "Polish", "nl" to "Dutch", "sv" to "Swedish",
         "no" to "Norwegian", "da" to "Danish", "fi" to "Finnish", "el" to "Greek", "cs" to "Czech",
         "hu" to "Hungarian", "ro" to "Romanian", "tl" to "Tagalog", "sw" to "Swahili",
+        "ml" to "Malayalam", "kn" to "Kannada", "mr" to "Marathi", "pa" to "Punjabi", "gu" to "Gujarati", "dv" to "Dhivehi",
     )
 
     private val regionNames = mapOf(
@@ -73,6 +76,9 @@ object AudioLanguages {
         "russian" to "ru", "arabic" to "ar", "hindi" to "hi",
         "chinese" to "zh", "mandarin" to "zh", "cantonese" to "zh",
         "korean" to "ko", "tagalog" to "tl", "filipino" to "tl",
+        "tamil" to "ta", "telugu" to "te", "malayalam" to "ml", "kannada" to "kn",
+        "marathi" to "mr", "punjabi" to "pa", "gujarati" to "gu", "dhivehi" to "dv",
+        "bengali" to "bn", "urdu" to "ur", "swahili" to "sw",
         "indonesian" to "id", "malay" to "ms", "thai" to "th", "turkish" to "tr",
         "vietnamese" to "vi", "ukrainian" to "uk", "hebrew" to "he",
         "persian" to "fa", "farsi" to "fa", "polish" to "pl", "dutch" to "nl",
@@ -87,10 +93,13 @@ object AudioLanguages {
         return namedLanguage(foldLanguageText(text))
     }
 
-    fun fromMpv(lang: String?, title: String?): AudioLanguage =
-        parse(lang)
-            ?: parse(title)
-            ?: AudioLanguage(label = title?.takeIf(String::isNotBlank))
+    fun fromMpv(lang: String?, title: String?): AudioLanguage {
+        val declared = parse(lang)
+        val named = parse(title)
+        if (declared == null) return named ?: AudioLanguage(label = title?.takeIf(String::isNotBlank))
+        // HLS often reports the base ISO code but puts the region in the rendition name.
+        return named?.takeIf { it.code == declared.code && it.region != null && declared.region == null } ?: declared
+    }
 
     fun forSource(language: String, audio: String): AudioLanguage {
         parse(language)?.let { return it }

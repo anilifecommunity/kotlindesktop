@@ -25,6 +25,7 @@ data class AnimeCard(
     val isAdult: Boolean = false,
     val aliases: List<String> = emptyList(),
     val studios: List<String> = emptyList(),
+    val description: String? = null,
 )
 
 data class AnimeDetail(
@@ -62,6 +63,8 @@ data class AnimeDetail(
     val isAdult: Boolean = false,
     val mangaTitles: List<String> = emptyList(),
     val mangaAdaptations: List<AnimeCard> = emptyList(),
+    val spoilerTags: Set<String> = emptySet(),
+    val streamingEpisodes: Map<Int, Episode> = emptyMap(),
 ) {
     data class Trailer(val site: String, val id: String)
     data class Relation(val kind: String, val anime: AnimeCard)
@@ -120,6 +123,25 @@ data class Tag(val name: String, val description: String? = null, val category: 
 data class SearchCorrection(val typed: String, val suggested: String, val applied: Boolean = false)
 
 data class SearchPage(val results: List<AnimeCard> = emptyList(), val hasNext: Boolean = false, val correction: SearchCorrection? = null)
+
+/** Inclusive ranges. Empty collections and null bounds leave that dimension unrestricted. */
+data class BrowseCriteria(
+    val include: Set<String> = emptySet(),
+    val exclude: Set<String> = emptySet(),
+    val yearFrom: Int? = null,
+    val yearTo: Int? = null,
+    val season: String? = null,
+    val format: String? = null,
+    val status: String? = null,
+    val score: Int? = null,
+    val episodesFrom: Int? = null,
+    val episodesTo: Int? = null,
+    val studio: String = "",
+    val sort: String = "AUTO",
+    val category: String = "TRENDING",
+    val tags: Set<String> = emptySet(),
+    val excludedTags: Set<String> = emptySet(),
+)
 
 data class AiringEntry(val airingAt: Long, val episode: Int, val anime: AnimeCard)
 

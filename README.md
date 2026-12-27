@@ -1,6 +1,6 @@
 # AniLife for desktop
 
-Discover, watch and keep track of anime in one Windows desktop app.
+Discover, watch and keep track of anime on Windows and Linux.
 
 [![Build status](https://github.com/anilifecommunity/kotlindesktop/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/anilifecommunity/kotlindesktop/actions/workflows/build.yml?query=branch%3Amain)
 [![Last commit](https://img.shields.io/github/last-commit/anilifecommunity/kotlindesktop/main?label=last%20commit)](https://github.com/anilifecommunity/kotlindesktop/commits/main)
@@ -39,6 +39,7 @@ Provider availability varies. **Only import providers you trust.** Experimental 
 
 Download a build from [Releases](https://github.com/anilifecommunity/kotlindesktop/releases):
 
+- **Linux x86-64 (experimental)** — Save `AniLife-x86_64.AppImage` in a writable folder, run `chmod +x AniLife-x86_64.AppImage`, then `./AniLife-x86_64.AppImage`. For systems without FUSE, try `./AniLife-x86_64.AppImage --appimage-extract-and-run`.
 - **Base MSI or EXE:** Per-user install, normally at `%LOCALAPPDATA%\AniLifeApp`. Choose a dedicated, writable folder.
 - **Portable MSI:** Separate per-user install, normally at `%LOCALAPPDATA%\AniLifePortableApp`, without shortcuts.
 - **Portable EXE:** Unpacks to a temporary folder and launches the app.
@@ -47,6 +48,14 @@ Download a build from [Releases](https://github.com/anilifecommunity/kotlindeskt
 **Upgrading an older version?** Back up `%LOCALAPPDATA%\AniLife` before uninstalling or upgrading: older uninstallers can delete it. Restore the backup before the first launch so the one-time migration can use it. Current uninstallers leave unrelated files, user data and downloads in place.
 
 The in-app updater waits for installation and tries to restart AniLife. The first update to the restart fix may still need a manual reopen because it uses the older updater. Update checks use the app's configured release source, which may differ from this repository's releases.
+
+### Linux runtime and updates
+
+The AppImage includes the desktop JVM. First launch installs a managed Java runtime for helpers, libmpv, FFmpeg, FFprobe and Real-ESRGAN under `~/.anilife/runtime`. AniLife also prepares yt-dlp in the background and retries on demand. Setup requires GNU tar, gzip and xz-utils. The upscaler requires Vulkan.
+
+Ubuntu 24.04 x86-64 is the CI target. The downloaded libmpv needs recent glibc and desktop audio, graphics and video libraries. If the loader rejects it, install your distribution’s libmpv with the 2.x client API (Ubuntu package `libmpv2`) and retry. See `.github/workflows/linux.yml` for the CI package list.
+
+In-app updates need a writable AppImage on a filesystem with hard links and atomic rename. The updater checks the release size and SHA-256, replaces the file and reopens AniLife. It restores the prior image if handoff fails or the new process exits with an error in the first eight seconds. Use the system package manager for separately installed packages.
 
 ## Data and first launch
 
@@ -68,7 +77,8 @@ Install JDK 21, then run these commands from the project folder on Windows:
 ```
 
 - Build installers on Windows. Tests requiring libmpv skip when it is not installed.
-- CI in `.github/workflows/build.yml` builds Windows installers on `main` and version tags; tags also create a GitHub release.
+- On Linux x86-64, run `bash gradlew :app:createDistributable` with JDK 21, then `bash scripts/build-appimage.sh`. Packaging downloads the pinned AppImage tools and checks their hashes.
+- CI builds Windows installers and the Linux AppImage on `main` and version tags. Tags also create a GitHub release. Linux pull request checks use generated video fixtures with real FFmpeg and libmpv.
 - Use `v<major>.<minor>.<patch>-<suffix>`, for example `v1.2.0-RELEASE`. Suffixes must be uppercase: `HOTFIX` and `RELEASE` are stable; `PRE` and `TESTING` are prereleases.
 - The app version includes the suffix; the MSI/EXE package version uses the numeric part.
 
@@ -137,5 +147,5 @@ Providers supply the streams; AniLife does not host video. Sources and skip time
 
 ## Limitations
 
-- Windows x86-64 is the supported desktop target; macOS is untested.
+- Windows x86-64 is supported. Linux x86-64 is experimental. Other architectures and macOS do not have managed builds.
 - The app does not host video. Streams come from third-party sites, and availability can change.

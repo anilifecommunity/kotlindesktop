@@ -12,7 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import me.enivzoy.anilife.app.data.AppSettings
 
 internal fun visualEffectsActive(settings: AppSettings, playing: Boolean): Boolean =
-	settings.visualEffectsEnabled && !settings.reducedMotion && !playing
+	settings.visualEffectsEnabled && !settings.reducedMotion && !settings.performanceMode && !playing
 
 internal fun snowPosition(index: Int, phase: Float): Offset {
 	val x = ((index * 47 + 13) % 101) / 100f

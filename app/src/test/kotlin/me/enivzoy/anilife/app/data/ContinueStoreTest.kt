@@ -7,6 +7,21 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class ContinueStoreTest {
+    @Test
+    fun brokenEntryDoesNotBlockStartupOrReplaceGoodProgress(@org.junit.jupiter.api.io.TempDir root: java.nio.file.Path) {
+        val file = root.resolve("continue.properties").toFile()
+        ContinueStore(file).upsert(anime(), 2.0, 60.0, 200.0)
+        file.appendText("\nentry.8.id=8\nentry.8.title=bad\\uXYZ\nentry.8.episode=1\nentry.8.duration=60\n" +
+            "entry.9.id=9\nentry.9.title=Other\nentry.9.episode=1\nentry.9.position=NaN\nentry.9.duration=60\n")
+        val store = ContinueStore(file)
+        assertEquals(listOf(7L), store.entries.value.map { it.anime.id })
+        store.upsert(anime(), 2.0, Double.NaN, 200.0)
+        store.upsert(anime(), 2.0, 40.0, Double.POSITIVE_INFINITY)
+        assertEquals(0, store.restore(listOf(ContinueEntry(anime(), ContinueProgress(Double.NaN, 2.0, 10.0), Long.MAX_VALUE))))
+        assertEquals(57.0, store.positionFor(7, 2.0))
+        assertEquals(57.0, ContinueStore(file).positionFor(7, 2.0))
+    }
+
     private fun anime(id: Long = 7) = AnimeCard(id = id, title = "Test show")
 
     @Test

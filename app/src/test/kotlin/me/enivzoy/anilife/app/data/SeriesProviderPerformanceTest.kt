@@ -11,6 +11,19 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SeriesProviderPerformanceTest {
+    @Test
+    fun transportBackoffExpiresWithoutPersistingAcrossSessions(
+        @org.junit.jupiter.api.io.TempDir root: java.nio.file.Path,
+    ) {
+        val history = store(root)
+        history.recordFailure("1", "slow", false, 10_000, now = 100_000, timedOut = true)
+        history.recordFailure("1", "empty", false, 10_000, now = 100_000)
+        assertEquals(setOf("slow"), history.recentlyTimedOut(159_999))
+        assertTrue(store(root).recentlyTimedOut(159_999).isEmpty())
+        assertTrue(history.recentlyTimedOut(160_000).isEmpty())
+        assertEquals(1, history.get("1", "slow")?.timedOutRequests)
+    }
+
     private fun store(root: java.nio.file.Path) =
         SeriesProviderPerformanceStore(root.resolve("provider-performance.properties").toFile())
 
@@ -72,6 +85,10 @@ class SeriesProviderPerformanceTest {
         assertTrue(isNsfwProviderName("Hanime"))
         assertTrue(isNsfwProviderName("hentai-haven.wasm"))
         assertTrue(!isNsfwProviderName("animepahe"))
+        assertTrue(!isNsfwProviderName("watchanimeworld.wasm"))
+        assertTrue(!isNsfwProviderName("WatchAnimeWorld"))
+        assertTrue(isNsfwProviderName("WatchAnimeWorld-hentai.wasm"))
+        assertTrue(isNsfwProviderName("Hanime2"))
     }
 
     @Test
