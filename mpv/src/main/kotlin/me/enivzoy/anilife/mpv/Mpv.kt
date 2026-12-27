@@ -543,6 +543,14 @@ class Mpv(
         fun defaultLibraryPath(): String? {
             System.getProperty("AniLife.mpv.library")?.takeIf(String::isNotBlank)?.let { return it }
             System.getenv("ANILIFE_MPV_LIBRARY")?.takeIf(String::isNotBlank)?.let { return it }
+            val os = System.getProperty("os.name")
+            if (os.equals("Linux", true)) {
+                val roots = listOf(
+                    File(System.getProperty("user.home"), ".anilife/runtime/mpv").absolutePath,
+                    "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib",
+                )
+                return roots.map { File(it, "libmpv.so.2") }.firstOrNull(File::isFile)?.absolutePath
+            }
             val candidates = mutableListOf<String>()
             val codeSource = Mpv::class.java.protectionDomain?.codeSource
             val sourcePath = codeSource?.location?.toString()
@@ -552,9 +560,9 @@ class Mpv(
             }
             candidates.add(System.getProperty("user.dir") ?: ".")
             candidates.add(System.getProperty("user.home") ?: ".")
-            candidates.addAll(listOf("/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/usr/local/lib"))
+            val names = if (os.startsWith("Windows", true)) listOf("libmpv-2.dll") else listOf("libmpv.dylib", "libmpv.so.2")
             for (dir in candidates) {
-                for (name in listOf("libmpv-2.dll", "libmpv.so.2", "libmpv.dylib")) {
+                for (name in names) {
                     val file = File(dir, name)
                     if (file.exists()) return file.absolutePath
                 }

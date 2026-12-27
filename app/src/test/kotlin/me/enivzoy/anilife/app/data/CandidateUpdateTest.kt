@@ -24,8 +24,8 @@ class CandidateUpdateTest {
     ): String {
         val version = parseReleaseTag(tag)!!.normalized()
         val assetJson = assets.joinToString(",") { kind ->
-            val name = "anilife-$version.$kind.msi"
-            """{"name":"$name","browser_download_url":"https://example.com/$name","size":42}"""
+            val name = if (kind == "linux") LINUX_APPIMAGE else "anilife-$version.$kind.msi"
+            """{"name":"$name","browser_download_url":"https://example.com/$name","size":42,"digest":"sha256:${"a".repeat(64)}"}"""
         }
         return """
             {
@@ -278,7 +278,7 @@ class CandidateUpdateTest {
         pageOne[0] = release("v1.0.0-RELEASE", "2026-01-01T00:00:00Z")
         val pageTwo = listOf(
             release("v1.0.1-TESTING", "2026-02-01T00:00:00Z", prerelease = true),
-            release("v1.0.2-HOTFIX", "2026-03-01T00:00:00Z"),
+            release("v1.0.2-HOTFIX", "2026-03-01T00:00:00Z", assets = listOf("base", "linux")),
         )
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/releases") { exchange ->

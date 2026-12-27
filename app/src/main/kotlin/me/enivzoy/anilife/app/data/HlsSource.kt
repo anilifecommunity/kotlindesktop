@@ -228,15 +228,27 @@ internal object HlsSource {
         return playlist to fetched.uri
     }
 
+    internal fun audioLanguages(text: String, origin: URI, height: Int): List<AudioLanguage> {
+        if (!text.trimStart().startsWith("#EXTM3U") || !isMaster(text)) return emptyList()
+        val group = pickVariant(parseMasterPlaylist(text, origin), height)?.audioGroup ?: return emptyList()
+        return audioRenditions(text, group)
+            .map { AudioLanguages.fromMpv(it["LANGUAGE"], it["NAME"]) }
+            .filter { it.code != null }
+            .distinctBy { it.key }
+            .toList()
+    }
+
+    private fun audioRenditions(text: String, group: String) = text.lineSequence()
+        .map(String::trim)
+        .filter { it.startsWith("#EXT-X-MEDIA:", ignoreCase = true) }
+        .map { parseAttributes(it.substringAfter(':')) }
+        .filter { it["TYPE"].equals("AUDIO", true) && it["GROUP-ID"] == group }
+
     // RFC 8216: an AUDIO value names one rendition group. A rendition without URI
     // uses the selected video stream's embedded audio, including when it is DEFAULT.
     private fun selectAudio(master: Fetched, group: String, preferred: String?): URI? {
         val wanted = AudioLanguages.parse(preferred)
-        val rendition = master.text.lineSequence()
-            .map(String::trim)
-            .filter { it.startsWith("#EXT-X-MEDIA:", ignoreCase = true) }
-            .map { parseAttributes(it.substringAfter(':')) }
-            .filter { it["TYPE"].equals("AUDIO", true) && it["GROUP-ID"] == group }
+        val rendition = audioRenditions(master.text, group)
             .maxByOrNull { attributes ->
                 val match = if (wanted == null) 0 else {
                     val track = AudioLanguages.fromMpv(attributes["LANGUAGE"], attributes["NAME"])
@@ -469,7 +481,15 @@ internal object HlsSource {
                             }
                         }.awaitAll()
                     }
-                    parallelism.completed((System.nanoTime() - startedAt) / 1_000_000, retried.get())
+                    val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+                    parallelism.completed(elapsedMs, retried.get())
+                    // Count only fresh requests on the host that refused TurboDL, not cached parts or audio.
+                    if (checkedHost != null && window.all { checkedHost.equals(it.url.host, true) }) {
+                        val fresh = window.size - if (checkFirst in index until index + window.size) 1 else 0
+                        coroutineContext[DownloadPlaybackGate]?.hlsBudget?.compatibilityProgress(
+                            checkedHost, fresh, elapsedMs, retried.get(),
+                        )
+                    }
                     fetched.forEachIndexed { fetchedIndex, bytes ->
                         audioCheck?.inspect(index + fetchedIndex, bytes)
                         file.write(bytes)
@@ -682,7 +702,7 @@ internal object HlsSource {
     ): ByteArray {
         val gate = coroutineContext[DownloadPlaybackGate]
         return if (gate == null) fetchSegment(uri, headers, audioOrigin, cdnHosts, burstRetry, onRetry)
-        else gate.hlsBudget.withSlots(uri.host, normal = 8, wanted = 1) {
+        else gate.hlsBudget.withSlots(uri.host, normal = coroutineContext[DownloadPolicy]?.hlsConnections ?: 8, wanted = 1) {
             fetchSegment(uri, headers, audioOrigin, cdnHosts, burstRetry, onRetry)
         }
     }
@@ -765,21 +785,30 @@ internal object HlsSource {
         }
     }
 
+    // The TurboDL HLS plugin supplies its own User-Agent regardless of TurboConfig.
+    // Keep requests consistent with the client that negotiated the playlist.
+    internal fun transferHeaders(headers: Map<String, String>): Map<String, String> = buildMap {
+        forEachRequestHeader(headers) { key, value -> put(key, value) }
+    }
+
     private fun request(uri: URI, headers: Map<String, String>): HttpRequest.Builder {
         val builder = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60))
+        forEachRequestHeader(headers) { key, value -> builder.header(key, value) }
+        return builder
+    }
+
+    private inline fun forEachRequestHeader(headers: Map<String, String>, add: (String, String) -> Unit) {
         var accept = false
         var userAgent = false
         headers.forEach { (name, value) ->
             val key = name.trim()
             if (key.isEmpty() || value.isBlank() || key.lowercase() in restrictedHeaders) return@forEach
-            if (key.equals("Host", ignoreCase = true)) return@forEach
             if (key.equals("Accept", ignoreCase = true)) accept = true
             if (key.equals("User-Agent", ignoreCase = true)) userAgent = true
-            builder.header(key, value.replace('\n', ' ').replace('\r', ' '))
+            add(key, value.replace('\n', ' ').replace('\r', ' '))
         }
-        if (!accept) builder.header("Accept", "*/*")
-        if (!userAgent) builder.header("User-Agent", "AniLife/1.0")
-        return builder
+        if (!accept) add("Accept", "*/*")
+        if (!userAgent) add("User-Agent", "AniLife/1.0")
     }
 
     internal fun parseRetryAfterMillis(value: String?, nowMillis: Long = System.currentTimeMillis()): Long? {

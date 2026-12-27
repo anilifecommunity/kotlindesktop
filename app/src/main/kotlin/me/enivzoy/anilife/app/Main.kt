@@ -64,6 +64,8 @@ import me.enivzoy.anilife.app.data.SingleInstance
 import me.enivzoy.anilife.app.data.WindowStateStore
 import me.enivzoy.anilife.app.data.dependencyDirectory
 import me.enivzoy.anilife.app.data.legacyDependencyDirectory
+import me.enivzoy.anilife.app.data.linuxHost
+import me.enivzoy.anilife.app.data.LINUX_MPV
 import me.enivzoy.anilife.app.data.migrateLegacyDependencyDirectory
 import me.enivzoy.anilife.app.data.migrateMachineData
 import me.enivzoy.anilife.app.data.restoreWindowBounds
@@ -181,8 +183,11 @@ fun main() {
         return
     }
     // The managed copy is only a default: an explicit -DAniLife.mpv.library always wins.
-    if (System.getProperty("AniLife.mpv.library").isNullOrBlank()) {
-        File(dependencyDirectory(), "mpv/libmpv-2.dll").takeIf(File::isFile)?.let {
+    if (System.getProperty("AniLife.mpv.library").isNullOrBlank() &&
+        (!linuxHost() || System.getenv("ANILIFE_MPV_LIBRARY").isNullOrBlank())
+    ) {
+        val library = if (linuxHost()) LINUX_MPV else "libmpv-2.dll"
+        File(dependencyDirectory(), "mpv/$library").takeIf(File::isFile)?.let {
             System.setProperty("AniLife.mpv.library", it.absolutePath)
         }
     }
@@ -539,6 +544,7 @@ private fun relaunchWithSetupJre(beforeRelaunch: () -> Unit): Boolean {
 }
 
 internal fun setupJreCommand(directory: File, properties: Properties): List<String>? {
+    if (!properties.getProperty("os.name", System.getProperty("os.name")).startsWith("Windows", true)) return null
     if (properties.getProperty("AniLife.usingSetupJre") == "true") return null
     val launcher = properties.getProperty("jpackage.app-path") ?: return null
     val java = File(directory, "jre/bin/java.exe")

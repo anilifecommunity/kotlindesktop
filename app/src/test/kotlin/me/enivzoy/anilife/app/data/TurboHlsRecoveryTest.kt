@@ -23,6 +23,83 @@ import kotlin.test.assertTrue
 
 class TurboHlsRecoveryTest {
     @Test
+    fun explicitProviderHeadersOverrideDefaultsWithoutDuplicates() {
+        val custom = mapOf("user-agent" to "Provider/2", "ACCEPT" to "video/*", "Origin" to "https://example.test")
+        assertEquals(custom, HlsSource.transferHeaders(custom + ("Host" to "ignored.test")))
+        assertEquals(mapOf("Accept" to "*/*", "User-Agent" to "AniLife/1.0"),
+            HlsSource.transferHeaders(mapOf("accept" to "", "User-Agent" to " ")))
+    }
+
+    @Test
+    fun successfulVideoRecoversOnlyAfterNativeRefusalAndNeverOverridesRateLimits() = runBlocking {
+        val budget = HlsConnectionBudget()
+        suspend fun fail(reason: SourceFailure, retryAfter: Long? = null, wanted: Int = 4) {
+            kotlin.test.assertFailsWith<SourceException> {
+                budget.withSlots("cdn.test", 8, wanted) {
+                    throw SourceException(reason, retryAfterMillis = retryAfter)
+                }
+            }
+        }
+        fail(SourceFailure.Forbidden)
+        assertEquals(2, budget.connections("cdn.test", 8))
+        repeat(7) { budget.compatibilityProgress("cdn.test", 1, 500, false) }
+        budget.compatibilityProgress("other.test", 2, 500, false)
+        budget.compatibilityProgress("cdn.test", 0, 500, false)
+        assertEquals(2, budget.connections("cdn.test", 8))
+        budget.compatibilityProgress("cdn.test", 1, 500, true)
+        repeat(7) { budget.compatibilityProgress("cdn.test", 1, 500, false) }
+        budget.compatibilityProgress("cdn.test", 1, 2_000, false)
+        assertEquals(2, budget.connections("cdn.test", 8))
+        repeat(4) { budget.compatibilityProgress("CDN.test", 2, 500, false) }
+        assertEquals(3, budget.connections("cdn.test", 8))
+        repeat(40) { budget.compatibilityProgress("cdn.test", 2, 500, false) }
+        assertEquals(8, budget.connections("cdn.test", 8))
+        fail(SourceFailure.RateLimited)
+        fail(SourceFailure.Forbidden)
+        repeat(20) { budget.compatibilityProgress("cdn.test", 2, 500, false) }
+        assertEquals(2, budget.connections("cdn.test", 8))
+    }
+
+    @Test
+    fun splitVideoLeavesCapacityForItsAudioUntilVideoEnds() = runBlocking {
+        for (batchSize in listOf(2, 24)) {
+            val budget = HlsConnectionBudget()
+            val policy = DownloadPolicy(DownloadJob(
+                title = "Test", episode = 1.0, url = "", audio = "dub", downloadRoot = null, batchSize = batchSize,
+            ))
+            val limit = TurboDownloadEngine.connectionsFor(batchSize)
+            assertEquals(limit, policy.hlsConnections)
+            withTimeout(2_000) {
+                budget.withSlots("cdn.test", limit, limit, splitAudio = true) { video ->
+                    assertEquals(limit - 2, video)
+                    budget.withSlots("cdn.test", policy.hlsConnections, 1) {
+                        budget.withSlots("cdn.test", policy.hlsConnections, 1) { assertEquals(1, it) }
+                    }
+                }
+                budget.withSlots("cdn.test", limit, limit) { assertEquals(limit, it) }
+            }
+        }
+    }
+
+    @Test
+    fun competingVideoCannotConsumeTheAudioReservationOrExceedReducedBudget() = runBlocking {
+        val budget = HlsConnectionBudget()
+        withTimeout(2_000) {
+            budget.withSlots("cdn.test", 8, 4, splitAudio = true) { first ->
+                budget.withSlots("cdn.test", 8, 4) { second ->
+                    assertEquals(6, first + second)
+                    budget.withSlots("cdn.test", 8, 1) { assertEquals(1, it) }
+                }
+            }
+            budget.refused("cdn.test", 4)
+            budget.withSlots("cdn.test", 8, 8, splitAudio = true) { video ->
+                assertEquals(1, video)
+                budget.withSlots("cdn.test", 8, 1) { assertEquals(1, it) }
+            }
+        }
+    }
+
+    @Test
     fun overlappingNativeAndAudioWorkersShareTheHostBudgetAndReleaseOnCancellation() = kotlinx.coroutines.runBlocking {
         val budget = HlsConnectionBudget()
         val reserved = kotlinx.coroutines.CompletableDeferred<Unit>()

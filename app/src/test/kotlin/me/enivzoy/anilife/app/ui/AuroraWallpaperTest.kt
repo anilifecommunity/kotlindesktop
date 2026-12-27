@@ -60,6 +60,46 @@ class AuroraWallpaperTest {
     }
 
     @Test
+    fun gradientPalettesSurviveSharingAndStayReadableAcrossGlassStyles() {
+        for (name in listOf("Sakura Dusk", "Lagoon", "Ember Sky", "Glacier")) {
+            val preset = ThemeCss.colorPresets.single { it.name == name }
+            val colors = parseSharedTheme(ThemeCss.exportPreset(preset)).colors
+            assertEquals(preset.colors, colors)
+            fun color(key: String) = Color(colors.getValue(key))
+            for (surface in listOf("card", "primary", "secondary", "accent")) {
+                assertTrue(contrastRatio(color("$surface-foreground"), color(surface)) >= 4.5f)
+            }
+            for (style in GlassStyle.entries) {
+                val scene = ImageComposeScene(300, 160, Density(1f)) {
+                    Box(Modifier.fillMaxSize().aurora(
+                        color("background"), color("primary"), color("secondary"), style, 1.5f,
+                        color("aurora-start"), color("aurora-end"),
+                    ) { .25f })
+                }
+                try {
+                    scene.render().use { image ->
+                        image.toComposeImageBitmap().asSkiaBitmap().use { bitmap ->
+                            val left = Color(bitmap.getColor(20, 80))
+                            val right = Color(bitmap.getColor(280, 80))
+                            assertNotEquals(left, right)
+                            if (name == "Sakura Dusk") {
+                                assertTrue(left.red > left.blue && right.blue > right.red)
+                            }
+                            for (y in 4 until 160 step 8) for (x in 4 until 300 step 8) {
+                                val surface = Color(bitmap.getColor(x, y))
+                                assertTrue(contrastRatio(color("foreground"), surface) >= 4.5f, "$name $style at $x,$y")
+                                assertTrue(contrastRatio(color("muted-foreground"), surface) >= 4.5f, "$name $style muted at $x,$y")
+                            }
+                        }
+                    }
+                } finally {
+                    scene.close()
+                }
+            }
+        }
+    }
+
+    @Test
     fun customWarmPaletteHasNoCoolGlow() {
         val scene = ImageComposeScene(200, 100, Density(1f)) {
             Box(Modifier.fillMaxSize().aurora(Color.Black, Color.Red, Color.Red, GlassStyle.LIQUID) { 0f })

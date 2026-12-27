@@ -86,6 +86,7 @@ internal fun PlayerFeedback(text: String, modifier: Modifier = Modifier) {
 /** One watchdog per source. A pause, a completed file or fresh progress clears the timer. */
 internal class StreamWatchdog {
     private var lastPosition = Double.NaN
+    private var wasLoaded = false
     private var waitingSince: Long? = null
     private var recovered = false
     private var lowered = false
@@ -107,8 +108,13 @@ internal class StreamWatchdog {
     fun check(
         nowMs: Long, position: Double, active: Boolean, startupBackupReady: Boolean = false,
         verifiedBackup: Boolean = false, receivingMedia: Boolean = false,
+        fileLoaded: Boolean = false, openingDub: Boolean = false,
     ): StreamHealth {
-        if (!active || !position.isFinite() || position != lastPosition) {
+        // FileLoaded is progress even if the resume seek and first frame are still pending.
+        // Credit it once per load so a genuinely frozen decoder still fails over.
+        val justLoaded = fileLoaded && !wasLoaded
+        wasLoaded = fileLoaded
+        if (justLoaded || !active || !position.isFinite() || position != lastPosition) {
             lastPosition = position
             waitingSince = if (active && position.isFinite()) nowMs else null
             recovered = false
@@ -119,6 +125,7 @@ internal class StreamWatchdog {
         val limit = when {
             !startupBackupReady -> 20_000L
             receivingMedia -> 15_000L
+            openingDub -> 10_000L // Opening multiple audio renditions can outlast a fast backup probe.
             verifiedBackup -> 6_000L
             else -> 8_000L
         }

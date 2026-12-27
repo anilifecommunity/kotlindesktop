@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,7 +24,7 @@ internal class UpdateSession(
     private val scope: CoroutineScope,
     private val directory: () -> Path = { Updater.updatesDirectory() },
     private val beforeInstall: () -> Unit = {},
-    private val install: (Path) -> Unit = updater::installWindows,
+    private val install: ((Path) -> Unit)? = null,
 ) {
     private val mutableState = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state = mutableState.asStateFlow()
@@ -57,9 +58,13 @@ internal class UpdateSession(
         if (state.value.busy) return
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             mutableState.value = UpdateState.Downloading(total = update.sizeBytes.takeIf { it > 0 })
+            var appImage: AppImageInstall? = null
             try {
+                if (install == null && currentUpdatePlatform() == "linux") {
+                    withContext(Dispatchers.IO) { appImage = AppImageInstall.prepare() }
+                }
                 val extension = if (update.url.contains(".msi", ignoreCase = true)) "msi" else "exe"
-                val destination = directory().resolve("anilife-${update.version}.$extension")
+                val destination = appImage?.destination ?: directory().resolve("anilife-${update.version}.$extension")
                 updater.download(update, destination, ::checkpoint) { bytes, total ->
                     mutableState.update {
                         if (it is UpdateState.Downloading && !it.paused) it.copy(bytes = bytes, total = total) else it
@@ -70,7 +75,15 @@ internal class UpdateSession(
                 withContext(Dispatchers.IO) { beforeInstall() }
                 checkpoint()
                 mutableState.value = UpdateState.Installing
-                withContext(Dispatchers.IO) { install(destination) }
+                withContext(Dispatchers.IO) {
+                    val image = appImage
+                    when {
+                        install != null -> install(destination)
+                        image != null -> image.install()
+                        currentUpdatePlatform() == "windows" -> updater.installWindows(destination)
+                        else -> throw UpdateException("Use your package manager to update AniLife on this platform.")
+                    }
+                }
                 onInstalled()
             } catch (cancelled: CancellationException) {
                 updater.clear()
@@ -81,6 +94,8 @@ internal class UpdateSession(
                     "install failed ${failure::class.java.simpleName}: " + redactForLog(failure.message.orEmpty())
                 }
                 mutableState.value = UpdateState.Failed(shortUpdateFailureMessage(failure))
+            } finally {
+                appImage?.let { withContext(NonCancellable + Dispatchers.IO) { it.close() } }
             }
         }
     }

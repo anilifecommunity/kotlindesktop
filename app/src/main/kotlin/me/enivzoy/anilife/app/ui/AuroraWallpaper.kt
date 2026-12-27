@@ -50,7 +50,9 @@ internal fun AmbientWallpaper(style: GlassStyle, animate: Boolean = false) {
     }
     val primary = artworkPrimary(AniLifeColors.Primary)
     val secondary = AniLifeColors.Secondary
-    Box(Modifier.fillMaxSize().aurora(base, primary, secondary, style, appearance.auroraIntensity) {
+    val start = AniLifeColors.color("aurora-start", 0L)
+    val end = AniLifeColors.color("aurora-end", 0L)
+    Box(Modifier.fillMaxSize().aurora(base, primary, secondary, style, appearance.auroraIntensity, start, end) {
         if (appearance.backgroundMode == BackgroundMode.STILL) 0f else phase.floatValue
     })
 }
@@ -61,23 +63,34 @@ internal fun Modifier.aurora(
     secondary: Color,
     style: GlassStyle,
     strength: Float = 1f,
+    start: Color = Color.Unspecified,
+    end: Color = Color.Unspecified,
     phase: () -> Float,
 ): Modifier = drawWithCache {
     val w = size.width
     val h = size.height
     val radius = size.minDimension.coerceAtLeast(1f)
+    // Keep the original wallpaper unchanged unless the palette specifies both stops.
+    val gradient = start != Color.Unspecified && end != Color.Unspecified && start.alpha > 0f && end.alpha > 0f
+    val wash = if (gradient && w > 0f && h > 0f) {
+        val amount = .16f * strength
+        Brush.linearGradient(
+            listOf(start.copy(alpha = start.alpha * amount), end.copy(alpha = end.alpha * amount)),
+            start = Offset.Zero, end = Offset(w, h),
+        )
+    } else null
     val intensity = when (style) {
         GlassStyle.LEGACY -> .12f
         GlassStyle.FROSTED -> .32f
         GlassStyle.LIQUID -> .29f
-    } * (1f - .34f * primary.luminance()) * strength
-    val companion = lerp(primary, secondary, .52f)
+    } * (1f - .34f * primary.luminance()) * (if (gradient) strength * .58f else strength)
+    val companion = if (gradient) end else lerp(primary, secondary, .52f)
     fun Color.at(amount: Float) = copy(alpha = alpha * intensity * amount)
     fun mist(color: Color) = Brush.radialGradient(
         0f to color.at(1f), .34f to color.at(.72f), .73f to color.at(.16f), 1f to color.at(0f),
         center = Offset.Zero, radius = radius,
     )
-    val upper = mist(primary)
+    val upper = mist(if (gradient) start else primary)
     val lower = mist(companion)
     val light = if (style == GlassStyle.LIQUID) .76f else .32f
     // An elliptical arc with a broad falloff on its inner side, softer under frosted glass.
@@ -94,6 +107,7 @@ internal fun Modifier.aurora(
     onDrawBehind {
         drawRect(base)
         if (w <= 0f || h <= 0f) return@onDrawBehind
+        if (wash != null) drawRect(wash)
         val angle = phase() * 2.0 * PI
         val drift = sin(angle).toFloat()
         val rise = sin(angle * 2.0).toFloat()

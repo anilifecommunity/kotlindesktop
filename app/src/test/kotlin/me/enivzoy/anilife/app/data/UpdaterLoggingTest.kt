@@ -149,7 +149,10 @@ class UpdaterLoggingTest {
         val deadPort = 1
         val fallback = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         fallback.createContext("/latest") { exchange ->
-            val body = """{"version":"1.0.2","url":"http://127.0.0.1:${fallback.address.port}/app.exe","sizeBytes":1}"""
+            val base = "http://127.0.0.1:${fallback.address.port}"
+            val body = """{"version":"1.0.2","url":"$base/app.exe","sizeBytes":1,"assets":[
+                {"name":"$LINUX_APPIMAGE","url":"$base/$LINUX_APPIMAGE","sizeBytes":1,"sha256":"${"a".repeat(64)}"}
+            ]}"""
             val bytes = body.toByteArray(Charsets.UTF_8)
             exchange.sendResponseHeaders(200, bytes.size.toLong())
             exchange.responseBody.use { it.write(bytes) }

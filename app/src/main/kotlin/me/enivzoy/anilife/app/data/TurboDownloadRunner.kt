@@ -162,24 +162,42 @@ internal object TurboDownloadEngine {
 // A CDN that refuses a burst of segments can still serve individual requests.
 // Keep this per runner, bounded and short-lived. Never retain paths or credentials.
 internal class HlsConnectionBudget(private val now: () -> Long = System::nanoTime) {
-    private data class Limit(val connections: Int, val since: Long)
+    private data class Limit(val connections: Int, val since: Long, val recoverable: Boolean, var fastParts: Int = 0)
+    private class Usage(var total: Int = 0, var native: Int = 0, var splitTransfers: Int = 0)
     private val cooldown = Duration.ofMinutes(10).toNanos()
     private val limits = linkedMapOf<String, Limit>()
-    private val inUse = mutableMapOf<String, Int>()
+    private val inUse = mutableMapOf<String, Usage>()
     private val released = MutableStateFlow(0L)
 
     // A native transfer reserves its worker count. Compatibility and external audio
     // workers reserve one slot per segment. Never hold a lease while awaiting a mux.
-    suspend fun <T> withSlots(host: String?, normal: Int, wanted: Int, block: suspend (Int) -> T): T {
+    suspend fun <T> withSlots(
+        host: String?,
+        normal: Int,
+        wanted: Int,
+        splitAudio: Boolean = false,
+        block: suspend (Int) -> T,
+    ): T {
         val key = host?.lowercase(Locale.ROOT) ?: return block(wanted)
+        val nativeTransfer = wanted > 1 || splitAudio
         while (true) {
             currentCoroutineContext()[DownloadPlaybackGate]?.awaitBandwidth()
             currentCoroutineContext().ensureActive()
             val revision = released.value
             val count = synchronized(this) {
-                val used = inUse[key] ?: 0
-                val granted = minOf(wanted, connections(key, normal) - used)
-                if (granted > 0) inUse[key] = used + granted
+                val used = inUse.getOrPut(key) { Usage() }
+                val limit = connections(key, normal)
+                // The audio manifest often finishes resolving after native video has started.
+                // Without a reservation the entire audio track can be stuck behind video EOF.
+                // Share the reservation between jobs, including after a host reduces its limit.
+                val reserve = if (splitAudio || used.splitTransfers > 0) minOf(2, limit / 2) else 0
+                val capacity = if (nativeTransfer) limit - reserve - used.native else limit
+                val granted = minOf(wanted, limit - used.total, capacity)
+                if (granted > 0) {
+                    used.total += granted
+                    if (nativeTransfer) used.native += granted
+                    if (splitAudio) used.splitTransfers++
+                }
                 granted
             }
             if (count <= 0) {
@@ -190,13 +208,18 @@ internal class HlsConnectionBudget(private val now: () -> Long = System::nanoTim
                 return block(count)
             } catch (failure: SourceException) {
                 if (failure.reason == SourceFailure.Forbidden || failure.reason == SourceFailure.RateLimited) {
-                    refused(key, if (wanted == 1) connections(key, normal) else count)
+                    refused(key, if (wanted == 1) connections(key, normal) else count,
+                        recoverable = nativeTransfer && failure.reason == SourceFailure.Forbidden &&
+                            failure.retryAfterMillis == null)
                 }
                 throw failure
             } finally {
                 synchronized(this) {
-                    val left = inUse.getValue(key) - count
-                    if (left == 0) inUse.remove(key) else inUse[key] = left
+                    val used = inUse.getValue(key)
+                    used.total -= count
+                    if (nativeTransfer) used.native -= count
+                    if (splitAudio) used.splitTransfers--
+                    if (used.total == 0) inUse.remove(key)
                     released.value++
                 }
             }
@@ -213,13 +236,31 @@ internal class HlsConnectionBudget(private val now: () -> Long = System::nanoTim
     }
 
     @Synchronized
-    fun refused(host: String?, attempted: Int) {
+    fun refused(host: String?, attempted: Int, recoverable: Boolean = false) {
         val key = host?.lowercase(Locale.ROOT) ?: return
         // Two downloads failing at the same concurrency should only halve it once.
         val reduced = connections(key, (attempted / 2).coerceAtLeast(2))
-        limits.remove(key)
+        val previous = limits.remove(key)
         if (limits.size >= 32) limits.remove(limits.keys.first())
-        limits[key] = Limit(reduced, now())
+        limits[key] = Limit(reduced, now(), recoverable && previous?.recoverable != false)
+    }
+
+    // A native-only 403 isn't necessarily a host rate limit. Recover one shared slot at
+    // a time on sustained successful fallback traffic. Never shorten a 429 cooldown.
+    @Synchronized
+    fun compatibilityProgress(host: String, fresh: Int, elapsedMs: Long, retried: Boolean) {
+        val key = host.lowercase(Locale.ROOT)
+        val limit = limits[key] ?: return
+        if (!limit.recoverable || fresh <= 0) return
+        if (retried || elapsedMs > 1_500L) {
+            limit.fastParts = 0
+            return
+        }
+        limit.fastParts += fresh
+        if (limit.fastParts >= 8 && limit.connections < 8) {
+            limits[key] = limit.copy(connections = limit.connections + 1, fastParts = 0)
+            released.value++
+        }
     }
 }
 
@@ -349,14 +390,14 @@ internal class TurboDownloadRunner : DownloadRunner {
             val request = DownloadRequest(
                 url = validated.url,
                 destination = raw,
-                headers = validated.headers,
+                headers = HlsSource.transferHeaders(validated.headers),
                 connectionsOverride = connections,
                 tags = if (needsRouting) mapOf(ValidatedHlsPlugin.TAG to "vod") else emptyMap(),
                 stableKey = stableKey(job, destination.toPath(), identity),
             )
             val file = try {
                 checkNativeAudio(playlist, request.stableKey) {
-                    budget.withSlots(host, normal, connections) { granted ->
+                    budget.withSlots(host, normal, connections, splitAudio = gate != null && rendition?.isActive == true) { granted ->
                         transferHls(job.id, request.copy(connectionsOverride = granted), playlist.segments.size, onProgress)
                     }.also {
                         if (needsRouting) check(nonVideoResponse(it) == null) { "Expected HLS media" }

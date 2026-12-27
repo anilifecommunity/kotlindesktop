@@ -455,7 +455,7 @@ class DownloadQueueManager(
                             DownloadEngine.Recovering -> "TurboDL (resumed)"
                             else -> completed.engine?.name ?: "unknown"
                         }
-                        downloadLogger.info { "Download completed job=${job.id} engine=$engine bytes=${result.bytes} elapsedMs=$elapsedMs" }
+                        downloadLogger.info { "Download completed job=${job.id} episode=${job.episode} engine=$engine bytes=${result.bytes} elapsedMs=$elapsedMs" }
                         notifyTerminal(completed, DownloadEventOutcome.Success)
                         try {
                             job.onDownloaded?.invoke(completed, result)
@@ -490,6 +490,9 @@ class DownloadQueueManager(
                         )
                     }
                     if (failed != null) {
+                        downloadLogger.warn {
+                            "Download failed job=${job.id} episode=${job.episode} reason=${t.sourceException()?.reason ?: t.javaClass.simpleName}"
+                        }
                         RuntimeDiagnostics.downloadFailed()
                         notifyTerminal(failed, DownloadEventOutcome.Failure)
                     }
@@ -758,6 +761,10 @@ class DownloadQueueManager(
             val format = source?.format ?: job.sourceFormat
             onProvider(provider)
             if (source != null) {
+                ServerLog.info(
+                    "Download attempt job=${job.id} episode=${job.episode} attempt=$attempt ${ServerLog.label(source)} " +
+                        "maxHeight=${job.maxHeight} strict=${job.strictResolution} switchServers=${job.switchServers}",
+                )
                 _jobs.update { list ->
                     list.map {
                         if (it.id == job.id && it.status == DownloadStatus.Running) {
@@ -837,7 +844,7 @@ class DownloadQueueManager(
                         provider, false, 0L,
                     )
                 }
-                if (source != null) ServerLog.warn("Download failed ${ServerLog.label(source)} episode=${job.episode} attempt=$attempt reason=${sourceFailure?.reason ?: failure.javaClass.simpleName} http=${sourceFailure?.status ?: "n/a"} retryable=$retryable")
+                if (source != null) ServerLog.warn("Download attempt rejected job=${job.id} ${ServerLog.label(source)} episode=${job.episode} attempt=$attempt reason=${sourceFailure?.reason ?: failure.javaClass.simpleName} http=${sourceFailure?.status ?: "n/a"} retryable=$retryable")
                 if (job.resolve == null || attempt >= MAX_SOURCE_ATTEMPTS || !retryable) throw failure
                 updateEngine(null, reason)
                 exclusions = if (sourceFailure?.reason == SourceFailure.RateLimited) {
@@ -887,6 +894,7 @@ class DownloadQueueManager(
     fun cancel(id: String) {
         val handle = synchronized(enqueueLock) {
             val current = handles[id]
+            logStoppedTransfer(id, "cancelled")
             wakeups.remove(id)?.cancel()
             _jobs.update { list ->
                 list.map {
@@ -928,6 +936,7 @@ class DownloadQueueManager(
 
     fun remove(id: String) {
         val handle = synchronized(enqueueLock) {
+            logStoppedTransfer(id, "removed")
             wakeups.remove(id)?.cancel()
             _jobs.update { list -> list.filter { it.id != id } }
             checkpoint()
@@ -935,6 +944,13 @@ class DownloadQueueManager(
             handles[id]
         }
         handle?.cancel()
+    }
+
+    private fun logStoppedTransfer(id: String, action: String) {
+        val row = _jobs.value.firstOrNull { it.id == id } ?: return
+        if (row.status == DownloadStatus.Running || row.status == DownloadStatus.Queued) {
+            downloadLogger.info { "Download $action job=${row.id} episode=${row.episode} engine=${row.engine} bytes=${row.downloaded}" }
+        }
     }
 
     fun clearFinished() = synchronized(enqueueLock) {

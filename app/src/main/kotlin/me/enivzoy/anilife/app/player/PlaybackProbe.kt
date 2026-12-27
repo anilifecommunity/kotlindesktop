@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.enivzoy.anilife.app.data.AnimeVideoSource
+import me.enivzoy.anilife.app.data.AudioLanguage
 import me.enivzoy.anilife.app.data.HlsCdn
 import me.enivzoy.anilife.app.data.HlsSource
 import me.enivzoy.anilife.app.data.isPublicChapterAddress
@@ -29,6 +30,22 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+
+/** Session-local, positive evidence that an exact backup URL recently served media. */
+internal class RecentPlaybackProbes(private val now: () -> Long = System::nanoTime) {
+    private val checked = linkedMapOf<String, Long>()
+
+    operator fun plusAssign(url: String) {
+        checked.remove(url)
+        if (checked.size >= 8) checked.remove(checked.keys.first())
+        checked[url] = now()
+    }
+
+    operator fun contains(url: String): Boolean {
+        val at = checked[url] ?: return false
+        return now() - at in 0L..TimeUnit.SECONDS.toNanos(30)
+    }
+}
 
 /** Only positive results influence playback. Never substitute the probed URL for the player's master. */
 internal object PlaybackProbe {
@@ -43,7 +60,32 @@ internal object PlaybackProbe {
         (source.format.equals("hls", true) || HlsSource.looksLikePlaylist(source.url)) &&
         canProbeTimeline(source.url, source.headers, direct = true)
 
-    suspend fun measure(source: AnimeVideoSource, height: Int): Long? = withContext(Dispatchers.IO) {
+    suspend fun measure(source: AnimeVideoSource, height: Int): Long? =
+        withPinnedHost(source) { uri, pinned, started ->
+            if (checkStream(uri, source.headers, height, pinned)) (System.nanoTime() - started) / 1_000_000L else null
+        }
+
+    // Only read the master. Don't start a second player or follow rendition URLs.
+    suspend fun audioLanguages(source: AnimeVideoSource, height: Int): List<AudioLanguage>? =
+        withPinnedHost(source) { uri, pinned, _ ->
+            readLanguages(uri, source.headers, height, pinned)
+        }
+
+    internal suspend fun readLanguages(
+        origin: URI, headers: Map<String, String>, height: Int, http: OkHttpClient,
+    ): List<AudioLanguage>? {
+        if (ProxyRuntime.isActive || origin.rawUserInfo != null) return null
+        val request = Request.Builder().url(origin.toASCIIString()).apply {
+            headers.forEach { (key, value) -> header(key, value) }
+        }.build()
+        if (!request.url.host.equals(origin.host, true)) return null
+        val text = readPrefix(http.newCall(request), 64 * 1024)?.toString(Charsets.UTF_8) ?: return null
+        return HlsSource.audioLanguages(text, origin, height)
+    }
+
+    private suspend fun <T> withPinnedHost(
+        source: AnimeVideoSource, block: suspend (URI, OkHttpClient, Long) -> T?,
+    ): T? = withContext(Dispatchers.IO) {
         if (!eligible(source) || ProxyRuntime.isActive) return@withContext null
         withTimeoutOrNull(4_000L) {
             slots.withPermit {
@@ -61,8 +103,7 @@ internal object PlaybackProbe {
                             return addresses
                         }
                     }).build()
-                    if (!checkStream(uri, source.headers, height, pinned)) return@withPermit null
-                    (System.nanoTime() - started) / 1_000_000L
+                    block(uri, pinned, started)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: IOException) {

@@ -135,6 +135,7 @@ internal fun buildAudioChoices(
     sources: List<AnimeVideoSource>,
     currentSourceUrl: String?,
     currentAudio: String? = null,
+    alternateLanguages: Map<String, List<AudioLanguage>> = emptyMap(),
 ): List<PlayerAudioChoice> {
     val choices = mutableListOf<PlayerAudioChoice>()
     val selectedEmbedded = tracks.firstOrNull { it.selected }
@@ -169,7 +170,14 @@ internal fun buildAudioChoices(
     }
 
     // Collapse quality variants, but retain a choice per server when no language is given.
-    sources.distinctBy { Triple(it.url, it.audio.lowercase(), it.audioLanguage.key) }.groupBy {
+    val options = sources.flatMap { source ->
+        // Manifest entries are server switches, never mpv IDs. Only mpv describes the active URL.
+        val languages = alternateLanguages[source.url].orEmpty()
+        if (source.url != currentSourceUrl && source.audio.equals("Dub", true) && languages.isNotEmpty()) {
+            languages.map { source.copy(language = it.key) }
+        } else listOf(source)
+    }
+    options.distinctBy { Triple(it.url, it.audio.lowercase(), it.audioLanguage.key) }.groupBy {
         val language = it.audioLanguage
         Triple(it.audio.lowercase(), language.key, if (language.known) null else it.audioServerName().lowercase())
     }.values.forEach { group ->

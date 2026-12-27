@@ -1,6 +1,7 @@
 package me.enivzoy.anilife.app
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -14,6 +15,7 @@ import me.enivzoy.anilife.app.data.LocalDownloadsStore
 import me.enivzoy.anilife.app.data.LocalLibraryStore
 import me.enivzoy.anilife.app.data.NoticeStoreInstance
 import me.enivzoy.anilife.app.data.SeriesAudioPreferenceStoreInstance
+import me.enivzoy.anilife.app.data.YtDlp
 import me.enivzoy.anilife.app.ui.LoadState
 import me.enivzoy.anilife.app.ui.loadState
 
@@ -92,6 +94,7 @@ internal class DesktopStartup(
                 dependencies.configurePaths()
                 if (!dependencies.isSetupComplete() && !skipSetup) return@loadState StartupTarget.Setup
                 if (showcase) return@loadState StartupTarget.Showcase
+                if (!skipSetup) scope.launch(Dispatchers.IO) { YtDlp.prepareLinuxRuntime() }
                 val stores = StartupStores(settings)
                 stores.repository.setContentFilter(disco = false, strict = settings.settings.value.strictFilter)
                 stores.repository.loadCachedHome()

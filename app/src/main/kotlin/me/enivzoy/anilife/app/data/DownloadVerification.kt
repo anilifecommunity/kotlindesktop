@@ -23,6 +23,7 @@ internal class DownloadPolicy(job: DownloadJob) : AbstractCoroutineContextElemen
     val height = job.maxHeight.takeIf { job.strictResolution && it in 1 until Int.MAX_VALUE }
     val switchServers = job.switchServers
     val canResolve = job.resolve != null
+    val hlsConnections = TurboDownloadEngine.connectionsFor(job.batchSize)
     // The device's preferred dub must not override the original audio on a Sub download.
     val audioLanguage = job.audioLanguage.takeIf { job.audio.equals("dub", true) }
     val requireAudio = job.anime != null || job.resolve != null

@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -71,6 +72,10 @@ internal fun shippedPresetLabels(preset: ThemeCss.ColorPreset): Pair<UiText, UiT
         "Midnight" -> UiText.THEME_PRESET_MIDNIGHT to UiText.THEME_PRESET_MIDNIGHT_HELP
         "Forest" -> UiText.THEME_PRESET_FOREST to UiText.THEME_PRESET_FOREST_HELP
         "Sunset" -> UiText.THEME_PRESET_SUNSET to UiText.THEME_PRESET_SUNSET_HELP
+        "Sakura Dusk" -> UiText.THEME_PRESET_SAKURA_DUSK to UiText.THEME_PRESET_SAKURA_DUSK_HELP
+        "Lagoon" -> UiText.THEME_PRESET_LAGOON to UiText.THEME_PRESET_LAGOON_HELP
+        "Ember Sky" -> UiText.THEME_PRESET_EMBER_SKY to UiText.THEME_PRESET_EMBER_SKY_HELP
+        "Glacier" -> UiText.THEME_PRESET_GLACIER to UiText.THEME_PRESET_GLACIER_HELP
         "Mono" -> UiText.THEME_PRESET_MONO to UiText.THEME_PRESET_MONO_HELP
         else -> null
     }
@@ -113,7 +118,7 @@ fun ThemeEditor(
     LaunchedEffect(Unit) {
         val custom = withContext(Dispatchers.IO) { loadCustomPresets() }
         custom.forEach { preset ->
-            if (presets.none { it.name.equals(preset.name, ignoreCase = true) }) presets.add(preset)
+            presets.add(preset.copy(name = uniquePresetName(preset.name, presets)))
         }
     }
     var notice by remember { mutableStateOf<UiText?>(null) }
@@ -295,7 +300,12 @@ fun ThemeEditor(
                 ) {
                     Row(Modifier.widthIn(min = 200.dp).weight(1f), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        val start = preset.colors["aurora-start"]?.let(ThemeCss::color)
+                        val end = preset.colors["aurora-end"]?.let(ThemeCss::color)
+                        if (start != null && end != null && start.alpha > 0f && end.alpha > 0f) {
+                            Box(Modifier.size(60.dp, 18.dp).background(Brush.horizontalGradient(listOf(start, end)), CircleShape)
+                                .border(1.dp, AniLifeColors.Border, CircleShape))
+                        } else Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             for (key in listOf("background", "secondary", "primary")) {
                                 val color = ThemeCss.resolved(preset.colors, key) ?: continue
                                 Box(Modifier.size(18.dp).background(ThemeCss.color(color), CircleShape)

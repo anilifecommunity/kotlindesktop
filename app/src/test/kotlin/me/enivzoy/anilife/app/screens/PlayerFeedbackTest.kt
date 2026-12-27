@@ -6,6 +6,26 @@ import kotlin.test.assertNull
 
 class PlayerFeedbackTest {
     @Test
+    fun slowDubGetsTimeToRenderButCannotSuppressFailoverForever() {
+        val watchdog = StreamWatchdog()
+        fun sample(time: Long, loaded: Boolean) = watchdog.check(time, 0.0, true,
+            startupBackupReady = true, verifiedBackup = true, openingDub = true, fileLoaded = loaded)
+        assertEquals(StreamHealth.OK, sample(0, false))
+        assertEquals(StreamHealth.WAITING, sample(7_000, false))
+        assertEquals(StreamHealth.OK, sample(8_000, true))
+        assertEquals(StreamHealth.OK, sample(9_000, true))
+        assertEquals(StreamHealth.STALLED, sample(18_000, true))
+    }
+
+    @Test
+    fun deadDubStillSwitchesWithoutFileLoaded() {
+        val watchdog = StreamWatchdog()
+        watchdog.check(0, 0.0, true)
+        assertEquals(StreamHealth.STALLED, watchdog.check(10_000, 0.0, true,
+            startupBackupReady = true, verifiedBackup = true, openingDub = true))
+    }
+
+    @Test
     fun pointerTimeMatchesBothEndsOfTheInsetTrack() {
         assertEquals(0.0, timelinePosition(-50f, 112, 6f, 120.0))
         assertEquals(0.0, timelinePosition(6f, 112, 6f, 120.0))

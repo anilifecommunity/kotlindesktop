@@ -14,6 +14,7 @@ class MainLauncherTest {
 		val dir = Files.createTempDirectory("anilife launcher ").toFile()
 		try {
 			val properties = Properties().apply {
+				setProperty("os.name", "Windows 11")
 				setProperty("java.class.path", "app files/desktop.jar")
 				setProperty("jpackage.app-path", dir.resolve("AniLife.exe").absolutePath)
 				setProperty("AniLife.mpv.library", "custom mpv/libmpv-2.dll")
@@ -23,6 +24,9 @@ class MainLauncherTest {
 			java.createNewFile()
 			assertNull(setupJreCommand(dir, properties))
 			dir.resolve("use-jre").createNewFile()
+			properties.setProperty("os.name", "Linux")
+			assertNull(setupJreCommand(dir, properties))
+			properties.setProperty("os.name", "Windows 11")
 			val command = checkNotNull(setupJreCommand(dir, properties))
 			assertEquals(java.absolutePath, command.first())
 			assertContains(command, "-DAniLife.mpv.library=custom mpv/libmpv-2.dll")

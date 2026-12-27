@@ -2,6 +2,9 @@ package me.enivzoy.anilife.app.player
 
 import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
+import java.net.URI
+import okhttp3.OkHttpClient
+import me.enivzoy.anilife.app.data.AnimeVideoSource
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
@@ -42,6 +45,8 @@ class HlsDubPlaybackTest {
             #EXT-X-STREAM-INF:BANDWIDTH=256000,AUDIO="aud"
             v.m3u8
         """.trimIndent() + "\n")
+        Files.writeString(root.resolve("single.m3u8"), Files.readString(root.resolve("master.m3u8"))
+            .lineSequence().filterNot { "Hindi" in it || "Tamil" in it }.joinToString("\n"))
         val payload = requireNotNull(root.toFile().listFiles()).associate { "/${it.name}" to it.readBytes() }.toMutableMap()
         for (language in listOf("en", "hi", "ta")) payload["/$language.m3u8"] = payload.getValue("/a.m3u8")
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -74,6 +79,19 @@ class HlsDubPlaybackTest {
                 assertEquals(track.id, engine.audioTracks.single { it.selected }.id)
                 assertEquals(url, engine.currentLoadedUrl)
             }
+
+            val single = url.replace("master.m3u8", "single.m3u8")
+            engine.switchSource(single, emptyMap(), emptyList(), AudioLanguage("en"), audioIsDub = true)
+            withTimeout(10_000) { while (engine.currentLoadedUrl != single || engine.audioTracks.size != 1) delay(40) }
+            val languages = requireNotNull(PlaybackProbe.readLanguages(URI(url), emptyMap(), 1080, OkHttpClient()))
+            val sources = listOf(single, url).map { AnimeVideoSource("Local", it, "Dub", "hls", null, it, emptyMap()) }
+            val choices = buildAudioChoices(engine.audioTracks, sources, single, "Dub", mapOf(url to languages))
+            val hindi = choices.single { it.language.code == "hi" }
+            val alternate = requireNotNull(hindi.source)
+            engine.switchSource(alternate.url, alternate.headers, alternate.subtitles, hindi.language, audioIsDub = true)
+            withTimeout(10_000) { while (engine.currentLoadedUrl != url || engine.currentAudioLanguage?.code != "hi") delay(40) }
+            assertNull(engine.switchError)
+            assertEquals(3, engine.audioTracks.size)
         } finally {
             engine.close()
             server.stop(0)

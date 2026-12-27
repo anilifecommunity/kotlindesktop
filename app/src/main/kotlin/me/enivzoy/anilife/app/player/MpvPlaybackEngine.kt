@@ -72,12 +72,16 @@ internal fun hwdecFor(gpuAcceleration: String): String = if (gpuAcceleration == 
  * Picks the best embedded track for a provider dub. Prefer a known non-Japanese track; if the
  * file has a Japanese default plus an unlabelled alternate, the alternate is the likely dub.
  */
-internal fun preferredDubTrack(tracks: List<PlayerAudioTrack>): PlayerAudioTrack? {
+internal fun preferredDubTrack(tracks: List<PlayerAudioTrack>, preferred: AudioLanguage? = null): PlayerAudioTrack? {
+    // A generic Dub source can contain multiple dubbed languages. Match actual tracks only.
+    if (preferred?.known == true && preferred.code != "ja") {
+        chooseAudioTrack(tracks, preferred)?.let { return it }
+    }
     val selected = tracks.firstOrNull { it.selected }
     if (selected?.language?.known == true && selected.language.code != "ja") return selected
     tracks.firstOrNull { it.language.known && it.language.code != "ja" }?.let { return it }
     return if (selected?.language?.known == true && selected.language.code == "ja") {
-        tracks.firstOrNull { !it.selected }
+        tracks.firstOrNull { !it.selected && !it.language.known }
     } else {
         null
     }
@@ -151,6 +155,7 @@ class MpvPlaybackEngine(
     private val onSourceFailure: (String, String) -> Unit = { _, _ -> },
     private val normalizeVolume: Boolean = false,
     trackLanguages: List<String> = emptyList(),
+    private val defaultDubLanguage: AudioLanguage? = null,
 ) : AutoCloseable {
 
     private val audioUrl = externalAudioUrl
@@ -671,8 +676,9 @@ class MpvPlaybackEngine(
         // A single audio track is the stream's audio by definition; there is nothing to switch.
         if (audioTracks.size == 1) return true
         val track = when {
-            language?.known == true -> chooseAudioTrack(audioTracks, language) ?: if (isDub) preferredDubTrack(audioTracks) else null
-            isDub -> preferredDubTrack(audioTracks)
+            language?.known == true -> chooseAudioTrack(audioTracks, language)
+                ?: if (isDub) preferredDubTrack(audioTracks, defaultDubLanguage) else null
+            isDub -> preferredDubTrack(audioTracks, defaultDubLanguage)
             else -> audioTracks.firstOrNull { it.language.code == "ja" }
         } ?: return false
         if (!track.selected) {

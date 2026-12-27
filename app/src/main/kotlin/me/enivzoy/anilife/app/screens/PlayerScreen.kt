@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,12 +80,14 @@ import me.enivzoy.anilife.app.data.MyAnimeListSync
 import me.enivzoy.anilife.app.player.MpvPlaybackEngine
 import me.enivzoy.anilife.app.player.TimelinePreview
 import me.enivzoy.anilife.app.player.PlaybackProbe
+import me.enivzoy.anilife.app.player.RecentPlaybackProbes
 import me.enivzoy.anilife.app.player.canProbeTimeline
 import me.enivzoy.anilife.app.player.VideoCanvas
 import me.enivzoy.anilife.app.player.PlayerAudioChoice
 import me.enivzoy.anilife.app.player.WakeLock
 import me.enivzoy.anilife.app.player.buildAudioChoices
 import me.enivzoy.anilife.app.player.detectedLanguage
+import me.enivzoy.anilife.app.data.AudioLanguage
 import me.enivzoy.anilife.app.data.AudioLanguages
 import me.enivzoy.anilife.app.ui.appTween
 import me.enivzoy.anilife.app.ui.UiText
@@ -365,6 +368,7 @@ fun PlayerScreen(
                 gpuAcceleration = settings.gpuAcceleration,
                 experimentalBuffering = settings.expMpvBuffering,
                 preferredAudioLanguage = if (prankActive) null else series.audioLanguage ?: selectedSource?.playbackAudioLanguage,
+                defaultDubLanguage = if (prankActive || selectedSource == null) null else AudioLanguages.parse(settings.preferredAudioLanguage),
                 normalizeVolume = settings.normalizeVolume && !prankActive,
                 preferredAudioIsDub = if (prankActive) false else (selectedSource?.audio ?: audioTrack).equals("Dub", true),
                 presenceInfo = playbackInfo,
@@ -381,10 +385,14 @@ fun PlayerScreen(
             )
         }
     }
+    // The parent keeps the original server list, so carry an explicit language across the URL change.
+    var requestedAudio by remember(engine) { mutableStateOf<Pair<String, AudioLanguage>?>(null) }
     var appliedRetry by remember(engine) { mutableIntStateOf(retryGeneration) }
     LaunchedEffect(engine, playbackUrl, headers, retryGeneration) {
         val player = engine ?: return@LaunchedEffect
         val targetUrl = playbackUrl ?: return@LaunchedEffect
+        val requested = requestedAudio?.takeIf { it.first == targetUrl }?.second
+        requestedAudio = null
         val retry = retryGeneration != appliedRetry
         appliedRetry = retryGeneration
         if (targetUrl == player.currentUrl && !retry) return@LaunchedEffect
@@ -399,15 +407,17 @@ fun PlayerScreen(
             headers = if (prankActive) emptyMap() else headers,
             subtitles = if (prankActive) emptyList() else selectedSource?.subtitles.orEmpty(),
             trackLanguages = if (prankActive) emptyList() else selectedSource?.trackLanguages.orEmpty(),
-            audioLanguage = if (prankActive) null else selectedSource?.playbackAudioLanguage,
+            audioLanguage = when {
+                prankActive -> null
+                requested != null -> requested
+                player.currentUrl in failedSourceUrls -> series.audioLanguage ?: selectedSource?.playbackAudioLanguage
+                else -> selectedSource?.playbackAudioLanguage
+            },
             audioIsDub = if (prankActive) false else (selectedSource?.audio ?: audioTrack).equals("Dub", true),
             label = if (prankActive) null else selectedSource?.let { source ->
                 listOf(source.provider, source.server).filter(String::isNotBlank).joinToString(" · ")
             },
         )
-    }
-    val audioChoices = remember(engine?.audioTracks, playableAlternatives, url, engine?.currentLoadedUrl, audioTrack) {
-        buildAudioChoices(engine?.audioTracks.orEmpty(), playableAlternatives, engine?.currentLoadedUrl ?: url, audioTrack)
     }
     LaunchedEffect(engine, settings.subtitleAppearance) {
         engine?.applySubtitleAppearance(settings.subtitleAppearance)
@@ -457,6 +467,43 @@ fun PlayerScreen(
     // and its decoder buffers can be disposed immediately, including on a PiP switch.
     var handoff by remember(detail?.id) { mutableStateOf<EpisodeHandoff?>(null) }
     val isTransitioningEpisode = handoff != null
+    val remote = playbackUrl?.let { it.startsWith("https://", true) || it.startsWith("http://", true) } == true
+    var openPanel by remember { mutableStateOf<String?>(null) }
+    val audioPanelOpen = openPanel == "audio"
+    val inspectAllowed = !isPrivatePlayback && !prankActive && !settings.offlineMode &&
+        settings.proxyMode == "direct" && !isTransitioningEpisode && detail?.isAdult != true && remote
+    val alternateLanguages = remember(engine, searchKey, inspectAllowed, settings.preferredResolution) {
+        mutableStateMapOf<String, List<AudioLanguage>>()
+    }
+    var inspectingAudio by remember { mutableStateOf(false) }
+    LaunchedEffect(
+        audioPanelOpen, searchKey, playbackUrl, playableAlternatives, inspectAllowed, settings.preferredResolution, engine,
+    ) {
+        if (!audioPanelOpen || !inspectAllowed) return@LaunchedEffect
+        val candidates = playableAlternatives.asSequence()
+            .filter { it.url != playbackUrl && it.audio.equals("Dub", true) && PlaybackProbe.eligible(it) }
+            .distinctBy { it.provider to it.server }.take(2)
+            .filterNot { it.url in alternateLanguages }.toList()
+        if (candidates.isEmpty()) return@LaunchedEffect
+        val cap = settings.preferredResolution.removeSuffix("p").toIntOrNull() ?: Int.MAX_VALUE
+        inspectingAudio = true
+        try {
+            kotlinx.coroutines.coroutineScope {
+                candidates.forEach { candidate ->
+                    launch {
+                        val languages = PlaybackProbe.audioLanguages(candidate, cap) ?: return@launch
+                        alternateLanguages[candidate.url] = languages
+                    }
+                }
+            }
+        } finally {
+            inspectingAudio = false
+        }
+    }
+    val languageSnapshot = alternateLanguages.toMap()
+    val audioChoices = remember(engine?.audioTracks, playableAlternatives, url, engine?.currentLoadedUrl, audioTrack, languageSnapshot) {
+        buildAudioChoices(engine?.audioTracks.orEmpty(), playableAlternatives, engine?.currentLoadedUrl ?: url, audioTrack, languageSnapshot)
+    }
     val changeEpisode by rememberUpdatedState(onEpisodeChange)
     val requestEpisodeChange: (Double) -> Unit = { target ->
         if (handoff == null && target != episode) {
@@ -503,7 +550,6 @@ fun PlayerScreen(
     val durationSeconds = engine?.durationSeconds?.takeIf { it > 0.0 } ?: fallbackDurationSeconds
     val playingNowInWindow = { engine?.isPlaying ?: (previewRoute && simulatedPlaying) }
     val isPlaying = playingNowInWindow()
-    val remote = playbackUrl?.let { it.startsWith("https://", true) || it.startsWith("http://", true) } == true
     LaunchedEffect(engine, playbackUrl, retryGeneration, isPrivatePlayback) {
         if (!remote || isPrivatePlayback || prankActive || engine == null) return@LaunchedEffect
         // A successful connection can still return a broken media stream. Confirm that
@@ -520,11 +566,14 @@ fun PlayerScreen(
             last = position
         }
     }
-    // A single speculative batch belongs to this open attempt. A real frame,
-    // manual search, navigation or pause cancels it without touching the resolver.
+    // A first frame ends speculative lookup. Keep it alive if the open Audio panel
+    // still needs a second dub server. Manual search and navigation supersede it.
     val opening = remote && engine != null && engine.isPlaying && !engine.hasEnded && engine.error == null &&
         (engine.isLoading || engine.currentLoadedUrl != playbackUrl || !engine.frames.hasFrame)
-    val prepareBackup = opening && canFindMore && !isPrivatePlayback && !prankActive && !settings.offlineMode &&
+    val needAudioBackup = audioPanelOpen && audioTrack.equals("Dub", true) && inspectAllowed &&
+        playableAlternatives.none { it.url != playbackUrl && it.audio.equals("Dub", true) }
+    var findingBackup by remember(engine, searchKey, playbackUrl) { mutableStateOf(false) }
+    val prepareBackup = (opening || needAudioBackup) && canFindMore && !isPrivatePlayback && !prankActive && !settings.offlineMode &&
         !isTransitioningEpisode && detail?.isAdult != true && searchGeneration == 0 && remaining != 0
     val latestAudio = rememberUpdatedState(audioTrack)
     fun hasBackup(source: String) =
@@ -532,9 +581,10 @@ fun PlayerScreen(
     LaunchedEffect(engine, playbackUrl, retryGeneration, searchKey, prepareBackup) {
         val source = playbackUrl ?: return@LaunchedEffect
         if (!prepareBackup || hasBackup(source)) return@LaunchedEffect
-        delay(3_000)
-        if (source != currentUrl.value || hasBackup(source) || searchGeneration != 0) return@LaunchedEffect
+        findingBackup = true
         try {
+            if (!needAudioBackup) delay(3_000)
+            if (source != currentUrl.value || hasBackup(source) || searchGeneration != 0) return@LaunchedEffect
             val (found, _, _) = latestFindMore.value(true) { _, _ -> }
             if (source == currentUrl.value && searchGeneration == 0 && source !in failedSourceUrls &&
                 playbackBackups(found, source, latestAudio.value, failedSourceUrls).isNotEmpty()
@@ -545,10 +595,15 @@ fun PlayerScreen(
             throw cancelled
         } catch (failure: Exception) {
             me.enivzoy.anilife.app.data.ServerLog.warn("Backup lookup unavailable reason=${failure.javaClass.simpleName}")
+        } finally {
+            findingBackup = false
         }
     }
 
-    val verified = remember(engine, playbackUrl, retryGeneration, searchKey) { mutableSetOf<String>() }
+    // Keep the probe result when a backup becomes the active source.
+    val verified = remember(engine, retryGeneration, searchKey, isPrivatePlayback, settings.proxyMode, settings.offlineMode) {
+        RecentPlaybackProbes()
+    }
     val reportBackup by rememberUpdatedState(onBackupResponse)
     val probeAllowed = opening && !isPrivatePlayback && !prankActive && !settings.offlineMode &&
         settings.proxyMode == "direct" && onBackupResponse != null && !isTransitioningEpisode
@@ -558,7 +613,7 @@ fun PlayerScreen(
                 .filter(PlaybackProbe::eligible).distinctBy { it.provider to it.server }.take(2)
         }
     }
-    LaunchedEffect(engine, playbackUrl, retryGeneration, searchKey, candidates, settings.preferredResolution) {
+    LaunchedEffect(engine, playbackUrl, verified, candidates, settings.preferredResolution) {
         if (candidates.isEmpty()) return@LaunchedEffect
         // Never block the first open or probe an already playing URL.
         delay(1_000)
@@ -576,7 +631,7 @@ fun PlayerScreen(
     }
     var health by remember(engine, playbackUrl, retryGeneration) { mutableStateOf(StreamHealth.OK) }
     val autoQuality = settings.autoQualityOnSlowConnections && settings.preferredResolution == "auto"
-    LaunchedEffect(engine, playbackUrl, retryGeneration, isTransitioningEpisode, searchKey, autoQuality) {
+    LaunchedEffect(engine, playbackUrl, verified, isTransitioningEpisode, autoQuality) {
         val player = engine ?: return@LaunchedEffect
         val source = playbackUrl ?: return@LaunchedEffect
         if (prankActive || !remote || isTransitioningEpisode) return@LaunchedEffect
@@ -591,7 +646,10 @@ fun PlayerScreen(
             health = watchdog.check(now, player.positionSeconds, player.isPlaying,
                 startupBackupReady = backups.isNotEmpty(),
                 verifiedBackup = backups.any { it.url in verified },
-                receivingMedia = player.receivingMedia,
+                fileLoaded = player.currentLoadedUrl == source,
+                openingDub = waitingForFirstFrame && latestAudio.value.equals("Dub", true),
+                // A responsive backup can still take >8s for mpv to demux and render its first frame.
+                receivingMedia = player.receivingMedia || (waitingForFirstFrame && source in verified),
             )
             if (!waitingForFirstFrame) {
                 when (watchdog.recovery(now)) {
@@ -767,7 +825,6 @@ fun PlayerScreen(
             episodeTitle?.takeIf(String::isNotBlank)?.let { "Episode $label: $it" } ?: "Episode $label"
         }
     }
-    var openPanel by remember { mutableStateOf<String?>(null) }
     var controlsVisible by remember(detail?.id ?: showTitle) { mutableStateOf(true) }
     var scrubbing by remember(playbackUrl, episode) { mutableStateOf(false) }
     var pointerActivity by remember(title, episode) { mutableIntStateOf(0) }
@@ -1344,7 +1401,7 @@ fun PlayerScreen(
             subtitles = engine?.subtitleTracks.orEmpty(),
             subtitleSources = selectedSource?.subtitles.orEmpty(),
             audioChoices = audioChoices,
-            audioResolving = audioResolving,
+            audioResolving = audioResolving || inspectingAudio || (findingBackup && needAudioBackup),
             audioError = audioError ?: engine?.switchError,
             episodes = episodeRows,
             currentEpisode = episode,
@@ -1388,6 +1445,7 @@ fun PlayerScreen(
                         engine.selectAudioForSource(source.playbackAudioLanguage, source.audio.equals("Dub", true))
                         chooseSource(source)
                     } else {
+                        requestedAudio = choice.language.takeIf { it.known }?.let { source.url to it }
                         chooseSource(source)
                     }
                 }
