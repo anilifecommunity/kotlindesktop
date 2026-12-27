@@ -38,6 +38,7 @@ internal fun PlaybackStats(engine: MpvPlaybackEngine, modifier: Modifier) {
             UiText.PLAYER_DECODER to stats.decoder,
             UiText.PLAYER_DROPS to stats.dropped?.toString(),
             UiText.PLAYER_BUFFER to "${stats.buffer} s",
+            UiText.PLAYER_NETWORK to stats.bytesPerSecond?.let(::transferRateLabel),
             UiText.PLAYER_OPEN_TIME to stats.openMs?.let { "$it ms" },
         )
         for ((label, value) in lines) {

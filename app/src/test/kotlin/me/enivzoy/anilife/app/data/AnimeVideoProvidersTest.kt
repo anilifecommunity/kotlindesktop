@@ -4,12 +4,46 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 
 class AnimeVideoProvidersTest {
+    @Test
+    fun sameEpisodePlaybackDoesNotWaitOnTheDownloadLock(@org.junit.jupiter.api.io.TempDir root: java.nio.file.Path) = runBlocking {
+        ExtensionIndexer.setProviderSystemEnabledForTests(true)
+        javaClass.getResourceAsStream("/providers/provider-fixture.wasm")!!.use {
+            Files.copy(it, root.resolve("fixture.wasm"))
+        }
+        val downloadReady = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val providers = AnimeVideoProviders(
+            manualOnly = true, files = WasmProviderFileStore(root),
+            onSourcesDiscovered = {
+                if (downloadReady.complete(Unit)) check(release.await(8, TimeUnit.SECONDS))
+            },
+        )
+        val download = launch {
+            providers.sources(0, null, emptyList(), 1.0, false, mode = ProviderSelectionMode.DOWNLOAD)
+        }
+        try {
+            withTimeout(5_000) {
+                downloadReady.await()
+                providers.sources(0, null, emptyList(), 1.0, false, mode = ProviderSelectionMode.AUTOPLAY)
+                assertTrue(download.isActive)
+            }
+        } finally {
+            release.countDown()
+        }
+        download.join()
+    }
+
     @Test
     fun adultProviderLookupOnlyForAdultOrEcchi() {
         assertTrue(adultProviderLookup(isAdult = true, genres = emptyList()))

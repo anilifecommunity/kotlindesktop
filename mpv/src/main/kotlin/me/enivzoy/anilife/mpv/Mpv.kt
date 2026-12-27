@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import io.github.oshai.kotlinlogging.KotlinLogging
+import me.enivzoy.anilife.core.diagnostics.MpvRole
 import me.enivzoy.anilife.core.diagnostics.ResourceTracker
 
 private val logger = KotlinLogging.logger {}
@@ -84,6 +85,7 @@ interface MpvPlayer {
 class Mpv(
     libraryPath: String? = null,
     initialOptions: List<Pair<String, String>> = defaultPlayerOptions(),
+    private val role: MpvRole = MpvRole.PLAYER,
 ) : MpvPlayer {
 
     private val library: NativeLibrary = NativeLibrary.getInstance(libraryPath ?: defaultLibraryPath())
@@ -141,7 +143,7 @@ class Mpv(
             eventThread = thread(name = "mpv-events") { eventLoop() }
         } catch (failure: Throwable) {
             runCatching { callVoid(mpvTerminateDestroy, arrayOf<Any?>(handle)) }
-            ResourceTracker.mpvDestroyed()
+            ResourceTracker.mpvDestroyed(role)
             throw failure
         }
     }
@@ -273,7 +275,7 @@ class Mpv(
         synchronized(this) {
             destroyed = true
             callVoid(mpvTerminateDestroy, arrayOf<Any?>(handle))
-            ResourceTracker.mpvDestroyed()
+            ResourceTracker.mpvDestroyed(role)
         }
         logger.debug { "mpv_terminate_destroy completed" }
     }
@@ -495,7 +497,11 @@ class Mpv(
     private fun runCommand(value: String) {
         if (destroyed) return
         val code = callInt(mpvCommandString, arrayOf<Any?>(handle, cstr(value)))
-        if (code != MPV_ERROR_NONE) logger.error { "mpv command failed code=$code ${errorString(code)}" }
+        if (code != MPV_ERROR_NONE) {
+            // Command arguments can contain signed stream URLs, headers or local paths.
+            val name = value.substringBefore(' ').takeIf { it.matches(Regex("[a-z-]{1,32}")) } ?: "unknown"
+            logger.error { "mpv command failed code=$code command=$name ${errorString(code)}" }
+        }
         check(code == MPV_ERROR_NONE) { "mpv command failed: ${errorString(code)}" }
     }
 
@@ -528,7 +534,7 @@ class Mpv(
     private fun createHandle(): Pointer {
         val handle: Pointer? = callPointer(mpvCreate, arrayOfNulls<Any?>(0))
         check(handle != null && handle != Pointer.NULL) { "mpv_create returned null" }
-        ResourceTracker.mpvCreated()
+        ResourceTracker.mpvCreated(role)
         logger.debug { "mpv_create returned handle=$handle" }
         return handle
     }

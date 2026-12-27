@@ -35,7 +35,7 @@ class DownloadRecoveryTest {
         first.restorePending(storage, allowResume = false) { _, _ -> error("unexpected") }
         val ids = (1..3).map { number ->
             first.enqueue(anime.title, number.toDouble(), "", "dub", root, anime,
-                maxHeight = 720, batchSize = 3, preferredServer = "Server", audioLanguage = "es",
+                maxHeight = 720, batchSize = 3, preferredServer = "Server", audioLanguage = "es", switchServers = true, strictResolution = true,
                 resolve = { fresh.copy(url = "https://example.test/old.m3u8?token=secret") })
         }
         withTimeout(5000) { started.await() }
@@ -59,6 +59,7 @@ class DownloadRecoveryTest {
             assertTrue(exclusions.forceRefresh)
             assertEquals("es", job.audioLanguage)
             assertEquals("Server", job.preferredServer)
+            assertTrue(job.switchServers && job.strictResolution)
             assertEquals(720, job.maxHeight)
             assertEquals(15L, job.anime?.malId)
             fresh

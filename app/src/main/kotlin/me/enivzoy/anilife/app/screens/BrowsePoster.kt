@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,10 +32,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -45,8 +52,8 @@ import me.enivzoy.anilife.app.data.AniListListStatus
 import me.enivzoy.anilife.app.ui.AdultTag
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.AnimePosterTile
+import me.enivzoy.anilife.app.ui.GlassButton
 import me.enivzoy.anilife.app.ui.GlassIconButton
-import me.enivzoy.anilife.app.ui.GlassSurface
 import me.enivzoy.anilife.app.ui.LocalReducedMotion
 import me.enivzoy.anilife.app.ui.LocalUiLanguage
 import me.enivzoy.anilife.app.ui.PosterActions
@@ -58,6 +65,7 @@ import me.enivzoy.anilife.app.ui.cardMeta
 import me.enivzoy.anilife.app.ui.genreText
 import me.enivzoy.anilife.app.ui.parseAnimeColor
 import me.enivzoy.anilife.app.ui.posterContext
+import me.enivzoy.anilife.app.ui.rememberAppEnterAlpha
 import me.enivzoy.anilife.app.ui.theme.LocalAppearance
 import me.enivzoy.anilife.app.ui.uiText
 import me.enivzoy.anilife.core.model.AnimeCard
@@ -85,7 +93,7 @@ internal fun BrowsePoster(
     }
     val appearance = LocalAppearance.current
     val shape = RoundedCornerShape(10.dp)
-    val glow = hovered && !appearance.performanceMode && !appearance.reducedMotion && !LocalReducedMotion.current
+    val glow = !appearance.performanceMode && !appearance.reducedMotion && !LocalReducedMotion.current
     val tint = parseAnimeColor(anime.color, AniLifeColors.Primary)
     val label = when (status) {
         "SAVED" -> if (LocalUiLanguage.current == UiLanguage.ENGLISH) "Saved" else "已保存"
@@ -97,15 +105,22 @@ internal fun BrowsePoster(
 
     Box(
         Modifier.fillMaxWidth().hoverable(interaction)
-            .onFocusChanged { focused = it.hasFocus }.focusGroup()
-            .then(if (glow) Modifier.shadow(10.dp, shape, clip = false, ambientColor = tint, spotColor = tint) else Modifier)
+            // A mouse click can give a child button focus. Only keyboard navigation
+            // should pin its preview after the pointer leaves the poster.
+            .onFocusChanged { focused = it.hasFocus && !hovered }
+            .onPreviewKeyEvent { focused = true; false }
+            .focusGroup()
+            .then(if (compact && hovered && glow) Modifier.border(1.dp, tint.copy(alpha = .55f), shape) else Modifier)
             .then(if (focused) Modifier.border(2.dp, AniLifeColors.Ring, shape) else Modifier),
     ) {
         if (compact) {
             BrowseListRow(anime, label, progress, fraction, onOpen, play, onAdd)
         } else {
             val reveal = preview || focused
-            AnimePosterTile(anime, onOpen, Modifier.fillMaxWidth(), preview = reveal) {
+            AnimePosterTile(
+                anime, onOpen, Modifier.fillMaxWidth(), preview = reveal,
+                hoverTint = if (glow) tint else Color.Transparent,
+            ) {
                 if (label != null) {
                     Box(Modifier.align(Alignment.TopStart).padding(start = 6.dp, end = 58.dp, top = if (anime.isAdult) 34.dp else 6.dp)) {
                         BrowseStatus(label)
@@ -137,6 +152,16 @@ private fun PosterProgress(fraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
+private val synopsisSpace = Regex("""[\s\u00A0]+""")
+private val sentenceEnd = Regex("""[.!?](?= |$)|[。？！]""")
+
+// Prefer a complete opening sentence over a fragment with two ellipses.
+internal fun browseSynopsis(description: String?): String {
+    val text = description.orEmpty().replace(synopsisSpace, " ").trim()
+    val end = sentenceEnd.find(text)?.range?.last
+    return if (end != null && end in 25..69) text.take(end + 1) else text
+}
+
 @Composable
 private fun PosterPreview(
     anime: AnimeCard,
@@ -145,29 +170,42 @@ private fun PosterPreview(
     add: (() -> Unit)?,
     modifier: Modifier,
 ) {
-    val shape = RoundedCornerShape(12.dp)
     val language = LocalUiLanguage.current
-    val synopsis = anime.description?.takeIf(String::isNotBlank)
-        ?: anime.genres.take(3).joinToString(" · ") { genreText(it, language) }
+    val synopsis = remember(anime.description, anime.genres, language) {
+        browseSynopsis(anime.description).ifEmpty { anime.genres.take(3).joinToString(" · ") { genreText(it, language) } }
+    }
     if (synopsis.isBlank() && progress <= 0 && play == null && add == null) return
-    GlassSurface(modifier.padding(6.dp).fillMaxWidth(), shape = shape, alpha = .82f, elevation = 0.dp) {
+    val scrim = remember {
+        Brush.verticalGradient(
+            0f to Color.Transparent, .08f to Color.Black.copy(alpha = .08f),
+            .18f to Color.Black.copy(alpha = .36f), .30f to Color.Black.copy(alpha = .73f),
+            .5f to Color.Black.copy(alpha = .84f), 1f to Color.Black.copy(alpha = .92f),
+        )
+    }
+    val enter by rememberAppEnterAlpha(150)
+    BoxWithConstraints(modifier.fillMaxWidth().graphicsLayer { alpha = enter }.background(scrim)) {
+        val narrow = maxWidth < 170.dp
+        val actionSpace = maxWidth - (if (narrow) 18.dp else 24.dp) - (if (add == null) 0.dp else 42.dp)
+        val showLabel = !narrow && actionSpace >= 114.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         Column(
-            Modifier.fillMaxWidth().background(AniLifeColors.Card.copy(alpha = .70f), shape).padding(9.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = if (narrow) 9.dp else 12.dp)
+                .padding(top = 48.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (progress > 0) {
                 Text(
-                    watchedCount(anime, progress), color = AniLifeColors.CardForeground,
+                    watchedCount(anime, progress), color = Color.White,
                     fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (synopsis.isNotBlank()) {
                 Text(
-                    synopsis, color = AniLifeColors.CardForeground, fontSize = 12.sp, lineHeight = 16.sp,
-                    maxLines = if (progress > 0) 3 else 4, overflow = TextOverflow.Ellipsis,
+                    synopsis, color = Color.White.copy(alpha = .94f), fontSize = 12.sp, lineHeight = 17.sp,
+                    maxLines = if (narrow && progress > 0) 2 else 3, overflow = TextOverflow.Ellipsis,
                 )
             }
-            BrowseActions(play, add, Modifier.align(Alignment.CenterHorizontally))
+            BrowseActions(play, add, Modifier.align(Alignment.CenterHorizontally), showLabel = showLabel, onArtwork = true)
         }
     }
 }
@@ -179,10 +217,25 @@ private fun watchedCount(anime: AnimeCard, progress: Int): String {
 }
 
 @Composable
-private fun BrowseActions(play: (() -> Unit)?, add: (() -> Unit)?, modifier: Modifier = Modifier) {
+private fun BrowseActions(
+    play: (() -> Unit)?,
+    add: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = false,
+    onArtwork: Boolean = false,
+) {
     if (play == null && add == null) return
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (play != null) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (play != null && showLabel) {
+            val watch = uiText(UiText.DETAIL_WATCH)
+            GlassButton(
+                play, Modifier.weight(1f, fill = false).height(34.dp).semantics { contentDescription = watch },
+                accent = true, compact = true, shape = CircleShape, leadingIcon = Icons.Rounded.PlayArrow,
+                containerColor = AniLifeColors.Primary, foregroundColor = AniLifeColors.PrimaryForeground,
+            ) {
+                Text(watch, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        } else if (play != null) {
             GlassIconButton(
                 play, Icons.Rounded.PlayArrow, uiText(UiText.DETAIL_WATCH),
                 iconTint = AniLifeColors.PrimaryForeground, modifier = Modifier.background(AniLifeColors.Primary, CircleShape),
@@ -192,7 +245,8 @@ private fun BrowseActions(play: (() -> Unit)?, add: (() -> Unit)?, modifier: Mod
         if (add != null) {
             GlassIconButton(
                 add, Icons.Rounded.BookmarkAdd, uiText(UiText.DETAIL_ADD_LOCAL),
-                iconTint = AniLifeColors.CardForeground, shape = CircleShape, size = 34.dp, alwaysGlass = true,
+                iconTint = if (onArtwork) Color.White else AniLifeColors.CardForeground,
+                shape = CircleShape, size = 34.dp, alwaysGlass = true,
             )
         }
     }

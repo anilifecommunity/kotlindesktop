@@ -34,6 +34,17 @@ enum class DownloadPause { User, LowStorage, Playback }
 
 enum class DownloadEngine { TurboDL, Recovering, Fallback, FFmpeg }
 
+enum class DownloadSwitchReason { MissingAudio, InvalidMedia, Quality, Access, RateLimited, Connection }
+
+private fun SourceFailure?.switchReason() = when (this) {
+    SourceFailure.MissingAudio -> DownloadSwitchReason.MissingAudio
+    SourceFailure.InvalidMedia, SourceFailure.NotPlaylist, SourceFailure.EmptyPlaylist -> DownloadSwitchReason.InvalidMedia
+    SourceFailure.QualityMismatch -> DownloadSwitchReason.Quality
+    SourceFailure.Expired, SourceFailure.Forbidden -> DownloadSwitchReason.Access
+    SourceFailure.RateLimited -> DownloadSwitchReason.RateLimited
+    else -> DownloadSwitchReason.Connection
+}
+
 internal class DownloadEngineReporter(val report: (DownloadEngine?) -> Unit) :
     kotlin.coroutines.AbstractCoroutineContextElement(Key) {
     companion object Key : kotlin.coroutines.CoroutineContext.Key<DownloadEngineReporter>
@@ -44,15 +55,22 @@ internal suspend fun reportDownloadEngine(engine: DownloadEngine?) {
 }
 
 /** Inherited only by this queue's download coroutines, including HLS segment workers. */
-internal class DownloadPlaybackGate : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+internal class DownloadPlaybackGate(
+    val hasCompetingTransfer: (DownloadJob) -> Boolean = { false },
+) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
     companion object Key : kotlin.coroutines.CoroutineContext.Key<DownloadPlaybackGate>
-    private val held = MutableStateFlow(false)
+    val hlsBudget = HlsConnectionBudget()
+    private data class Holds(val buffering: Boolean = false, val lookup: Boolean = false)
+    private val held = MutableStateFlow(Holds())
     var buffering: Boolean
-        get() = held.value
-        set(value) { held.value = value }
+        get() = held.value.buffering
+        set(value) { held.update { it.copy(buffering = value) } }
+    var lookup: Boolean
+        get() = held.value.lookup
+        set(value) { held.update { it.copy(lookup = value) } }
 
     suspend fun awaitBandwidth() {
-        if (held.value) held.first { !it }
+        if (buffering || lookup) held.first { !it.buffering && !it.lookup }
     }
 }
 
@@ -116,6 +134,14 @@ data class DownloadJob(
     val audioLanguage: String? = null,
     val pauseReason: DownloadPause? = null,
     val engine: DownloadEngine? = null,
+    val switchServers: Boolean = false,
+    val strictResolution: Boolean = false,
+    val bytesPerSecond: Long? = null,
+    val etaSeconds: Long? = null,
+    val switchReason: DownloadSwitchReason? = null,
+    val retryAtNanos: Long? = null,
+    val rateLimitRetries: Int = 0,
+    val attemptsBeforeWait: Int = 0,
 )
 
 internal fun downloadProgressFraction(downloaded: Long, total: Long?): Float =
@@ -172,7 +198,16 @@ class DownloadQueueManager(
     private val enqueueLock = Any()
     private val writers = mutableSetOf<Destination>()
     private val refresh = mutableSetOf<String>()
-    private val playbackGate = DownloadPlaybackGate()
+    private val playbackGate = DownloadPlaybackGate { job ->
+        val host = downloadHost(job.url)
+        _jobs.value.any { other ->
+            other.id != job.id && other.status == DownloadStatus.Running &&
+                (other.url.isBlank() || downloadHost(other.url) == host)
+        }
+    }
+    private val serverMemory = DownloadServerMemory()
+    private val cooldowns = DownloadCooldowns()
+    private val wakeups = mutableMapOf<String, Job>()
     private val buffering get() = playbackGate.buffering
     private var playbackHold: Job? = null
     private val recoveryLock = Mutex()
@@ -181,6 +216,11 @@ class DownloadQueueManager(
 
     // Both audio tracks currently use the same filename. Serialize writes even for separate jobs.
     private data class Destination(val root: String?, val title: String, val episode: Double)
+
+    internal fun blocksStorageCleanup(): Boolean = synchronized(enqueueLock) {
+        (repository != null && store == null) || deferredDownloads.isNotEmpty() || writers.isNotEmpty() ||
+            _jobs.value.any { it.status == DownloadStatus.Running || it.status == DownloadStatus.Queued }
+    }
 
     private fun DownloadJob.destination() =
         Destination(downloadRoot?.let(::localDownloadPathKey), title.trim().lowercase(), episode)
@@ -195,16 +235,19 @@ class DownloadQueueManager(
         val anime = requireNotNull(job.anime)
         val current = settings()
         check(!current.offlineMode) { "Go online and retry the download." }
+        val target = DownloadTarget(job.maxHeight, job.preferredServer, job.switchServers, job.strictResolution)
         val sources = providers.sources(
             anilistId = anime.id, malId = anime.malId,
             titles = listOfNotNull(anime.title, anime.titleRomaji, anime.titleNative, anime.titleEnglish),
             episode = job.episode, dub = job.audio.equals("dub", true),
             adult = adultProviderLookup(anime.isAdult, anime.genres),
+            preferAdultProviders = anime.isAdult,
             mode = ProviderSelectionMode.DOWNLOAD,
             language = job.audioLanguage ?: audioPreference(anime.id) ?: current.preferredAudioLanguage,
             fallbackLanguage = current.preferredAudioLanguage, downloadExclusions = exclusions,
+            earlyMatch = target::matchesDownloadPreference,
         )
-        pickDownloadSource(sources, DownloadTarget(job.maxHeight, job.preferredServer), exclusions, settings().serverPriority)
+        pickDownloadSource(sources, target, exclusions, settings().serverPriority)
     }
 
     internal suspend fun restorePending(
@@ -276,6 +319,8 @@ class DownloadQueueManager(
         onDownloaded: ((DownloadJob, LocalEpisode) -> Unit)? = null,
         preferredServer: String = "Auto",
         audioLanguage: String? = null,
+        switchServers: Boolean = false,
+        strictResolution: Boolean = false,
     ): String {
         val effectiveRoot = downloadRoot ?: DirectMediaDownloader.defaultDownloadDirectory()
         val job = DownloadJob(
@@ -293,6 +338,8 @@ class DownloadQueueManager(
             resolve = resolve,
             onDownloaded = onDownloaded,
             preferredServer = preferredServer,
+            switchServers = switchServers,
+            strictResolution = strictResolution,
             audioLanguage = audioLanguage,
         )
         synchronized(enqueueLock) {
@@ -323,10 +370,10 @@ class DownloadQueueManager(
     // transfer still owns its output until the backend finishes settling.
     private fun dispatch() {
         val ready = synchronized(enqueueLock) {
-            if (!scope.isActive || buffering || handles.size >= concurrency.coerceAtLeast(1)) return
+            if (!scope.isActive || buffering || playbackGate.lookup || handles.size >= concurrency.coerceAtLeast(1)) return
             val pending = mutableListOf<Job>()
             for (row in _jobs.value) {
-                if (row.status != DownloadStatus.Queued || row.pauseReason != null || row.id in handles) continue
+                if (row.status != DownloadStatus.Queued || row.pauseReason != null || row.id in wakeups || row.id in handles) continue
                 if (!writers.add(row.destination())) continue
                 pending += prepareJob(row, refresh.remove(row.id))
                 if (handles.size >= concurrency.coerceAtLeast(1)) break
@@ -344,7 +391,7 @@ class DownloadQueueManager(
                     _jobs.update { list ->
                         list.map {
                             if (it.id == job.id && it.status == DownloadStatus.Queued && it.pauseReason == null) {
-                                it.copy(status = DownloadStatus.Running, downloaded = 0L, total = null, progressFraction = null, error = null, engine = null)
+                                it.copy(status = DownloadStatus.Running, downloaded = 0L, total = null, progressFraction = null, error = null, engine = null, bytesPerSecond = null, etaSeconds = null, switchReason = null)
                             } else it
                         }
                     }
@@ -375,13 +422,13 @@ class DownloadQueueManager(
                         }
                     }
                     activeProvider?.let { provider ->
-                        job.anime?.takeUnless { it.isAdult }?.let { anime ->
+                        job.anime?.takeUnless { adultProviderLookup(it.isAdult, it.genres) || isNsfwProviderName(provider) }?.let { anime ->
                             performance.recordDownload(
                                 seriesId = anime.id.toString(),
                                 providerId = provider,
                                 bytes = result.bytes,
                                 elapsedMs = transferMs ?: elapsedMs,
-                                isNsfw = adultProviderLookup(anime.isAdult, anime.genres),
+                                isNsfw = false,
                             )
                             performance.recordDownload(
                                 seriesId = providerAudioKey(anime.id.toString(), job.audio.equals("dub", true), job.audioLanguage),
@@ -389,6 +436,7 @@ class DownloadQueueManager(
                                 bytes = result.bytes,
                                 elapsedMs = transferMs ?: elapsedMs,
                                 isNsfw = false,
+                                speedOnly = true,
                             )
                         }
                     }
@@ -403,6 +451,11 @@ class DownloadQueueManager(
                         )
                     }
                     if (completed != null) {
+                        val engine = when (completed.engine) {
+                            DownloadEngine.Recovering -> "TurboDL (resumed)"
+                            else -> completed.engine?.name ?: "unknown"
+                        }
+                        downloadLogger.info { "Download completed job=${job.id} engine=$engine bytes=${result.bytes} elapsedMs=$elapsedMs" }
                         notifyTerminal(completed, DownloadEventOutcome.Success)
                         try {
                             job.onDownloaded?.invoke(completed, result)
@@ -412,10 +465,12 @@ class DownloadQueueManager(
                             downloadLogger.warn(failure) { "download complete but follow-up failed job=${job.id}" }
                         }
                     }
+                } catch (limited: DownloadDeferred) {
+                    deferDownload(job.id, limited)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     _jobs.update { list ->
                         list.map {
-                            if (it.id == job.id && it.status == DownloadStatus.Running) it.copy(status = DownloadStatus.Cancelled) else it
+                            if (it.id == job.id && it.status == DownloadStatus.Running) it.copy(status = DownloadStatus.Cancelled, switchReason = null) else it
                         }
                     }
                     throw e
@@ -423,20 +478,10 @@ class DownloadQueueManager(
                     if (!coroutineContext.isActive) {
                         _jobs.update { list ->
                             list.map {
-                                if (it.id == job.id && it.status == DownloadStatus.Running) it.copy(status = DownloadStatus.Cancelled) else it
+                                if (it.id == job.id && it.status == DownloadStatus.Running) it.copy(status = DownloadStatus.Cancelled, switchReason = null) else it
                             }
                         }
                         coroutineContext.ensureActive()
-                    }
-                    activeProvider?.let { provider ->
-                        job.anime?.takeUnless { it.isAdult }?.let { anime ->
-                            performance.recordFailure(
-                                seriesId = anime.id.toString(),
-                                providerId = provider,
-                                isNsfw = adultProviderLookup(anime.isAdult, anime.genres),
-                                resolutionMs = (System.nanoTime() - startedAt) / 1_000_000L,
-                            )
-                        }
                     }
                     val failed = finishJob(job.id) {
                         it.copy(
@@ -444,7 +489,10 @@ class DownloadQueueManager(
                             error = t.message?.takeIf(String::isNotBlank) ?: "The video download failed.",
                         )
                     }
-                    if (failed != null) notifyTerminal(failed, DownloadEventOutcome.Failure)
+                    if (failed != null) {
+                        RuntimeDiagnostics.downloadFailed()
+                        notifyTerminal(failed, DownloadEventOutcome.Failure)
+                    }
                 }
         }
         handles[job.id] = handle
@@ -466,9 +514,37 @@ class DownloadQueueManager(
         return handle
     }
 
+    // Give the transfer slot back to the queue while this server cools down. No file writer
+    // or storage monitor stays alive. A wakeup can only release its own queue entry.
+    private fun deferDownload(id: String, limited: DownloadDeferred) = synchronized(enqueueLock) {
+        val row = _jobs.value.firstOrNull { it.id == id && it.status == DownloadStatus.Running }
+            ?: return@synchronized
+        val deadline = limited.untilNanos + wakeups.size * 350_000_000L
+        val timer = scope.launch(start = CoroutineStart.LAZY) {
+            val millis = ((deadline - System.nanoTime() + 999_999L) / 1_000_000L).coerceAtLeast(1L)
+            downloadLogger.info { "Download rate limited, retrying in ${millis}ms" }
+            delay(millis)
+            synchronized(enqueueLock) {
+                if (!wakeups.remove(id, coroutineContext[Job])) return@launch
+                refresh.add(id)
+                _jobs.update { rows -> rows.map { if (it.id == id) it.copy(retryAtNanos = null) else it } }
+            }
+            dispatch()
+        }
+        wakeups[id] = timer
+        _jobs.update { rows ->
+            rows.map {
+                if (it.id != id) it else row.copy(status = DownloadStatus.Queued, retryAtNanos = deadline,
+                    attemptsBeforeWait = limited.attempts, rateLimitRetries = row.rateLimitRetries + 1, engine = null, switchReason = null,
+                    downloaded = 0L, total = null, bytesPerSecond = null, etaSeconds = null, progressFraction = null)
+            }
+        }
+        timer.start()
+    }
+
     private fun finishJob(id: String, terminal: (DownloadJob) -> DownloadJob): DownloadJob? = synchronized(enqueueLock) {
         val current = _jobs.value.firstOrNull { it.id == id && it.status == DownloadStatus.Running } ?: return null
-        val finished = terminal(current)
+        val finished = terminal(current).copy(switchReason = null)
         _jobs.update { rows -> rows.map { if (it.id == id) finished else it } }
         checkpoint()
         finished
@@ -489,6 +565,7 @@ class DownloadQueueManager(
         // before any source request, preserving the dispatch order.
         checkReserve()
         coroutineContext.ensureActive()
+        if (runner == null) DownloadPolicy(job).height?.let { downloadVerifier(it) }
         val guard = launch(start = CoroutineStart.UNDISPATCHED) {
             while (isActive) {
                 delay(1_000)
@@ -521,7 +598,7 @@ class DownloadQueueManager(
             _jobs.update { rows ->
                 rows.map { row ->
                     if (row.id in ids && (row.status == DownloadStatus.Queued || row.status == DownloadStatus.Running))
-                        row.copy(status = DownloadStatus.Queued, pauseReason = reason, engine = null)
+                        row.copy(status = DownloadStatus.Queued, pauseReason = reason, engine = null, switchReason = null)
                     else row
                 }
             }
@@ -548,6 +625,27 @@ class DownloadQueueManager(
             checkpoint()
         }
         dispatch()
+    }
+
+    // A brief head start for provider resolution. Adjacent episodes can overlap
+    // while the old screen is leaving. Only the last lookup releases the gate.
+    private var activeLookups = 0
+    internal suspend fun prioritizePlaybackLookup(firstFrame: kotlinx.coroutines.Deferred<Unit>? = null) {
+        synchronized(enqueueLock) {
+            activeLookups++
+            playbackGate.lookup = true
+        }
+        try {
+            if (firstFrame == null) delay(4_000L)
+            else kotlinx.coroutines.withTimeoutOrNull(4_000L) { firstFrame.await() }
+        } finally {
+            val released = synchronized(enqueueLock) {
+                activeLookups--
+                playbackGate.lookup = activeLookups > 0
+                !playbackGate.lookup
+            }
+            if (released) dispatch()
+        }
     }
 
     // Hold new jobs immediately. Only interrupt active work for sustained starvation,
@@ -599,25 +697,59 @@ class DownloadQueueManager(
 
     // Sources are signed and expire, so every attempt resolves again instead of reusing the queued URL.
     private suspend fun download(job: DownloadJob, forceRefresh: Boolean, onProvider: (String?) -> Unit): Pair<LocalEpisode, Long?> {
-        val resolve = job.resolve
+        var retriedTimeout = false
+        suspend fun resolve(request: DownloadSourceExclusions): AnimeVideoSource? {
+            val resolver = job.resolve ?: return null
+            return try {
+                resolver(serverMemory.hints(job, request))
+            } catch (timeout: ProviderLookupTimeout) {
+                if (retriedTimeout) throw timeout
+                retriedTimeout = true
+                downloadLogger.warn { "Provider lookup timed out, retrying once with a fresh session" }
+                delay(750L)
+                resolver(serverMemory.hints(job, request.copy(forceRefresh = true)))
+            }
+        }
         var exclusions = DownloadSourceExclusions(forceRefresh = forceRefresh)
-        val engineReporter = DownloadEngineReporter { engine ->
+        fun updateEngine(engine: DownloadEngine?, reason: DownloadSwitchReason? = null) {
             _jobs.update { rows ->
                 rows.map { row ->
                     if (row.id != job.id || row.status != DownloadStatus.Running) row
-                    else if (engine == null) row.copy(engine = null, downloaded = 0L, total = null, progressFraction = null)
+                    else if (engine == null) row.copy(engine = null, bytesPerSecond = null, etaSeconds = null,
+                        downloaded = 0L, total = null, progressFraction = null, switchReason = reason ?: row.switchReason)
                     else row.copy(engine = engine)
                 }
             }
         }
-        var source = resolve?.invoke(exclusions)
-        if (source == null && (resolve != null || job.url.isBlank())) {
+        val engineReporter = DownloadEngineReporter { updateEngine(it) }
+        var attempt = job.attemptsBeforeWait
+        var limitedSource: AnimeVideoSource? = null
+        suspend fun available(request: DownloadSourceExclusions): AnimeVideoSource? {
+            playbackGate.awaitBandwidth()
+            val candidate = resolve(if (limitedSource != null) cooldowns.excludingLimited(request) else request)
+            if (candidate != null && cooldowns.until(candidate) == null) return candidate
+            if (candidate != null && limitedSource == null) {
+                limitedSource = candidate
+                val other = resolve(cooldowns.excludingLimited(request))
+                if (other != null && cooldowns.until(other) == null) return other
+            }
+            val limited = limitedSource ?: return null
+            val until = cooldowns.until(limited)
+            if (until == null) return resolve(request.copy(forceRefresh = true))
+            if (job.rateLimitRetries >= 2) throw SourceException(SourceFailure.RateLimited, 429)
+            throw DownloadDeferred(until, attempt)
+        }
+        var source = available(exclusions)
+        if (source == null && (job.resolve != null || job.url.isBlank())) {
             error("No enabled downloadable video source was found for this episode. Check Settings > Servers.")
         }
-        var attempt = 0
         var renewedSession = false
         while (true) {
             playbackGate.awaitBandwidth()
+            // A sibling may have received a 429 while this job was held for playback.
+            if (source != null && cooldowns.until(source) != null) {
+                source = available(exclusions) ?: throw SourceException(SourceFailure.RateLimited, 429)
+            }
             attempt++
             val url = source?.url ?: job.url
             val headers = source?.headers ?: job.headers
@@ -634,12 +766,17 @@ class DownloadQueueManager(
                     }
                 }
             }
+            val meter = TransferMeter()
             val reporter = DownloadProgressReporter { downloaded, total, fraction ->
+                val rate = meter.sample(downloaded)
+                val eta = rate?.let { estimateDownloadSeconds(downloaded, total, fraction, it) }
                 _jobs.update { list ->
                     val index = list.indexOfFirst { it.id == job.id && it.status == DownloadStatus.Running }
                     if (index == -1) return@update list
                     val updated = list[index].copy(
                         downloaded = downloaded,
+                        bytesPerSecond = rate,
+                        etaSeconds = eta,
                         total = total,
                         progressFraction = fraction ?: if (total != null && total > 0L) downloadProgressFraction(downloaded, total) else null,
                     )
@@ -649,28 +786,28 @@ class DownloadQueueManager(
             try {
                 val progress = reporter::report
                 val episode = if (runner != null) {
-                    withContext(engineReporter) {
+                    withContext(engineReporter + DownloadPolicy(job)) {
                         runner.run(job.copy(url = url, headers = headers, provider = provider, sourceFormat = format), url, headers, progress)
                     }
                 } else {
                     val downloader = requireNotNull(repository) { "No download runner is configured." }
-                    downloader.downloadDirect(
-                        url = url,
-                        animeTitle = job.title,
-                        episode = job.episode,
-                        audio = job.audio,
-                        downloadRoot = job.downloadRoot,
-                        headers = headers,
-                        maxHeight = job.maxHeight,
-                        sourceFormat = format,
-                        onProgress = progress,
-                    )
+                    withContext(engineReporter + DownloadPolicy(job)) {
+                        downloader.downloadDirect(
+                            url = url,
+                            animeTitle = job.title,
+                            episode = job.episode,
+                            audio = job.audio,
+                            downloadRoot = job.downloadRoot,
+                            headers = headers,
+                            maxHeight = job.maxHeight,
+                            sourceFormat = format,
+                            onProgress = progress,
+                        )
+                    }
                 }
                 val elapsed = reporter.close()
                 coroutineContext.ensureActive()
-                if (source != null && job.anime?.isAdult == false) {
-                    performance.recordPlayback(job.anime.id, source, succeeded = true)
-                }
+                source?.let { serverMemory.record(job, it, valid = true) }
                 return episode to elapsed
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 reporter.close()
@@ -679,20 +816,33 @@ class DownloadQueueManager(
                 reporter.close()
                 coroutineContext.ensureActive()
                 val sourceFailure = failure.sourceException()
+                val reason = sourceFailure?.reason.switchReason()
+                val rejectedMedia = sourceFailure?.reason == SourceFailure.InvalidMedia ||
+                    sourceFailure?.reason == SourceFailure.MissingAudio || sourceFailure?.reason == SourceFailure.QualityMismatch
+                if (sourceFailure?.reason == SourceFailure.RateLimited && source != null) {
+                    cooldowns.record(source, sourceFailure)
+                    limitedSource = source
+                }
+                if (rejectedMedia || sourceFailure?.reason == SourceFailure.RateLimited ||
+                    sourceFailure?.reason == SourceFailure.Forbidden) source?.let { serverMemory.record(job, it, valid = false) }
                 val retryable = sourceFailure?.reason?.retryWithFreshSource == true ||
                     sourceFailure?.reason == SourceFailure.Unreachable && sourceFailure.status == null
-                if (source != null && job.anime?.isAdult == false && retryable) {
-                    performance.recordPlayback(job.anime.id, source, succeeded = false)
+                // A local failure (disk space, missing tools) says nothing about the provider.
+                // A rejected rendition must not put playback or other resolutions on cooldown.
+                if (!rejectedMedia && provider != null && job.anime?.isAdult == false && retryable &&
+                    !adultProviderLookup(false, job.anime.genres) && !isNsfwProviderName(provider)
+                ) {
+                    performance.recordFailure(
+                        providerAudioKey(job.anime.id.toString(), job.audio.equals("dub", true), job.audioLanguage),
+                        provider, false, 0L,
+                    )
                 }
                 if (source != null) ServerLog.warn("Download failed ${ServerLog.label(source)} episode=${job.episode} attempt=$attempt reason=${sourceFailure?.reason ?: failure.javaClass.simpleName} http=${sourceFailure?.status ?: "n/a"} retryable=$retryable")
-                if (resolve == null || attempt >= MAX_SOURCE_ATTEMPTS || !retryable) throw failure
-                if (sourceFailure?.reason == SourceFailure.RateLimited) {
-                    sourceFailure.retryAfterMillis?.takeIf { it > 0L }?.let { waitMillis ->
-                        downloadLogger.info { "rate limited; waiting ${waitMillis}ms before resolving another source" }
-                        delay(waitMillis)
-                    }
-                }
-                exclusions = exclusions.copy(
+                if (job.resolve == null || attempt >= MAX_SOURCE_ATTEMPTS || !retryable) throw failure
+                updateEngine(null, reason)
+                exclusions = if (sourceFailure?.reason == SourceFailure.RateLimited) {
+                    exclusions.copy(forceRefresh = false)
+                } else exclusions.copy(
                     // A manual retry refreshes the initial lookup only. Subsequent
                     // attempts can use the other servers returned by that lookup.
                     forceRefresh = false,
@@ -704,9 +854,8 @@ class DownloadQueueManager(
                         "server=${source?.server ?: "unknown"} reason=${sourceFailure?.reason} http=${sourceFailure?.status ?: "n/a"} " +
                         "retryAfterMs=${sourceFailure?.retryAfterMillis ?: "n/a"}"
                 }
-                engineReporter.report(null)
                 var candidates = exclusions
-                var fresh = resolve(candidates)
+                var fresh = available(candidates)
                 // When there is only one server, a newly issued link can still work.
                 // Keep failed URLs and all other failed servers excluded.
                 if (fresh == null && !renewedSession && source != null &&
@@ -718,7 +867,7 @@ class DownloadQueueManager(
                         forceRefresh = true,
                     )
                     coroutineContext.ensureActive()
-                    fresh = resolve(candidates)
+                    fresh = available(candidates)
                 }
                 if (fresh == null) throw IllegalStateException(
                     "No other working source was found. ${failure.message} Try again later.",
@@ -738,10 +887,11 @@ class DownloadQueueManager(
     fun cancel(id: String) {
         val handle = synchronized(enqueueLock) {
             val current = handles[id]
+            wakeups.remove(id)?.cancel()
             _jobs.update { list ->
                 list.map {
                     if (it.id == id && (it.status == DownloadStatus.Queued || it.status == DownloadStatus.Running)) {
-                        it.copy(status = DownloadStatus.Cancelled, pauseReason = null)
+                        it.copy(status = DownloadStatus.Cancelled, pauseReason = null, switchReason = null, retryAtNanos = null)
                     } else it
                 }
             }
@@ -758,7 +908,11 @@ class DownloadQueueManager(
             if (job.status != DownloadStatus.Failed && job.status != DownloadStatus.Cancelled) return
             if (activeDuplicate(job) != null) return
             val fresh = job.copy(
+                retryAtNanos = null,
+                rateLimitRetries = 0,
+                attemptsBeforeWait = 0,
                 engine = null,
+                switchReason = null,
                 status = DownloadStatus.Queued,
                 downloaded = 0L,
                 total = null,
@@ -774,6 +928,7 @@ class DownloadQueueManager(
 
     fun remove(id: String) {
         val handle = synchronized(enqueueLock) {
+            wakeups.remove(id)?.cancel()
             _jobs.update { list -> list.filter { it.id != id } }
             checkpoint()
             refresh.remove(id)

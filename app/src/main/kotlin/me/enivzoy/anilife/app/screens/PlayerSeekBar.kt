@@ -44,6 +44,13 @@ import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.player.TimelinePreview
 import kotlin.math.roundToLong
 
+internal fun timelineSpan(window: me.enivzoy.anilife.core.model.Window?, duration: Double): Pair<Float, Float>? {
+    if (window == null || !window.isValid || !duration.isFinite() || duration <= 0 ||
+        !window.start.isFinite() || !window.end.isFinite() || window.start < 0 || window.start >= duration
+    ) return null
+    return (window.start / duration).toFloat() to (window.end / duration).coerceAtMost(1.0).toFloat()
+}
+
 internal fun timelinePosition(x: Float, width: Int, inset: Float, duration: Double): Double? {
     if (width <= inset * 2 || !x.isFinite() || !duration.isFinite() || duration <= 0) return null
     return ((x - inset) / (width - 2 * inset)).coerceIn(0f, 1f) * duration
@@ -57,6 +64,7 @@ internal fun PlayerSeekBar(
     onSeek: (Double) -> Unit,
     modifier: Modifier = Modifier,
     trackHeight: Dp = 4.dp,
+    skipTimes: me.enivzoy.anilife.core.model.SkipTimes? = null,
     touchHeight: Dp = 30.dp,
     enabled: Boolean = true,
     onScrubChange: (Double?) -> Unit = {},
@@ -113,6 +121,8 @@ internal fun PlayerSeekBar(
                 }
             }
         Box(barModifier, contentAlignment = Alignment.BottomCenter) {
+            val opening = timelineSpan(skipTimes?.intro, duration)
+            val ending = timelineSpan(skipTimes?.outro?.takeIf { outroIsCredits(it, duration) }, duration)
             Canvas(Modifier.fillMaxWidth().height(touchHeight)) {
                 val inset = 6.dp.toPx()
                 val left = inset
@@ -128,6 +138,13 @@ internal fun PlayerSeekBar(
                 }
                 val x = left + (right - left) * fraction
                 if (duration > 0.0) drawLine(playedColor, Offset(left, y), Offset(x, y), stroke, StrokeCap.Round)
+                fun mark(span: Pair<Float, Float>?, color: Color) {
+                    if (span == null) return
+                    drawLine(color, Offset(left + (right - left) * span.first, y),
+                        Offset(left + (right - left) * span.second, y), stroke, StrokeCap.Butt)
+                }
+                mark(opening, Color(0xFFFFCF73))
+                mark(ending, Color(0xFF99BEFF))
                 drawCircle(playedColor, if (dragging != null) 7.dp.toPx() else 4.dp.toPx(), Offset(x, y))
             }
         }

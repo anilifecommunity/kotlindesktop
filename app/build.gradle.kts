@@ -9,6 +9,8 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.WriteProperties
 import java.io.File
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -80,6 +82,7 @@ dependencies {
     implementation("dev.turbodl:turbodl-core:0.6.0")
     implementation("dev.turbodl:turbo-plugin-bootstrap:0.6.0")
     implementation("dev.turbodl:turbo-plugin-hls:0.6.0")
+    implementation("dev.turbodl:turbo-plugin-runtime:0.6.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.google.protobuf:protobuf-javalite:4.35.0") // Manga extension indexes
@@ -246,6 +249,20 @@ tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask
     @Suppress("UNCHECKED_CAST")
     (javaClass.getMethod("getCompressionLevel\$compose").invoke(this)
         as org.gradle.api.provider.Property<Any>).set(level)
+
+    // Compose strips native commands. Keep just the matching Java launcher so
+    // ExtIndex can use the image's jdk.compiler even after a setup-JRE relaunch.
+    val launcherPath = if (isWindows) "bin/java.exe" else "bin/java"
+    val launcher = javaHome.map { File(it, launcherPath) }
+    inputs.file(launcher).withPropertyName("extensionJavaLauncher")
+    doLast {
+        val target = destinationDir.file(launcherPath).get().asFile
+        target.parentFile.mkdirs()
+        Files.copy(
+            launcher.get().toPath(), target.toPath(),
+            StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES,
+        )
+    }
 }
 
 tasks.test {

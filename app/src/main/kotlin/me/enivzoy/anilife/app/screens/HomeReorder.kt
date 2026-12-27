@@ -8,11 +8,13 @@ internal fun visibleHomeSections(
 	hasContinue: Boolean,
 	hasRecommendations: Boolean,
 	hasLibrary: Boolean,
+	hasRecent: Boolean = true,
 ): List<HomeSection> = HomeSection.normalizeOrder(order).filter { section ->
 	section !in hidden && when (section) {
 		HomeSection.CONTINUE_WATCHING -> hasContinue
 		HomeSection.BECAUSE_YOU_WATCHED -> hasRecommendations
 		HomeSection.MY_LIBRARY -> hasLibrary
+		HomeSection.RECENTLY_VIEWED -> hasRecent
 		else -> true
 	}
 }

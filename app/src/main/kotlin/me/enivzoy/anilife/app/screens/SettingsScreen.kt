@@ -121,6 +121,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.semantics.heading
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -175,6 +176,7 @@ import me.enivzoy.anilife.app.data.PlayerAction
 import me.enivzoy.anilife.app.data.isBindablePlayerKey
 import me.enivzoy.anilife.app.data.rebindPlayerKey
 import me.enivzoy.anilife.app.data.ANILIFE_ICON_URL
+import me.enivzoy.anilife.app.data.DownloadJob
 import me.enivzoy.anilife.app.ui.AniLifeColors
 import me.enivzoy.anilife.app.ui.ArtworkBackdrop
 import me.enivzoy.anilife.app.ui.AmbientWallpaper
@@ -251,19 +253,25 @@ internal fun SettingsScreen(
     autoDetectStatus: AutoDetectStatus? = null,
     releaseNotifier: me.enivzoy.anilife.app.data.ReleaseNotifier? = null,
     modifier: Modifier = Modifier,
+    downloadJobs: StateFlow<List<DownloadJob>>? = null,
 ) {
     var page by remember { mutableStateOf(SettingsPage.Player) }
     var jumpTo by remember { mutableStateOf<PlayerSection?>(null) }
     var query by remember { mutableStateOf("") }
+    var favoritesOpen by remember { mutableStateOf(false) }
     var appearancePresetTarget by remember { mutableStateOf<RemoteThemeSource?>(null) }
     var listeningForAction by remember { mutableStateOf<PlayerAction?>(null) }
     var shortcutMessage by remember { mutableStateOf<ShortcutMessage?>(null) }
 
     LaunchedEffect(caveMode) {
-        if (!caveMode && page == SettingsPage.Cave) page = SettingsPage.Player
+        if (!page.visibleInMode(caveMode)) page = SettingsPage.Player
     }
     val language = LocalUiLanguage.current
-    val results = remember(query, caveMode, language) { searchSettings(query, caveMode, language) }
+    val filtering = favoritesOpen || query.isNotBlank()
+    val favorites = remember(settings.favoriteSettings) { favoriteSettingIds(settings.favoriteSettings) }
+    val results = remember(query, caveMode, language, favoritesOpen, favorites) {
+        searchSettings(query, caveMode, language, if (favoritesOpen) favorites else null)
+    }
 
     Box(
         Modifier.fillMaxSize().onPreviewKeyEvent { event ->
@@ -295,33 +303,47 @@ internal fun SettingsScreen(
                     query = query,
                     caveMode = caveMode,
                     width = settingsSidebarWidth,
+                    favoritesOpen = favoritesOpen,
+                    onFavorites = {
+                        listeningForAction = null
+                        favoritesOpen = !favoritesOpen
+                        query = ""
+                    },
                     onQueryChange = {
                         listeningForAction = null
+                        favoritesOpen = false
                         query = it
                     },
                     onSelect = {
                         listeningForAction = null
                         appearancePresetTarget = null
                         page = it
+                        favoritesOpen = false
                         query = ""
                     },
                 )
                 if (!glass) Box(Modifier.width(1.dp).fillMaxHeight().background(AniLifeColors.SettingsDivider))
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                    val playerPage = page == SettingsPage.Player && query.isBlank()
+                    val playerPage = page == SettingsPage.Player && !filtering
                     val offsets = remember(playerPage) { mutableStateMapOf<PlayerSection, Int>() }
                     SettingsHeader(
                         inset = inset,
                         onJump = if (playerPage) ({ jumpTo = it }) else null,
-                        title = if (query.isBlank()) uiText(page.titleKey) else uiText(UiText.SEARCH_RESULTS),
-                        subtitle = if (query.isBlank()) {
+                        title = when {
+                            favoritesOpen -> uiText(UiText.SETTINGS_FAVORITES)
+                            filtering -> uiText(UiText.SEARCH_RESULTS)
+                            else -> uiText(page.titleKey)
+                        },
+                        subtitle = if (favoritesOpen) {
+                            uiText(UiText.SETTINGS_FAVORITES_HELP)
+                        } else if (!filtering) {
                             uiText(page.subtitleKey)
                         } else {
                             uiText(if (results.size == 1) UiText.SETTINGS_SEARCH_ONE else UiText.SETTINGS_SEARCH_MANY, results.size, query.trim())
                         },
                     )
                     val settingsScrollState = rememberScrollState()
-                    LaunchedEffect(page, query.isBlank()) {
+                    LaunchedEffect(page, filtering, favoritesOpen) {
                         if (page != SettingsPage.Appearance || appearancePresetTarget == null) settingsScrollState.scrollTo(0)
                     }
                     LaunchedEffect(playerPage, jumpTo) {
@@ -349,11 +371,16 @@ internal fun SettingsScreen(
                                 .verticalScroll(settingsScrollState)
                                 .padding(horizontal = inset, vertical = 8.dp),
                         ) {
-                            if (query.isNotBlank()) {
-                                SearchResults(results) {
+                            if (filtering) {
+                                SearchResults(results, favorites, favoritesOpen, onFavorite = { entry ->
+                                    onSettingsChange { current ->
+                                        current.copy(favoriteSettings = toggleSettingFavorite(current.favoriteSettings, entry))
+                                    }
+                                }) {
                                     appearancePresetTarget = null
                                     page = it.page
                                     jumpTo = it.playerSection
+                                    favoritesOpen = false
                                     query = ""
                                 }
                             } else {
@@ -399,7 +426,7 @@ internal fun SettingsScreen(
                                     SettingsPage.Content -> ContentSettings(settings, onSettingsChange)
                                     SettingsPage.Appearance -> AppearanceSettings(settings, onSettingsChange, appearancePresetTarget) { appearancePresetTarget = null }
                                     SettingsPage.Data -> DataSettings(settings, onSettingsChange, repository)
-                                    SettingsPage.Diagnostics -> DiagnosticsSettings(settings, onSettingsChange, currentVersion)
+                                    SettingsPage.Diagnostics -> DiagnosticsSettings(settings, onSettingsChange, currentVersion, downloadJobs)
                                     SettingsPage.App -> AppSettingsPage(
                                         settings = settings,
                                         onSettingsChange = onSettingsChange,
@@ -527,12 +554,31 @@ internal data class SettingSearchEntry(
     }
 }
 
-internal fun searchSettings(query: String, caveMode: Boolean, language: UiLanguage): List<SettingSearchEntry> {
-    if (query.isBlank()) return emptyList()
+private fun SettingsPage.visibleInMode(caveMode: Boolean): Boolean = when (this) {
+    SettingsPage.Cave -> caveMode
+    SettingsPage.Servers, SettingsPage.Accounts, SettingsPage.Data, SettingsPage.Downloads -> !caveMode
+    else -> true
+}
+
+internal fun favoriteSettingIds(value: String): Set<String> = value.split(',').filter(String::isNotBlank).toSet()
+
+internal fun toggleSettingFavorite(value: String, entry: SettingSearchEntry): String {
+    val current = favoriteSettingIds(value)
+    val id = entry.display.name
+    return (if (id in current) current - id else current + id).joinToString(",")
+}
+
+internal fun searchSettings(
+    query: String,
+    caveMode: Boolean,
+    language: UiLanguage,
+    favorites: Set<String>? = null,
+): List<SettingSearchEntry> {
+    if (query.isBlank() && favorites == null) return emptyList()
     val words = query.trim().split(Regex("\\s+"))
     return settingSearchEntries.filter { entry ->
-        (caveMode || entry.page != SettingsPage.Cave) &&
-            (!caveMode || entry.page !in setOf(SettingsPage.Servers, SettingsPage.Accounts, SettingsPage.Data, SettingsPage.Downloads)) &&
+        (favorites == null || entry.display.name in favorites) &&
+            entry.page.visibleInMode(caveMode) &&
             words.all { word ->
                 entry.label.contains(word, true) || entry.keywords.contains(word, true) ||
                     entry.page.title.contains(word, true) || entry.display.inLanguage(language).contains(word, true) ||
@@ -550,10 +596,12 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("Activity indicator", SettingsPage.Appearance, "pill downloads music", UiText.ACTIVITY_PILL),
     SettingSearchEntry("Recommendations", SettingsPage.Appearance, "watch history recommendations", UiText.WATCH_SUGGESTIONS),
     SettingSearchEntry("Session recovery", SettingsPage.Data, "crash restore resume", UiText.SESSION_RESTORE),
+    SettingSearchEntry("Recently viewed", SettingsPage.Data, "clear recent anime history privacy browsing", UiText.RECENT_ANIME),
     SettingSearchEntry("Export diagnostics", SettingsPage.Diagnostics, "report runtime memory", UiText.DIAG_EXPORT),
     SettingSearchEntry("Performance mode", SettingsPage.Appearance, "performance hardware low power", UiText.PERFORMANCE_MODE),
     SettingSearchEntry("Wallpaper", SettingsPage.Appearance, "image background blur dim artwork adaptive", UiText.APPEARANCE_IMAGE),
     SettingSearchEntry("DNS provider", SettingsPage.App, "network cloudflare google quad9 dns over https privacy", UiText.DNS_PROVIDER),
+    SettingSearchEntry("Test connection", SettingsPage.App, "network latency anilist extindex", UiText.NET_TEST),
     SettingSearchEntry("Proxy", SettingsPage.App, "network socks4 socks5 http proxy rate limit", UiText.PROXY),
     SettingSearchEntry("Menu Ambience", SettingsPage.App, "experimental relaxing music background soundtrack", UiText.APP_AMBIENCE),
     SettingSearchEntry("Manga", SettingsPage.App, "experimental reader suwayomi extensions web novels light novels webnovels lightnovels", UiText.MANGA),
@@ -638,6 +686,8 @@ private val settingSearchEntries = listOf(
 private fun SettingsSidebar(
     page: SettingsPage,
     query: String,
+    favoritesOpen: Boolean,
+    onFavorites: () -> Unit,
     caveMode: Boolean,
     width: Dp,
     onQueryChange: (String) -> Unit,
@@ -651,13 +701,16 @@ private fun SettingsSidebar(
             .fillMaxHeight()
             .padding(top = 18.dp),
     ) {
-        Text(
-            uiText(UiText.SETTINGS),
-            color = AniLifeColors.Foreground,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 24.dp),
-        )
+        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = navInset), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                uiText(UiText.SETTINGS),
+                color = AniLifeColors.Foreground,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            FavoriteButton(favoritesOpen, uiText(UiText.SETTINGS_FAVORITES), onFavorites)
+        }
         Spacer(Modifier.height(12.dp))
         SidebarSearch(query = query, onQueryChange = onQueryChange, inset = navInset)
         Spacer(Modifier.height(12.dp))
@@ -669,11 +722,8 @@ private fun SettingsSidebar(
             lensHeight = 40.dp,
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            SettingsPage.entries.filter {
-                (caveMode || it != SettingsPage.Cave) &&
-                    (!caveMode || it !in setOf(SettingsPage.Servers, SettingsPage.Accounts, SettingsPage.Data, SettingsPage.Downloads))
-            }.forEach { entry ->
-                val selected = entry == page && query.isBlank()
+            SettingsPage.entries.filter { it.visibleInMode(caveMode) }.forEach { entry ->
+                val selected = entry == page && query.isBlank() && !favoritesOpen
                 val requester = remember(entry) { BringIntoViewRequester() }
                 LaunchedEffect(selected) {
                     if (selected) requester.bringIntoView()
@@ -788,10 +838,24 @@ private fun SettingsHeader(title: String, subtitle: String, inset: Dp, onJump: (
 }
 
 @Composable
-private fun SearchResults(results: List<SettingSearchEntry>, onOpen: (SettingSearchEntry) -> Unit) {
+private fun FavoriteButton(active: Boolean, label: String, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand)) {
+        Icon(Icons.Rounded.Star, label, Modifier.size(19.dp),
+            tint = if (active) AniLifeColors.Primary else AniLifeColors.MutedForeground.copy(alpha = 0.6f))
+    }
+}
+
+@Composable
+private fun SearchResults(
+    results: List<SettingSearchEntry>,
+    favorites: Set<String>,
+    favoritesOpen: Boolean,
+    onFavorite: (SettingSearchEntry) -> Unit,
+    onOpen: (SettingSearchEntry) -> Unit,
+) {
     if (results.isEmpty()) {
         Text(
-            uiText(UiText.SETTINGS_SEARCH_EMPTY),
+            if (favoritesOpen) uiText(UiText.SETTINGS_FAVORITES_EMPTY) else uiText(UiText.SETTINGS_SEARCH_EMPTY),
             color = AniLifeColors.MutedForeground,
             fontSize = 13.sp,
             modifier = Modifier.padding(vertical = 12.dp),
@@ -814,6 +878,11 @@ private fun SearchResults(results: List<SettingSearchEntry>, onOpen: (SettingSea
                 val section = result.playerSection
                 val path = uiText(result.page.titleKey) + if (section == null) "" else "  /  " + uiText(section.title)
                 Text(path, color = AniLifeColors.MutedForeground, fontSize = 12.sp)
+            }
+            val starred = result.display.name in favorites
+            val label = if (LocalUiLanguage.current == UiLanguage.ENGLISH) result.label else uiText(result.display)
+            FavoriteButton(starred, uiText(if (starred) UiText.SETTINGS_UNSTAR else UiText.SETTINGS_STAR, label)) {
+                onFavorite(result)
             }
             Icon(
                 Icons.Rounded.ChevronRight,
@@ -1664,6 +1733,7 @@ private fun DownloadSettings(
     SettingsRow(uiText(UiText.OFFLINE_MODE), uiText(UiText.OFFLINE_HELP)) {
         SettingsSwitch(settings.offlineMode) { enabled -> onSettingsChange { it.copy(offlineMode = enabled) } }
     }
+    DownloadStorageCleanup()
     SettingsRow(
         uiText(UiText.DL_SETTING_FOLDER),
         selectedDirectory.absolutePath,
@@ -2964,6 +3034,7 @@ private fun DataSettings(
         }
     }
 
+    RecentAnimeSettings(settings, onSettingsChange)
     SettingsSection(uiText(UiText.DATA_BACKUP_SECTION)) {
         SettingsRow(uiText(UiText.SESSION_RESTORE)) {
             SettingsSwitch(settings.recoverSession) { on -> onSettingsChange { it.copy(recoverSession = on) } }
@@ -3183,6 +3254,7 @@ private fun AppSettingsPage(
         if (DnsProvider.parse(settings.dnsProvider).isFiltering) {
             SettingsNote(uiText(UiText.DNS_FILTERING_NOTE))
         }
+        ConnectionCheck(settings)
     }
 
     Spacer(Modifier.height(26.dp))
@@ -3392,6 +3464,7 @@ private fun DiagnosticsSettings(
     settings: AppSettings,
     onSettingsChange: ((AppSettings) -> AppSettings) -> Unit,
     currentVersion: String,
+    downloadJobs: StateFlow<List<DownloadJob>>?,
 ) {
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
@@ -3439,6 +3512,7 @@ private fun DiagnosticsSettings(
             SettingsNote(uiText(UiText.DIAGNOSTIC_PAUSED))
         }
     }
+    LiveDiagnostics(downloadJobs)
 }
 
 

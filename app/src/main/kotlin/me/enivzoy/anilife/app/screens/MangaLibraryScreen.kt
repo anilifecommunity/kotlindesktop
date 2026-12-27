@@ -367,6 +367,7 @@ private fun OfflineBookReader(
     back: () -> Unit, onReading: ((Instant, DiscordReading?) -> Unit)?, select: (Int) -> Unit,
 ) {
     val library = LocalMangaLibrary.current ?: return
+    MangaDisplaySession()
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         MangaLoad(file, UiText.MANGA_LOCAL_HELP, { MangaBook.open(file) }, back) { book ->
             val source = entry ?: MangaEntry.local(file, book.title)
@@ -385,8 +386,8 @@ private fun OfflineBookReader(
                     { page -> send(started, DiscordReading(null, null, page, book.pageCount)) }
                 },
                 entry = source, chapterId = chapter,
-                onProgress = { page ->
-                    library.recordPage(source, chapter ?: 0, current?.name.orEmpty(), current?.number, page, book.pageCount, settings)
+                onProgress = { page, pair ->
+                    library.recordPage(source, chapter ?: 0, current?.name.orEmpty(), current?.number, page, book.pageCount, settings, pair)
                 },
                 previousChapter = if (index > 0) ({ select(saved[index - 1].id) }) else null,
                 nextChapter = if (index in 0 until saved.lastIndex) ({ select(saved[index + 1].id) }) else null,

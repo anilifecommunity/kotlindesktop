@@ -9,6 +9,7 @@ internal data class PlaybackSnapshot(
     val dropped: Long?,
     val buffer: Int,
     val openMs: Long?,
+    val bytesPerSecond: Long? = null,
 )
 
 // Run only while the diagnostics view is visible. Never include source URLs or headers.
@@ -25,5 +26,6 @@ internal fun Mpv.readPlaybackSnapshot(buffer: Int, openMs: Long?): PlaybackSnaps
         number("frame-drop-count")?.toLong(),
         buffer,
         openMs,
+        number("cache-speed")?.toLong(),
     )
 }

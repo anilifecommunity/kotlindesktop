@@ -1,6 +1,7 @@
 package me.enivzoy.anilife.app.data
 
 import dev.turbodl.core.DnsMode
+import dev.turbodl.core.DownloadBackend
 import dev.turbodl.core.DownloadRequest
 import dev.turbodl.core.ProxyMode
 import dev.turbodl.core.ProxyType
@@ -9,7 +10,11 @@ import dev.turbodl.core.TurboClient
 import dev.turbodl.core.TurboConfig
 import dev.turbodl.core.TurboEvent
 import dev.turbodl.plugin.bootstrap.TurboBootstrap
+import dev.turbodl.plugin.hls.HlsBackend
 import dev.turbodl.plugin.hls.HlsPlugin
+import dev.turbodl.plugin.runtime.Plugin
+import dev.turbodl.plugin.runtime.PluginContext
+import dev.turbodl.plugin.runtime.ext.ExtensionPoints
 import io.github.oshai.kotlinlogging.KotlinLogging
 import me.enivzoy.anilife.core.net.DnsProvider
 import me.enivzoy.anilife.core.net.DnsRuntime
@@ -18,6 +23,7 @@ import me.enivzoy.anilife.core.net.ProxyRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +33,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -34,13 +41,32 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.time.Duration
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 private val turboLogger = KotlinLogging.logger("AniLife.downloads.turbo")
+
+// TurboDL 0.6 selects HLS by path suffix. Only opt in after validating a complete,
+// clear TS playlist. Tags are local to TurboDL, so signatures and relative URLs stay intact.
+private object ValidatedHlsPlugin : Plugin {
+    const val TAG = "anilife.validated-hls"
+    override val id = "anilife.hls"
+    override val name = "AniLife validated HLS"
+
+    override fun onLoad(context: PluginContext) {
+        val backend = object : DownloadBackend by HlsBackend() {
+            override val name = id
+            override fun supports(request: DownloadRequest): Boolean =
+                request.tags[TAG] == "vod" && URI(request.url).scheme.lowercase() in setOf("http", "https")
+        }
+        context.registerExtension(ExtensionPoints.DOWNLOAD_BACKEND, backend, priority = 100)
+    }
+}
 
 internal object TurboDownloadEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -51,7 +77,7 @@ internal object TurboDownloadEngine {
         try {
             TurboBootstrap.create(
                 config = turboConfig(),
-                extraPlugins = listOf(HlsPlugin()),
+                extraPlugins = listOf(HlsPlugin(), ValidatedHlsPlugin),
             )
         } catch (failure: Throwable) {
             if (failure is CancellationException || failure is VirtualMachineError) throw failure
@@ -133,13 +159,81 @@ internal object TurboDownloadEngine {
     }
 }
 
+// A CDN that refuses a burst of segments can still serve individual requests.
+// Keep this per runner, bounded and short-lived. Never retain paths or credentials.
+internal class HlsConnectionBudget(private val now: () -> Long = System::nanoTime) {
+    private data class Limit(val connections: Int, val since: Long)
+    private val cooldown = Duration.ofMinutes(10).toNanos()
+    private val limits = linkedMapOf<String, Limit>()
+    private val inUse = mutableMapOf<String, Int>()
+    private val released = MutableStateFlow(0L)
+
+    // A native transfer reserves its worker count. Compatibility and external audio
+    // workers reserve one slot per segment. Never hold a lease while awaiting a mux.
+    suspend fun <T> withSlots(host: String?, normal: Int, wanted: Int, block: suspend (Int) -> T): T {
+        val key = host?.lowercase(Locale.ROOT) ?: return block(wanted)
+        while (true) {
+            currentCoroutineContext()[DownloadPlaybackGate]?.awaitBandwidth()
+            currentCoroutineContext().ensureActive()
+            val revision = released.value
+            val count = synchronized(this) {
+                val used = inUse[key] ?: 0
+                val granted = minOf(wanted, connections(key, normal) - used)
+                if (granted > 0) inUse[key] = used + granted
+                granted
+            }
+            if (count <= 0) {
+                released.first { it != revision }
+                continue
+            }
+            try {
+                return block(count)
+            } catch (failure: SourceException) {
+                if (failure.reason == SourceFailure.Forbidden || failure.reason == SourceFailure.RateLimited) {
+                    refused(key, if (wanted == 1) connections(key, normal) else count)
+                }
+                throw failure
+            } finally {
+                synchronized(this) {
+                    val left = inUse.getValue(key) - count
+                    if (left == 0) inUse.remove(key) else inUse[key] = left
+                    released.value++
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun connections(host: String?, normal: Int): Int {
+        val key = host?.lowercase(Locale.ROOT) ?: return normal
+        val limit = limits[key] ?: return normal
+        if (now() - limit.since < cooldown) return minOf(normal, limit.connections)
+        limits.remove(key)
+        return normal
+    }
+
+    @Synchronized
+    fun refused(host: String?, attempted: Int) {
+        val key = host?.lowercase(Locale.ROOT) ?: return
+        // Two downloads failing at the same concurrency should only halve it once.
+        val reduced = connections(key, (attempted / 2).coerceAtLeast(2))
+        limits.remove(key)
+        if (limits.size >= 32) limits.remove(limits.keys.first())
+        limits[key] = Limit(reduced, now())
+    }
+}
+
 internal class TurboDownloadRunner : DownloadRunner {
+    private val hlsBudget = HlsConnectionBudget()
+
     override suspend fun run(
         job: DownloadJob,
         url: String,
         headers: Map<String, String>,
         onProgress: (Long, Long?, Float?) -> Unit,
-    ): LocalEpisode = withContext(Dispatchers.IO) {
+    ): LocalEpisode = withContext(Dispatchers.IO + DownloadPolicy(job)) {
+        // Missing local tools cannot be fixed by switching providers.
+        currentCoroutineContext()[DownloadPolicy]?.height?.let { downloadVerifier(it) }
         val cleanUrl = url.trim()
         when {
             DirectMediaDownloader.isDirectMediaUrl(cleanUrl) -> downloadDirect(job, cleanUrl, headers, onProgress)
@@ -155,42 +249,47 @@ internal class TurboDownloadRunner : DownloadRunner {
         onProgress: (Long, Long?, Float?) -> Unit,
     ): LocalEpisode {
         val root = job.downloadRoot ?: DirectMediaDownloader.defaultDownloadDirectory()
-        val destination = DirectMediaDownloader.directDestination(url, job.title, job.episode, job.episodeTitle, root)
+        val destination = DirectMediaDownloader.directDestination(url, job.title, job.episode, job.episodeTitle, root, job.audio)
         val partial = partialFile(destination)
         val identity = sourceIdentity(job, url)
-        prepareResume(partial, identity)
-        val request = DownloadRequest(
-            url = url,
-            destination = partial,
-            headers = headers,
-            connectionsOverride = TurboDownloadEngine.connectionsFor(job.batchSize),
-            stableKey = stableKey(job, destination.toPath(), identity),
-        )
-        reportDownloadEngine(DownloadEngine.TurboDL)
-        val file = transfer(request, onProgress)
-        currentCoroutineContext().ensureActive()
-        // Some CDNs return a login/error page with HTTP 200 and a video filename.
-        // Reject it before replacing a good episode or updating the library index.
-        val invalidContent = nonVideoResponse(file)
-        if (invalidContent != null) {
-            Files.deleteIfExists(file.toPath())
-            Files.deleteIfExists(resumeMarker(partial).toPath())
-            throw SourceException(SourceFailure.NotPlaylist, contentType = invalidContent)
-        }
-        try {
-            moveReplacing(file, destination)
-            Files.deleteIfExists(resumeMarker(partial).toPath())
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Throwable) {
-            throw IllegalStateException(
-                failure.message?.takeIf(String::isNotBlank) ?: "The downloaded file could not be moved into place.",
-                failure,
+        return withResume(partial, identity) {
+            val request = DownloadRequest(
+                url = url,
+                destination = partial,
+                headers = headers,
+                connectionsOverride = TurboDownloadEngine.connectionsFor(job.batchSize),
+                stableKey = stableKey(job, destination.toPath(), identity),
+            )
+            reportDownloadEngine(DownloadEngine.TurboDL)
+            val file = transfer(request, onProgress)
+            currentCoroutineContext().ensureActive()
+            // Some CDNs return a login/error page with HTTP 200 and a video filename.
+            // Reject it before replacing a good episode or updating the library index.
+            val invalidContent = nonVideoResponse(file)
+            if (invalidContent != null) {
+                Files.deleteIfExists(file.toPath())
+                throw SourceException(SourceFailure.NotPlaylist, contentType = invalidContent)
+            }
+            try {
+                verifyDownload(file, job.anime != null)
+            } catch (failure: SourceException) {
+                Files.deleteIfExists(file.toPath())
+                throw failure
+            }
+            try {
+                moveReplacing(file, destination)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                throw IllegalStateException(
+                    failure.message?.takeIf(String::isNotBlank) ?: "The downloaded file could not be moved into place.",
+                    failure,
+                )
+            }
+            DirectMediaDownloader.finalizeDownload(
+                destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
             )
         }
-        return DirectMediaDownloader.finalizeDownload(
-            destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
-        )
     }
 
     private suspend fun downloadHls(
@@ -200,7 +299,7 @@ internal class TurboDownloadRunner : DownloadRunner {
         onProgress: (Long, Long?, Float?) -> Unit,
     ): LocalEpisode {
         val validated = try {
-            HlsSource.validate(url, headers, job.maxHeight, job.sourceFormat)
+            HlsSource.validate(url, headers, job.maxHeight, job.sourceFormat, job.switchServers, job.strictResolution)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -216,68 +315,96 @@ internal class TurboDownloadRunner : DownloadRunner {
             return legacy(job, url, headers, onProgress)
         }
         val root = job.downloadRoot ?: DirectMediaDownloader.defaultDownloadDirectory()
-        val destination = DirectMediaDownloader.streamDestination(job.title, job.episode, job.episodeTitle, root)
-        // TurboDL 0.6 routes other paths to its ordinary HTTP backend, which would
-        // save just the manifest. Reuse the validated segments without a second lookup.
-        if (!URI(validated.url).path.endsWith(".m3u8", ignoreCase = true)) {
+        val destination = DirectMediaDownloader.streamDestination(job.title, job.episode, job.episodeTitle, root, job.audio)
+        return withHlsAudio(validated, destination) { rendition ->
+            downloadValidatedHls(job, validated, root, destination, rendition, onProgress)
+        }
+    }
+
+    private suspend fun downloadValidatedHls(
+        job: DownloadJob,
+        validated: ValidatedSource,
+        root: Path,
+        destination: File,
+        rendition: Deferred<File>?,
+        onProgress: (Long, Long?, Float?) -> Unit,
+    ): LocalEpisode {
+        val playlist = requireNotNull(validated.playlist)
+        val manifest = URI(validated.url)
+        val needsRouting = !manifest.path.endsWith(".m3u8", ignoreCase = true)
+        if (needsRouting && (playlist.manifestId == null || playlist.discontinuous)) {
             return DirectMediaDownloader.downloadHls(
-                validated, destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle, onProgress,
+                validated, destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle, onProgress, rendition,
             )
         }
         val extension = if (playlist.isFragmented) "mp4" else "ts"
         val raw = partialFile(destination, ".part.$extension")
         val identity = sourceIdentity(job, validated.url)
-        prepareResume(raw, identity)
-        val request = DownloadRequest(
-            url = validated.url,
-            destination = raw,
-            headers = validated.headers,
-            connectionsOverride = TurboDownloadEngine.connectionsFor(job.batchSize),
-            stableKey = stableKey(job, destination.toPath(), identity),
-        )
-        val file = try {
-            transferHls(job.id, request, playlist.segments.size, onProgress).also {
-                if (!DirectMediaDownloader.hasPlayableVideo(it)) throw IllegalStateException("The merged playlist is not playable.")
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            currentCoroutineContext().ensureActive()
-            if (failure is SourceException) {
-                // A valid playlist can still fail on one segment in the native client.
-                // Check that segment with the compatibility client before restarting.
-                val index = failedSegment(failure, playlist.segments.size)
-                if (failure.reason != SourceFailure.Forbidden || index == null || failure.retryAfterMillis != null) {
-                    throw failure
+        return withResume(raw, identity) {
+            val host = playlist.segments.firstOrNull()?.url?.host ?: manifest.host
+            val gate = currentCoroutineContext()[DownloadPlaybackGate]
+            val budget = gate?.hlsBudget ?: hlsBudget
+            val normal = TurboDownloadEngine.connectionsFor(job.batchSize)
+            val connections = if (gate?.hasCompetingTransfer(job) == true) normal / 2 else normal
+            val request = DownloadRequest(
+                url = validated.url,
+                destination = raw,
+                headers = validated.headers,
+                connectionsOverride = connections,
+                tags = if (needsRouting) mapOf(ValidatedHlsPlugin.TAG to "vod") else emptyMap(),
+                stableKey = stableKey(job, destination.toPath(), identity),
+            )
+            val file = try {
+                checkNativeAudio(playlist, request.stableKey) {
+                    budget.withSlots(host, normal, connections) { granted ->
+                        transferHls(job.id, request.copy(connectionsOverride = granted), playlist.segments.size, onProgress)
+                    }.also {
+                        if (needsRouting) check(nonVideoResponse(it) == null) { "Expected HLS media" }
+                    }
                 }
-                TurboDownloadEngine.noteHlsFallback(job.id, "segment-$index-http-403")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (failure is SourceException) {
+                    // A valid playlist can still fail on one segment in the native client.
+                    // Check that segment with the compatibility client before restarting.
+                    val index = failedSegment(failure, playlist.segments.size)
+                    if (failure.reason != SourceFailure.Forbidden || index == null || failure.retryAfterMillis != null) {
+                        throw failure
+                    }
+                    RuntimeDiagnostics.downloadFallback()
+                    TurboDownloadEngine.noteHlsFallback(job.id, "segment-$index-http-403")
+                    return DirectMediaDownloader.downloadHls(
+                        validated, destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
+                        onProgress, rendition, checkFirst = index, cachedParts = DownloadParts.open(request.stableKey, playlist),
+                    )
+                }
+                Files.deleteIfExists(raw.toPath())
+                TurboDownloadEngine.noteHlsFallback(job.id, "transfer-${failure.javaClass.simpleName}")
                 return DirectMediaDownloader.downloadHls(
-                    validated, destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
-                    onProgress, checkFirst = index,
+                    validated, destination, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle, onProgress, rendition,
                 )
             }
-            Files.deleteIfExists(raw.toPath())
-            Files.deleteIfExists(resumeMarker(raw).toPath())
-            TurboDownloadEngine.noteHlsFallback(job.id, "transfer-${failure.javaClass.simpleName}")
-            return legacy(job, url, headers, onProgress)
+            // A local move or indexing error can't be repaired by downloading the stream again.
+            currentCoroutineContext().ensureActive()
+            val staged = partialFile(destination, ".${UUID.randomUUID()}.part")
+            val produced = try {
+                val remuxed = DirectMediaDownloader.remuxToMatroska(file, staged, rendition?.await())
+                if (!remuxed && rendition != null) throw SourceException(SourceFailure.InvalidMedia)
+                val candidate = if (remuxed) staged else file
+                verifyDownload(candidate, job.anime != null, playlist.expectedSeconds)
+                val target = if (remuxed) destination else File(destination.parentFile, destination.name.removeSuffix(".mkv") + ".$extension")
+                moveReplacing(candidate, target)
+                if (remuxed) Files.deleteIfExists(file.toPath())
+                target
+            } finally {
+                Files.deleteIfExists(staged.toPath())
+            }
+            DirectMediaDownloader.finalizeDownload(
+                produced, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
+            )
         }
-        // A local move or indexing error can't be repaired by downloading the stream again.
-        currentCoroutineContext().ensureActive()
-        val remuxed = DirectMediaDownloader.remuxToMatroska(file, destination) &&
-            DirectMediaDownloader.hasPlayableVideo(destination)
-        val produced = if (remuxed) {
-            Files.deleteIfExists(file.toPath())
-            destination
-        } else {
-            Files.deleteIfExists(destination.toPath())
-            val rawTarget = File(destination.parentFile, destination.name.removeSuffix(".mkv") + ".$extension")
-            moveReplacing(file, rawTarget)
-            rawTarget
-        }
-        Files.deleteIfExists(resumeMarker(raw).toPath())
-        return DirectMediaDownloader.finalizeDownload(
-            produced, root, job.title, job.episode, job.audio, job.anime, job.episodeTitle,
-        )
     }
 
     // Keep the stable key and destination unchanged. The plugin checks the playlist
@@ -444,6 +571,25 @@ internal class TurboDownloadRunner : DownloadRunner {
             uri.rawPath, job.audio.lowercase(Locale.ROOT), job.provider,
         ).joinToString("|")
         return UUID.nameUUIDFromBytes(identity.toByteArray()).toString()
+    }
+
+    internal inline fun <T> withResume(partial: File, identity: String, transfer: () -> T): T {
+        prepareResume(partial, identity)
+        try {
+            return transfer()
+        } finally {
+            // A cancelled transfer may still have usable bytes. Only remove our own
+            // orphan sidecar once the writer has settled, even on a server switch.
+            val marker = resumeMarker(partial).toPath()
+            try {
+                if (Files.notExists(partial.toPath(), NOFOLLOW_LINKS) &&
+                    Files.isRegularFile(marker, NOFOLLOW_LINKS) && Files.size(marker) == identity.length.toLong() &&
+                    Files.readString(marker) == identity
+                ) Files.deleteIfExists(marker)
+            } catch (failure: Exception) {
+                turboLogger.debug { "Could not clean up download marker: ${failure.javaClass.simpleName}" }
+            }
+        }
     }
 
     internal fun prepareResume(partial: File, identity: String) {

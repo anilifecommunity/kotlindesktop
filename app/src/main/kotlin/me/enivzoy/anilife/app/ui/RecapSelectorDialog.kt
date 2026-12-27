@@ -51,6 +51,7 @@ fun RecapSelectorDialog(
     page: Int,
     exhausted: Boolean,
     loading: Boolean,
+    loadingText: String,
     error: String?,
     searchFailed: Boolean,
     mashupStatus: String?,
@@ -84,7 +85,10 @@ fun RecapSelectorDialog(
                     Text("YouTube recaps", color = AniLifeColors.Foreground, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp))
                     Text("Results are provided by YouTube and may not match this series. Select a video to play it.", color = AniLifeColors.MutedForeground, fontSize = 12.sp)
                     if (loading) {
-                        CircularProgressIndicator(color = AniLifeColors.Primary, modifier = Modifier.height(24.dp).width(24.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(color = AniLifeColors.Primary, modifier = Modifier.height(20.dp).width(20.dp))
+                            Text(loadingText, color = AniLifeColors.MutedForeground, fontSize = 13.sp)
+                        }
                     } else if (error != null) {
                         Text(error, color = AniLifeColors.Destructive, fontSize = 13.sp)
                         TextButton(onClick = onRetry) { Text(if (searchFailed) "Retry search" else "Back to results", color = AniLifeColors.Primary) }
@@ -92,9 +96,12 @@ fun RecapSelectorDialog(
                         Text("Anime may not have Recaps made for it", color = AniLifeColors.MutedForeground)
                     } else {
                         val shown = recapPage(videos, page)
-                        if (shown.isEmpty()) Text("No more matching results found.", color = AniLifeColors.MutedForeground)
+                        if (shown.isEmpty()) Text("No full-season recaps between 20 minutes and 4 hours were found.", color = AniLifeColors.MutedForeground)
                         shown.forEach { video -> RecapRow(video) { onVideoSelected(video) } }
-                        TextButton(onClick = onSkip) { Text(if (page < 3) "Skip results (${3 - page} remaining)" else "Skip results", color = AniLifeColors.Primary) }
+                        val remaining = remainingRecapPages(videos.size, page)
+                        if (remaining > 0) {
+                            TextButton(onClick = onSkip) { Text("More results ($remaining remaining)", color = AniLifeColors.Primary) }
+                        }
                     }
                     if (!loading) {
                         TextButton(onClick = onUpdateYtDlp) { Text("Update yt-dlp and retry search", color = AniLifeColors.Primary) }
@@ -120,6 +127,9 @@ internal fun recapPage(videos: List<RecapVideo>, page: Int): List<RecapVideo> =
     videos.drop(page.coerceIn(0, 3) * 5).take(5)
 
 internal fun nextRecapPage(page: Int): Int? = if (page in 0..2) page + 1 else null
+
+internal fun remainingRecapPages(size: Int, page: Int): Int =
+    ((size.coerceIn(0, 20) + 4) / 5 - page.coerceIn(0, 3) - 1).coerceAtLeast(0)
 
 @Composable
 private fun RecapRow(video: RecapVideo, onClick: () -> Unit) {

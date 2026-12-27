@@ -17,6 +17,9 @@ data class ContinueProgress(
     val duration: Double,
 )
 
+private fun validProgress(episode: Double, position: Double, duration: Double) =
+    episode.isFinite() && position.isFinite() && duration.isFinite() && duration > 0
+
 data class ContinueEntry(
     val anime: AnimeCard,
     val progress: ContinueProgress,
@@ -43,7 +46,7 @@ class ContinueStore(private val file: File = continueFile()) {
     }
 
     fun upsert(anime: AnimeCard, episode: Double, position: Double, duration: Double) {
-        if (duration <= 0.0) return
+        if (!validProgress(episode, position, duration)) return
         val entry = ContinueEntry(
             anime = anime,
             progress = ContinueProgress(episode, position.coerceIn(0.0, duration), duration),
@@ -73,7 +76,7 @@ class ContinueStore(private val file: File = continueFile()) {
     fun restore(incoming: List<ContinueEntry>): Int = synchronized(lock) {
         if (incoming.isEmpty()) return@synchronized 0
         val before = mutableEntries.value
-        val merged = (before + incoming)
+        val merged = (before + incoming.filter { with(it.progress) { validProgress(episode, position, duration) } })
             .sortedByDescending { it.updatedAt }
             .distinctBy { it.anime.id }
             .take(24)
@@ -117,7 +120,22 @@ class ContinueStore(private val file: File = continueFile()) {
         writer.flush(file)
         if (!file.isFile) return emptyList()
         val properties = Properties()
-        file.inputStream().use { properties.load(it) }
+        try {
+            file.inputStream().use { properties.load(it) }
+        } catch (_: IllegalArgumentException) {
+            // Properties.store escapes each field onto one line. A damaged Unicode
+            // escape should not prevent other entries or the application from loading.
+            properties.clear()
+            file.useLines(Charsets.ISO_8859_1) { lines ->
+                for (line in lines) {
+                    try {
+                        properties.load(line.reader())
+                    } catch (_: IllegalArgumentException) {
+                        // Ignore only this malformed property.
+                    }
+                }
+            }
+        }
         return properties.stringPropertyNames()
             .asSequence()
             .filter { it.startsWith("entry.") && it.endsWith(".id") }
@@ -130,7 +148,7 @@ class ContinueStore(private val file: File = continueFile()) {
                 val position = value("position")?.toDoubleOrNull() ?: 0.0
                 val duration = value("duration")?.toDoubleOrNull() ?: 0.0
                 val updatedAt = value("updatedAt")?.toLongOrNull() ?: 0L
-                if (duration <= 0.0) return@mapNotNull null
+                if (!validProgress(episode, position, duration)) return@mapNotNull null
                 val anime = AnimeCard(
                     id = id,
                     title = title,
@@ -150,7 +168,7 @@ class ContinueStore(private val file: File = continueFile()) {
                     genres = value("genres")?.split('|')?.filter(String::isNotBlank).orEmpty(),
                     isAdult = value("isAdult")?.toBooleanStrictOrNull() ?: false,
                 )
-                ContinueEntry(anime, ContinueProgress(episode, position, duration), updatedAt)
+                ContinueEntry(anime, ContinueProgress(episode, position.coerceIn(0.0, duration), duration), updatedAt)
             }
             .sortedByDescending { it.updatedAt }
             .toList()

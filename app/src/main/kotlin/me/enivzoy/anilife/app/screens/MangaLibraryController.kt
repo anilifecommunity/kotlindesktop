@@ -56,12 +56,10 @@ internal class MangaLibraryController(
     fun load() = submit { this.load() }
 
     suspend fun recordPage(
-        book: MangaEntry, id: Int, name: String, number: Double?, page: Int, count: Int, settings: AppSettings,
+        book: MangaEntry, id: Int, name: String, number: Double?, page: Int, count: Int, settings: AppSettings, pair: Boolean,
     ) {
         if (settings.caveIncognito || !settings.expManga) return
-        val options = shelf.entries.value?.get(book.key)?.preferences?.applyTo(settings) ?: settings
-        shelf.progress(book, id, name, page, count, cleanup = settings.mangaAutoCleanup,
-            spread = options.mangaDoublePage && options.mangaLayout == MangaLayout.PAGE)
+        shelf.progress(book, id, name, page, count, cleanup = settings.mangaAutoCleanup, spread = pair)
         if (settings.offlineMode || page != count - 1 || book.localPath != null || book.sourceId == "0") return
         val chapter = completedChapter(number) ?: return
         val saved = shelf.entries.value?.get(book.key) ?: return

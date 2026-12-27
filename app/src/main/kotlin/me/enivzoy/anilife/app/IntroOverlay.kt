@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.enivzoy.anilife.mpv.Event
+import me.enivzoy.anilife.core.diagnostics.MpvRole
 import me.enivzoy.anilife.mpv.Mpv
 import me.enivzoy.anilife.mpv.defaultPlayerOptions
 import java.io.File
@@ -76,7 +77,7 @@ fun IntroOverlay(homeReady: Boolean, videoFile: File? = null, onFinished: () -> 
             }
             val activePlayer = withContext(Dispatchers.IO) {
                 val library = Mpv.defaultLibraryPath() ?: error("libmpv wasn't found.")
-                Mpv(library, introPlaybackOptions()).also { player = it }
+                Mpv(library, introPlaybackOptions(), role = MpvRole.INTRO).also { player = it }
             }
             activePlayer.setLogLevel("warn")
             val ended = CompletableDeferred<Unit>()

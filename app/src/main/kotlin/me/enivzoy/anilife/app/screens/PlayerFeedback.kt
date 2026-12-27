@@ -104,7 +104,10 @@ internal class StreamWatchdog {
         return null
     }
 
-    fun check(nowMs: Long, position: Double, active: Boolean): StreamHealth {
+    fun check(
+        nowMs: Long, position: Double, active: Boolean, startupBackupReady: Boolean = false,
+        verifiedBackup: Boolean = false, receivingMedia: Boolean = false,
+    ): StreamHealth {
         if (!active || !position.isFinite() || position != lastPosition) {
             lastPosition = position
             waitingSince = if (active && position.isFinite()) nowMs else null
@@ -113,8 +116,14 @@ internal class StreamWatchdog {
             return StreamHealth.OK
         }
         val since = waitingSince ?: nowMs.also { waitingSince = it }
+        val limit = when {
+            !startupBackupReady -> 20_000L
+            receivingMedia -> 15_000L
+            verifiedBackup -> 6_000L
+            else -> 8_000L
+        }
         return when {
-            nowMs - since >= 20_000 -> StreamHealth.STALLED
+            nowMs - since >= limit -> StreamHealth.STALLED
             nowMs - since >= 3_000 -> StreamHealth.WAITING
             else -> StreamHealth.OK
         }

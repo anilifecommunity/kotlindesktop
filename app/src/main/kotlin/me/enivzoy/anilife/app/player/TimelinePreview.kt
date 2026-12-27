@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.enivzoy.anilife.mpv.EndReason
 import me.enivzoy.anilife.mpv.Event
+import me.enivzoy.anilife.core.diagnostics.MpvRole
 import me.enivzoy.anilife.mpv.Mpv
 import java.io.File
 import java.net.URI
@@ -140,7 +141,7 @@ internal fun previewOptions(second: Int) = listOf(
 private suspend fun decodeTimelineFrame(url: String, second: Int, fields: String): ImageBitmap? {
     val options = previewOptions(second).toMutableList()
     if (fields.isNotEmpty()) options.add("http-header-fields" to fields)
-    val mpv = Mpv(initialOptions = options)
+    val mpv = Mpv(role = MpvRole.PREVIEW, initialOptions = options)
     try {
         val loaded = AtomicBoolean()
         val failed = AtomicBoolean()

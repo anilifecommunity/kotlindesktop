@@ -309,8 +309,10 @@ private fun HomeContent(
     val heroItems = heroAnime?.let { listOf(it) } ?: featured.take(1)
     val showFeatured = settings.homeFeatured && heroItems.isNotEmpty()
     val showReading = settings.homeReading && settings.expManga && !caveMode && !settings.caveIncognito
+    val recent = rememberRecentAnime(settings, caveMode)
     val sections = visibleHomeSections(settings.homeSectionOrder, settings.hiddenHomeSections,
-        continueEntries.isNotEmpty(), becauseSeed != null && becauseItems.isNotEmpty(), libraryEntries.isNotEmpty())
+        continueEntries.isNotEmpty(), becauseSeed != null && becauseItems.isNotEmpty(), libraryEntries.isNotEmpty(),
+        hasRecent = recent.isNotEmpty())
     val firstKey = when {
         eventRow != null -> "automatic-event"
         showFeatured -> "featured"
@@ -402,9 +404,10 @@ private fun HomeContent(
                     HomeSection.TOP_RATED -> addHomeRow(section, HomeCategory.TOP_RATED, home.topRated, repository, settings.expInfiniteHome, onOpen, upscaledIds, drag)
                     HomeSection.MOVIES -> addHomeRow(section, HomeCategory.MOVIES, home.movies, repository, settings.expInfiniteHome, onOpen, upscaledIds, drag)
                     HomeSection.COMING_SOON -> addHomeRow(section, HomeCategory.UPCOMING, home.upcoming, repository, settings.expInfiniteHome, onOpen, upscaledIds, drag)
-                    HomeSection.MY_LIBRARY -> {
+                    HomeSection.MY_LIBRARY, HomeSection.RECENTLY_VIEWED -> {
+                        val items = if (section == HomeSection.RECENTLY_VIEWED) recent else libraryEntries
                         item(key = section.name) {
-                            LocalHomeRow(uiText(homeSectionKey(section)), libraryEntries, { it.id }, settings.expInfiniteHome, section, drag) { anime ->
+                            LocalHomeRow(uiText(homeSectionKey(section)), items, { it.id }, settings.expInfiniteHome, section, drag) { anime ->
                                 AnimePosterCard(anime = anime, onClick = { onOpen(anime.id) }, upscaled = anime.id in upscaledIds)
                             }
                             Spacer(Modifier.height(38.dp))

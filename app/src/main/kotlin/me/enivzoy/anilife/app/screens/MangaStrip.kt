@@ -60,16 +60,14 @@ private fun PageSurface(window: MangaPageWindow, index: Int, count: Int, modifie
     }
 }
 
-private fun MangaPageWindow.aspect(index: Int): Float {
+internal fun MangaPageWindow.aspect(index: Int): Float {
     val image = (get(index) as? LoadState.Ready<Image>)?.value ?: return 0.7f
     if (image.isClosed) return 0.7f
     return image.width.toFloat() / image.height
 }
 
 @Composable
-internal fun SingleMangaPage(window: MangaPageWindow, page: Int, count: Int, settings: AppSettings) {
-    val pair = settings.mangaDoublePage && page + 1 < count
-    LaunchedEffect(window, page, pair) { window.show(page, if (pair) page + 1 else page, false) }
+internal fun SingleMangaPage(window: MangaPageWindow, page: Int, count: Int, settings: AppSettings, pair: Boolean) {
     key(page, pair) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val aspect = window.aspect(page) + if (pair) window.aspect(page + 1) else 0f

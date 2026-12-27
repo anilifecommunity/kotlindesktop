@@ -4,12 +4,19 @@ import java.net.URI
 
 // components built before the language fields simply omit them
 internal object ProviderServerParser {
+    // wasmtime4j returns WIT option<string> as Optional, while legacy adapters pass String or null.
+    private fun Any?.optionalText(): String? = when (this) {
+        is java.util.Optional<*> -> orElse(null) as? String
+        is String -> this
+        else -> null
+    }
+
     fun parse(value: Any?, providerName: String, requestedDub: Boolean): List<AnimeVideoSource> {
         val server = value as? Map<*, *> ?: return emptyList()
         val serverName = server["name"] as? String ?: providerName
-        val audioKind = server["audio-kind"] as? String
-            ?: server["audio_kind"] as? String
-            ?: server["audioKind"] as? String
+        val audioKind = server["audio-kind"].optionalText()
+            ?: server["audio_kind"].optionalText()
+            ?: server["audioKind"].optionalText()
         val normalizedAudioKind = audioKind?.trim()?.lowercase()?.takeIf { it in setOf("original", "dub", "multi") }
         val dub = when (normalizedAudioKind) {
             "original" -> false
@@ -27,9 +34,13 @@ internal object ProviderServerParser {
         val streams = server["streams"] as? List<*> ?: return emptyList()
         return streams.mapNotNull { item ->
             val stream = item as? Map<*, *> ?: return@mapNotNull null
-            val url = stream["url"] as? String ?: return@mapNotNull null
+            val url = (stream["url"] as? String)?.trim() ?: return@mapNotNull null
             if (!isPlayableStreamUrl(url)) return@mapNotNull null
-            val format = stream["format"] as? String ?: inferFormat(url)
+            // The desktop player cannot execute a provider iframe. Do not count it
+            // as a resolved stream and stop the search before a real source arrives.
+            val format = (stream["format"] as? String)?.trim().orEmpty().ifBlank { inferFormat(url) }
+            if (format.equals("embed", true) || format.equals("iframe", true) || format.equals("html", true))
+                return@mapNotNull null
             val languages = languageList(stream).ifEmpty { serverLanguages }
             val primary = if (dub && languages.size > 1 && languages.first() == "ja") {
                 languages.firstOrNull { it.isNotBlank() && it != "ja" }
@@ -46,7 +57,7 @@ internal object ProviderServerParser {
                 server = serverName,
                 audio = if (dub) "Dub" else "Sub",
                 format = format,
-                quality = stream["quality"] as? String,
+                quality = stream["quality"].optionalText(),
                 url = url,
                 headers = headers,
                 subtitles = parseSubtitles(server["subtitles"], url, headers),
@@ -66,7 +77,9 @@ internal object ProviderServerParser {
             val uri = try { URI(url) } catch (_: java.net.URISyntaxException) { return@mapNotNull null }
             val networkUrl = (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) && !uri.host.isNullOrBlank() && uri.userInfo == null
             if (!networkUrl || !subtitleOriginAllowed(streamUrl, url, headers)) {
-                ProviderLog.warn("Ignored subtitle with an unsafe URL or a different origin from a stream with playback headers")
+                if (RuntimeDiagnostics.subtitlesFiltered()) {
+                    ProviderLog.warn("Ignored unsafe or cross-origin subtitles. Further warnings suppressed for 60s.")
+                }
                 return@mapNotNull null
             }
             val language = (subtitle["language"] as? String)?.trim().orEmpty().take(80)
@@ -81,9 +94,9 @@ internal object ProviderServerParser {
         val list = fields["languages"] as? List<*> ?: single as? List<*>
         if (!list.isNullOrEmpty() && list.size <= 128) {
             // Empty slots keep the correspondence with the actual audio track order.
-            return list.map { normalizedLanguage(it as? String).orEmpty() }
+            return list.map { normalizedLanguage(it.optionalText()).orEmpty() }
         }
-        return listOfNotNull(normalizedLanguage(single as? String ?: fields["languages"] as? String))
+        return listOfNotNull(normalizedLanguage(single.optionalText() ?: fields["languages"].optionalText()))
     }
 
     private fun normalizedLanguage(value: String?): String? {

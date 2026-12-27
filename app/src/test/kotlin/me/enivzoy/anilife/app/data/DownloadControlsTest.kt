@@ -6,9 +6,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -24,6 +27,50 @@ class DownloadControlsTest {
 
     private suspend fun DownloadQueueManager.awaitDone() {
         withTimeout(5_000) { jobs.first { rows -> rows.all { it.status == DownloadStatus.Done } } }
+    }
+
+    @Test
+    fun leavingAnEpisodeReleasesOnlyItsOwnLookupHold() = runBlocking {
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { _, _, _, _ -> sample })
+        val first = launch(start = CoroutineStart.UNDISPATCHED) { queue.prioritizePlaybackLookup() }
+        val next = launch(start = CoroutineStart.UNDISPATCHED) { queue.prioritizePlaybackLookup() }
+        queue.add(1)
+        first.cancelAndJoin()
+        assertEquals(DownloadStatus.Queued, queue.jobs.value.single().status)
+        next.cancelAndJoin()
+        queue.awaitDone()
+    }
+
+    @Test
+    fun providerPriorityLeavesTheActiveWriterAndManualPausesAlone() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val starts = mutableListOf<Double>()
+        val queue = DownloadQueueManager(null, this, concurrency = 1, runner = { job, _, _, _ ->
+            starts += job.episode
+            started.complete(Unit)
+            finish.await()
+            sample
+        })
+        queue.add(1)
+        withTimeout(5_000) { started.await() }
+        val lookup = launch(start = CoroutineStart.UNDISPATCHED) { queue.prioritizePlaybackLookup() }
+        queue.add(2)
+        val manual = queue.add(3)
+        queue.pause(manual)
+        finish.complete(Unit)
+        withTimeout(5_000) { queue.jobs.first { it.first().status == DownloadStatus.Done } }
+        assertEquals(listOf(1.0), starts)
+        queue.setPlaybackBuffering(true)
+        lookup.cancelAndJoin()
+        assertEquals(DownloadStatus.Queued, queue.jobs.value[1].status)
+        queue.setPlaybackBuffering(false)
+        withTimeout(5_000) { queue.jobs.first { it[1].status == DownloadStatus.Done } }
+        assertEquals(listOf(1.0, 2.0), starts)
+        assertEquals(DownloadPause.User, queue.jobs.value.last().pauseReason)
+        queue.resumeAll()
+        queue.awaitDone()
+        assertEquals(listOf(1.0, 2.0, 3.0), starts)
     }
 
     @Test

@@ -832,7 +832,9 @@ private fun DownloadsHomeCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                item.statusText,
+                if (item.job?.status == DownloadStatus.Running && item.job.bytesPerSecond != null) {
+                    item.statusText + " · " + transferSummary(item.job)
+                } else item.statusText,
                 color = if (item.error != null) AniLifeColors.Destructive else AniLifeColors.MutedForeground,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -2133,7 +2135,7 @@ private fun DownloadJobRow(
                 Text(
                     uiText(UiText.DOWNLOAD_SCAN_EPISODE, job.episode.episodeLabel()) + " · " + when {
                         job.pauseReason != null -> downloadPauseLabel(job.pauseReason)
-                        job.status == DownloadStatus.Running -> runningDownloadLabel(job) +
+                        job.status == DownloadStatus.Running || job.retryAtNanos != null -> runningDownloadLabel(job) +
                             fraction?.takeIf { it.isFinite() }?.let { " · ${(it * 100).toInt().coerceIn(0, 100)}%" }.orEmpty()
                         else -> job.status.name.lowercase().replaceFirstChar { it.uppercase() }
                     },
@@ -2159,6 +2161,7 @@ private fun DownloadJobRow(
             Text(
                 when {
                     job.pauseReason != null -> downloadPauseHelp(job.pauseReason)
+                    job.retryAtNanos != null -> uiText(UiText.DOWNLOAD_AUDIO, job.audio.uppercase())
                     job.status == DownloadStatus.Queued -> "Waiting to start…"
                     job.downloaded == 0L -> uiText(UiText.DOWNLOAD_AUDIO, job.audio.uppercase())
                     job.total != null && job.total > 0L -> "${formatBytes(job.downloaded)} of ${formatBytes(job.total)}"

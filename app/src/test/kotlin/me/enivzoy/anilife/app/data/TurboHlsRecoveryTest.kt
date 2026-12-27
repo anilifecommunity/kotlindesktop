@@ -13,6 +13,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicIntegerArray
+import kotlinx.coroutines.launch
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -21,6 +22,45 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class TurboHlsRecoveryTest {
+    @Test
+    fun overlappingNativeAndAudioWorkersShareTheHostBudgetAndReleaseOnCancellation() = kotlinx.coroutines.runBlocking {
+        val budget = HlsConnectionBudget()
+        val reserved = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val first = launch {
+            budget.withSlots("CDN.test", 8, 4) {
+                reserved.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        reserved.await()
+        try {
+            budget.withSlots("cdn.test", 8, 8) { available ->
+                assertEquals(4, available)
+                budget.withSlots("other.test", 8, 8) { assertEquals(8, it) }
+                assertNull(kotlinx.coroutines.withTimeoutOrNull(80) { budget.withSlots("cdn.test", 8, 1) { it } })
+            }
+        } finally {
+            first.cancel()
+            first.join()
+        }
+        budget.withSlots("cdn.test", 8, 8) { assertEquals(8, it) }
+    }
+
+    @Test
+    fun segmentRefusalsTemporarilyReduceConnectionsOnlyOnThatHost() {
+        var clock = 0L
+        val budget = HlsConnectionBudget { clock }
+        assertEquals(8, budget.connections("cdn.test", 8))
+        repeat(2) { budget.refused("CDN.test", 8) }
+        assertEquals(4, budget.connections("cdn.test", 8))
+        assertEquals(12, budget.connections("another.test", 12))
+        budget.refused("cdn.test", 4)
+        assertEquals(2, budget.connections("cdn.test", 12))
+        assertEquals(1, budget.connections("cdn.test", 1))
+        clock += java.time.Duration.ofMinutes(10).toNanos()
+        assertEquals(12, budget.connections("cdn.test", 12))
+    }
+
     @Test
     fun statusComesFromHttpErrorsAndNotSegmentNumbers() {
         val runner = TurboDownloadRunner()

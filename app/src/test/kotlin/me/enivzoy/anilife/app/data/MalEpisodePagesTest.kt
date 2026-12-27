@@ -20,7 +20,25 @@ class MalEpisodePagesTest {
         }
         assertEquals(mapOf(1 to "Opening"), pages.titles(42, 4))
         assertEquals(setOf(2.0), pages.fillers(42, 1))
+        assertEquals(setOf(2), pages.downloadFillers(42, 4))
         assertEquals(listOf(1), calls)
+    }
+
+    @Test
+    fun downloadsSkipOnlyConfirmedEpisodesAcrossPagesAndKeepUnknowns() = runBlocking {
+        val calls = mutableListOf<Int>()
+        val pages = MalEpisodePages { _, page ->
+            calls += page
+            val number = 100 * (page - 1) + 1
+            Json.parseToJsonElement("""{"data":[{"mal_id":$number,"filler":true},
+                {"mal_id":103,"filler":true},{"mal_id":102,"filler":"true"}],
+                "pagination":{"has_next_page":true}}""").jsonObject
+        }
+        assertTrue(pages.downloadFillers(-1, 102).isEmpty())
+        assertTrue(pages.downloadFillers(42, 0).isEmpty())
+        assertEquals(setOf(1, 101), pages.downloadFillers(42, 102))
+        assertEquals(listOf(1, 2), calls)
+        assertTrue(MalEpisodePages { _, _ -> error("No metadata") }.downloadFillers(42, 10).isEmpty())
     }
 
     @Test

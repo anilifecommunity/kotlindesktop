@@ -327,8 +327,12 @@ fun RemoteImage(
     tint: Color? = null,
     ambientArtwork: Boolean = false,
     showMissingLabel: Boolean = true,
+    fallbackUrl: String? = null,
 ) {
-    val state = rememberRemoteImage(url)
+    val primary = rememberRemoteImage(url)
+    val state = if (primary == RemoteImageState.Unavailable && !fallbackUrl.isNullOrBlank() && fallbackUrl != url) {
+        rememberRemoteImage(fallbackUrl)
+    } else primary
     if (ambientArtwork) ArtworkTintSource((state as? RemoteImageState.Ready)?.bitmap)
     Box(modifier.background(placeholderColor), contentAlignment = Alignment.Center) {
         when (state) {

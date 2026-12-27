@@ -28,12 +28,14 @@ class NetworkLease internal constructor(private val label: String) : AutoCloseab
     }
 }
 
+enum class MpvRole { PLAYER, PREVIEW, INTRO, AMBIENCE, DISCO }
+
 object ResourceTracker {
-    private const val MAX_WEB_VIEWS = 3
+    private const val MAX_WEB_VIEWS = 4
     private const val MAX_NETWORK_CONNECTIONS = 50
     private val webViews = AtomicInteger()
     private val networkConnections = AtomicInteger()
-    private val mpvHandles = AtomicInteger()
+    private val mpvHandles = MpvRole.entries.associateWith { AtomicInteger() }
 
     fun webViewCreated(owner: String) {
         val active = webViews.incrementAndGet()
@@ -58,18 +60,21 @@ object ResourceTracker {
         logger.debug { "network connection closed; remaining=$active; label=$label" }
     }
 
-    fun mpvCreated() {
-        val previous = mpvHandles.getAndIncrement()
-        if (previous != 0) logger.error { "mpv instance created while $previous handle(s) were still alive" }
-        ActionBreadcrumbs.record("MPV player initialized")
+    fun mpvCreated(role: MpvRole = MpvRole.PLAYER) {
+        val previous = mpvHandles.getValue(role).getAndIncrement()
+        if (role == MpvRole.PLAYER && previous != 0) {
+            logger.error { "mpv playback started with $previous player handle(s) still alive" }
+        }
+        ActionBreadcrumbs.record("MPV ${role.name.lowercase()} initialized")
     }
 
-    fun mpvDestroyed() {
-        val remaining = mpvHandles.updateAndGet { (it - 1).coerceAtLeast(0) }
-        logger.debug { "mpv handle destroyed; remaining=$remaining" }
+    fun mpvDestroyed(role: MpvRole = MpvRole.PLAYER) {
+        val remaining = mpvHandles.getValue(role).updateAndGet { (it - 1).coerceAtLeast(0) }
+        logger.debug { "mpv $role handle destroyed; remaining=$remaining" }
     }
 
-    internal fun activeWebViewCount(): Int = webViews.get()
+    fun activeWebViewCount(): Int = webViews.get()
     internal fun activeNetworkCount(): Int = networkConnections.get()
-    internal fun activeMpvCount(): Int = mpvHandles.get()
+    fun activeMpvCount(): Int = mpvHandles.values.sumOf { it.get() }
+    fun activeMpvCount(role: MpvRole): Int = mpvHandles.getValue(role).get()
 }

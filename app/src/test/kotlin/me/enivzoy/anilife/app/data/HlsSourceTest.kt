@@ -6,10 +6,15 @@ import kotlinx.coroutines.runBlocking
 import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.time.ZoneOffset
+import java.util.HexFormat
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import org.junit.jupiter.api.io.TempDir
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -35,12 +40,20 @@ class HlsSourceTest {
         assertEquals(1, window.size)
         repeat(2) { window.completed(500, retried = false) }
         assertEquals(2, window.size)
+
+        val recovery = HlsRequestWindow(recovering = true)
+        assertEquals(1, recovery.size)
+        repeat(10) { recovery.completed(250, retried = false) }
+        assertEquals(2, recovery.size)
+        recovery.completed(750, retried = true)
+        assertEquals(1, recovery.size)
     }
 
     private lateinit var server: HttpServer
     private var base: String = ""
     private val hits = mutableListOf<String>()
     private val throttledPlaylistRequests = AtomicInteger()
+    private val burstRequests = AtomicInteger()
     private val requiredHeader = "Referer"
 
     @BeforeTest
@@ -56,6 +69,7 @@ class HlsSourceTest {
     @AfterTest
     fun stop() {
         server.stop(0)
+        (server.executor as java.util.concurrent.ExecutorService).shutdownNow()
     }
 
     private fun route(exchange: HttpExchange) {
@@ -83,6 +97,13 @@ class HlsSourceTest {
                 status = 410
                 contentType = "text/html"
                 body = "<html>link expired</html>".toByteArray()
+            }
+
+            query.contains("burst=1") && burstRequests.incrementAndGet() == 1 -> {
+                if (query.contains("defer=1")) exchange.responseHeaders.add("Retry-After", "2")
+                status = 403
+                contentType = "text/plain"
+                body = "busy".toByteArray()
             }
 
             query.contains("forbidden=1") -> {
@@ -264,6 +285,18 @@ class HlsSourceTest {
     }
 
     @Test
+    fun queuedHlsHandsRateLimitToQueueWithoutAnInternalRetry() = runBlocking {
+        val failure = kotlin.test.assertFailsWith<SourceException> {
+            val job = DownloadJob(title = "Test", episode = 1.0, url = "", audio = "sub", downloadRoot = null, resolve = { null })
+            kotlinx.coroutines.withContext(DownloadPlaybackGate() + DownloadPolicy(job)) {
+                HlsSource.validate("$base/throttled.m3u8", headers)
+            }
+        }
+        assertEquals(SourceFailure.RateLimited, failure.reason)
+        assertEquals(1, throttledPlaylistRequests.get())
+    }
+
+    @Test
     fun retriesRateLimitedPlaylistAfterRetryAfterHeader() = runBlocking {
         val source = HlsSource.validate("$base/throttled.m3u8", headers)
 
@@ -301,6 +334,51 @@ class HlsSourceTest {
     }
 
     @Test
+    fun sparseNativeSegmentsAreReusedAfterGapsAndCorruptPartsAreFetched(@TempDir root: Path) = runBlocking {
+        val text = "#EXTM3U\n#EXTINF:4,\nseg-7.ts\n#EXTINF:4,\nmissing-seg.ts\n#EXTINF:4,\nseg-8.ts\n#EXT-X-ENDLIST"
+        val playlist = requireNotNull(HlsSource.parseMediaPlaylist(text, URI("$base/video.m3u8")))
+        val key = "anilife-${UUID.randomUUID()}"
+        val directory = Files.createDirectories(root.resolve("key_$key/hls-segments"))
+        Files.writeString(directory.resolve(".playlist-id"), requireNotNull(playlist.manifestId))
+        fun save(index: Int, bytes: ByteArray) {
+            val url = playlist.segments[index].url
+            val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest("$index|$url".toByteArray()))
+            Files.write(directory.resolve("seg-00000$index-$hash.part"), bytes)
+        }
+        val valid = ByteArray(188).also { it[0] = 0x47 }
+        save(1, valid)
+        save(2, ByteArray(188))
+        val output = root.resolve("episode.ts")
+        val cache = requireNotNull(DownloadParts.open(key, playlist, root))
+        HlsSource.downloadMediaPlaylist(playlist, headers, output, cachedParts = cache) { _, _ -> }
+        assertContentEquals("SEGMENT-7".toByteArray() + valid + "SEGMENT-8".toByteArray(), Files.readAllBytes(output))
+        assertEquals(listOf("/seg-7.ts", "/seg-8.ts"), hits)
+    }
+
+    @Test
+    fun fallbackRetriesOnlyTheIsolatedBurstFailureAndRespectsRetryAfter(@TempDir root: Path) = runBlocking {
+        val text = "#EXTM3U\n#EXTINF:4,\nseg-7.ts\n#EXTINF:4,\nseg-8.ts\n#EXTINF:4,\nseg-7.ts?burst=1\n#EXTINF:4,\nseg-8.ts\n#EXT-X-ENDLIST"
+        val output = root.resolve("episode.ts")
+        suspend fun download(manifest: String) {
+            val playlist = requireNotNull(HlsSource.parseMediaPlaylist(manifest, URI("$base/video.m3u8")))
+            HlsSource.downloadMediaPlaylist(playlist, headers, output, checkFirst = 0) { _, _ -> }
+        }
+        download(text)
+        assertEquals(2, burstRequests.get())
+        assertEquals(5, hits.size)
+        val expected = "SEGMENT-7SEGMENT-8SEGMENT-7SEGMENT-8"
+        assertEquals(expected, Files.readString(output))
+
+        burstRequests.set(0)
+        val refused = assertFailsWith<SourceException> { download(text.replace("burst=1", "burst=1&defer=1")) }
+        assertEquals(403, refused.status)
+        assertEquals(2000L, refused.retryAfterMillis)
+        assertEquals(1, burstRequests.get())
+        assertEquals(expected, Files.readString(output))
+        assertFalse(Files.exists(root.resolve("episode.ts.part")))
+    }
+
+    @Test
     fun compatibilityChecksTheRefusedSegmentFirstAndWritesItOnlyOnce(@org.junit.jupiter.api.io.TempDir root: java.nio.file.Path) = runBlocking {
         val playlist = HlsSource.validate("$base/media.m3u8", headers).playlist!!
         hits.clear()
@@ -329,6 +407,17 @@ class HlsSourceTest {
 
         val best = HlsSource.validate("$base/master.m3u8", headers)
         assertTrue(best.url.endsWith("high.m3u8"), "expected the 720p variant, got ${best.url}")
+    }
+
+    @Test
+    fun exactQualityRejectsMismatchedMasterBeforeDownloadingAnyVariant() = runBlocking {
+        val failure = assertFailsWith<SourceException> {
+            HlsSource.validate("$base/master.m3u8", headers, maxHeight = 480, strictResolution = true)
+        }
+        assertEquals(SourceFailure.QualityMismatch, failure.reason)
+        assertEquals(listOf("/master.m3u8"), synchronized(hits) { hits.toList() })
+        val exact = HlsSource.validate("$base/master.m3u8", headers, maxHeight = 720, strictResolution = true)
+        assertTrue(exact.url.endsWith("high.m3u8"))
     }
 
     @Test

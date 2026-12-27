@@ -1,6 +1,9 @@
 package me.enivzoy.anilife.app.screens
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -29,6 +32,15 @@ class BrowsePosterTest {
     private val anime = AnimeCard(10L, "Test show", episodes = 12, description = "Test synopsis")
 
     @Test
+    fun previewPrefersAShortSentenceAndCollapsesLineBreaks() {
+        assertEquals("For the first time in my life, I have a girlfriend.", browseSynopsis(
+            "For the first time in my life,\n I have a girlfriend. But more things happen.",
+        ))
+        assertEquals("Short. More context.", browseSynopsis("  Short.\n\n More context.  "))
+        assertEquals("", browseSynopsis(null))
+    }
+
+    @Test
     fun hoveringTheGridRevealsIndependentActionsAndWatchProgress() {
         for (theme in ThemeMode.entries) runDesktopComposeUiTest(148, 320) {
             val clicks = mutableListOf<String>()
@@ -48,6 +60,31 @@ class BrowsePosterTest {
             onNodeWithContentDescription(watch).assertIsDisplayed().performMouseInput { click() }
             onNodeWithContentDescription(UiText.DETAIL_ADD_LOCAL.english).assertIsDisplayed().performMouseInput { click() }
             runOnIdle { assertEquals(listOf("play", "add"), clicks) }
+        }
+    }
+
+    @Test
+    fun widePreviewKeepsBothButtonsAndHidesAfterHoverExit() = runDesktopComposeUiTest(214, 440) {
+        var played = 0
+        var added = 0
+        setContent {
+            Box(Modifier.fillMaxSize()) {
+                BrowsePoster(anime, false, null, 0, {}, { played++ }, { added++ })
+            }
+        }
+        val watch = UiText.DETAIL_WATCH.english
+        onNodeWithText("Test show").performMouseInput { moveTo(center) }
+        waitUntil(timeoutMillis = 4_000) {
+            onAllNodesWithContentDescription(watch).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithText(watch).assertIsDisplayed().performMouseInput { click() }
+        onNodeWithContentDescription(UiText.DETAIL_ADD_LOCAL.english).assertIsDisplayed().performMouseInput { click() }
+        // Move onto the empty grid space below the tile, keeping the window active.
+        onRoot().performMouseInput { moveTo(bottomCenter) }
+        onNodeWithText("Test synopsis").assertDoesNotExist()
+        runOnIdle {
+            assertEquals(1, played)
+            assertEquals(1, added)
         }
     }
 

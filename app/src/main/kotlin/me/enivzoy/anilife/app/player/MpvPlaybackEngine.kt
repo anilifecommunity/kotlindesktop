@@ -168,6 +168,9 @@ class MpvPlaybackEngine(
         private set
     var pausedForCache by mutableStateOf(false)
         private set
+    @Volatile private var lastInputNanos = 0L
+    internal val receivingMedia: Boolean
+        get() = lastInputNanos.let { it != 0L && System.nanoTime() - it in 0L..3_000_000_000L }
     var bufferedSeconds by mutableStateOf(0)
         private set
     var hasEnded by mutableStateOf(false)
@@ -209,6 +212,7 @@ class MpvPlaybackEngine(
 
     private fun openStream(mpv: Mpv, url: String) {
         openedInMs = null
+        lastInputNanos = 0L
         openingAt = System.nanoTime()
         mpv.loadfile(url)
     }
@@ -248,6 +252,9 @@ class MpvPlaybackEngine(
     // separate from the clock that drives watch history and presence.
     private val seekLock = Any()
     private var queuedSeek: Double? = null
+    // mpv can expose track-list before FileLoaded applies defaults. A user's last
+    // choice for this load (including "no") must win over those defaults.
+    private var queuedSubtitle: String? = null
 
     @Synchronized
     fun start() {
@@ -284,6 +291,7 @@ class MpvPlaybackEngine(
             // Older mpv builds may lack one of the optional cache properties.
             runCatching { mpv.observeFlag("paused-for-cache") }
             runCatching { mpv.observeDouble("demuxer-cache-duration") }
+            runCatching { mpv.observeDouble("cache-speed") }
             mpv.observeFlag("mute")
             mpv.observeProperty("aid", Format.STRING)
             mpv.observeProperty("sid", Format.STRING)
@@ -352,8 +360,13 @@ class MpvPlaybackEngine(
                 }
                 "mute" -> (event.value as? PropertyValue.Flag)?.value?.let { isMuted = it }
                 "paused-for-cache" -> pausedForCache = (event.value as? PropertyValue.Flag)?.value == true
+                "cache-speed" -> {
+                    val speed = (event.value as? PropertyValue.DoubleValue)?.value ?: 0.0
+                    if (speed > 0.0) lastInputNanos = System.nanoTime()
+                }
                 "demuxer-cache-duration" -> {
                     val seconds = (event.value as? PropertyValue.DoubleValue)?.value ?: 0.0
+                    if (seconds.isFinite() && seconds.toInt() > bufferedSeconds) lastInputNanos = System.nanoTime()
                     bufferedSeconds = if (seconds.isFinite()) seconds.toInt().coerceAtLeast(0) else 0
                 }
                 "aid", "sid", "track-list/count" -> refreshTracks()
@@ -396,12 +409,17 @@ class MpvPlaybackEngine(
                     val target = queuedSeek ?: resume?.takeIf { it > 0.0 }
                     queuedSeek = null
                     pendingRestore = null
+                    queuedSubtitle?.let { selection ->
+                        queuedSubtitle = null
+                        player?.let { applySubtitleSelection(it, selection) }
+                    }
                     if (target != null) performSeek(target)
                     loadedUrl = sourceUrl
                     isLoading = false
                 }
                 refreshTracks()
-                if (firstLoad) {
+                // A replacement may be the first source to open. applyRestore already selected its audio.
+                if (firstLoad && restore == null) {
                     applyPreferredAudioInternal(preferredAudioLanguage, preferredAudioIsDub)
                 }
                 reportPresence(force = true)
@@ -433,7 +451,10 @@ class MpvPlaybackEngine(
                     isLoading = false
                 }
                 if (!isLoading || event.reason == EndReason.ERROR) {
-                    synchronized(seekLock) { queuedSeek = null }
+                    synchronized(seekLock) {
+                        queuedSeek = null
+                        queuedSubtitle = null
+                    }
                 }
                 if (!isLoading) onPresence(null)
             }
@@ -561,9 +582,25 @@ class MpvPlaybackEngine(
     }
 
     fun selectSubtitleTrack(id: Int?) {
-        player?.setPropertyValue("sid", id?.toString() ?: "no")
-        if (id != null) player?.setPropertyValue("sub-visibility", "yes")
+        val selection = id?.toString() ?: "no"
+        synchronized(seekLock) {
+            if (closed.get()) return
+            if (loadedUrl == null) {
+                queuedSubtitle = selection
+                return
+            }
+        }
+        player?.let { applySubtitleSelection(it, selection) }
         refreshTracks()
+    }
+
+    private fun applySubtitleSelection(mpv: Mpv, selection: String) {
+        try {
+            mpv.setPropertyValue("sid", selection)
+            if (selection != "no") mpv.setPropertyValue("sub-visibility", "yes")
+        } catch (_: IllegalStateException) {
+            switchError = "Couldn't select the subtitle track."
+        }
     }
 
     fun selectAudioTrack(id: Int?) {
@@ -661,6 +698,7 @@ class MpvPlaybackEngine(
         synchronized(this) {
             synchronized(seekLock) {
                 queuedSeek = null
+                queuedSubtitle = null
                 isLoading = true
                 loadedUrl = null
             }
@@ -702,7 +740,8 @@ class MpvPlaybackEngine(
             val mpv = player
             if (mpv != null) {
                 applyHeaders(mpv, headers)
-                runCatching { mpv.command("sub-remove") }
+                // loadfile(replace) releases file-local tracks. sub-remove fails before FileLoaded
+                // and when the active track is embedded rather than external.
                 transition("loading", "switch")
                 openStream(mpv, url)
             }
@@ -845,7 +884,6 @@ class MpvPlaybackEngine(
         sourceLanguages = good.languages
         pendingRestore = restore
         applyHeaders(mpv, good.headers)
-        runCatching { mpv.command("sub-remove") }
         error = null
         loadedUrl = null
         transition("loading", "rollback")

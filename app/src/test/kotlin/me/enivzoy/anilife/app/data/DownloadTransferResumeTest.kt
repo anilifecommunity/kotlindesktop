@@ -19,7 +19,7 @@ import org.junit.jupiter.api.io.TempDir
 class DownloadTransferResumeTest {
     @Test
     fun turboPauseDuringTransferProducesOneIntactEpisodeOnResume(@TempDir root: Path) = runBlocking {
-        val payload = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+        val payload = transferVideo()
         val transferStarted = CompletableDeferred<Unit>()
         val release = CountDownLatch(1)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)

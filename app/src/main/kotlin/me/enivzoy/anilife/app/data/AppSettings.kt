@@ -49,6 +49,7 @@ enum class HomeSection(val label: String) {
     MOVIES("Movies"),
     COMING_SOON("Coming soon"),
     MY_LIBRARY("My library"),
+    RECENTLY_VIEWED("Recently viewed"),
     ;
 
     companion object {
@@ -176,12 +177,15 @@ data class AppSettings(
     val mangaDoublePage: Boolean = false,
     val mangaCropMargins: Boolean = false,
     val mangaAutoCleanup: Boolean = false,
+    val mangaShortcutOverrides: String = "",
     val expLightNovels: Boolean = false,
     val expWebNovels: Boolean = false,
     val activityPill: Boolean = false,
     val compactInterface: Boolean = false,
     val hiddenShortcuts: String = "",
     val historySuggestions: Boolean = true,
+    val rememberRecentAnime: Boolean = false,
+    val favoriteSettings: String = "",
     val browsePresets: String = "",
     val browseView: String = "MEDIUM",
     val recoverSession: Boolean = true,
@@ -494,12 +498,15 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             mangaDoublePage = properties.getProperty("mangaDoublePage")?.toBooleanStrictOrNull() ?: false,
             mangaCropMargins = properties.getProperty("mangaCropMargins")?.toBooleanStrictOrNull() ?: false,
             mangaAutoCleanup = properties.getProperty("mangaAutoCleanup")?.toBooleanStrictOrNull() ?: false,
+            mangaShortcutOverrides = properties.getProperty("mangaShortcutOverrides", ""),
             expLightNovels = properties.getProperty("expLightNovels")?.toBooleanStrictOrNull() ?: false,
             expWebNovels = properties.getProperty("expWebNovels")?.toBooleanStrictOrNull() ?: false,
             activityPill = properties.getProperty("activityPill")?.toBooleanStrictOrNull() ?: false,
             compactInterface = properties.getProperty("compactInterface")?.toBooleanStrictOrNull() ?: false,
             hiddenShortcuts = properties.getProperty("hiddenShortcuts") ?: "",
             historySuggestions = properties.getProperty("historySuggestions")?.toBooleanStrictOrNull() ?: true,
+            rememberRecentAnime = properties.getProperty("rememberRecentAnime")?.toBooleanStrictOrNull() ?: false,
+            favoriteSettings = properties.getProperty("favoriteSettings", ""),
             browsePresets = properties.getProperty("browsePresets").orEmpty(),
             browseView = properties.getProperty("browseView", "MEDIUM"),
             recoverSession = properties.getProperty("recoverSession")?.toBooleanStrictOrNull() ?: true,
@@ -705,12 +712,15 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("mangaDoublePage", settings.mangaDoublePage.toString())
             setProperty("mangaCropMargins", settings.mangaCropMargins.toString())
             setProperty("mangaAutoCleanup", settings.mangaAutoCleanup.toString())
+            setProperty("mangaShortcutOverrides", settings.mangaShortcutOverrides)
             setProperty("expLightNovels", settings.expLightNovels.toString())
             setProperty("expWebNovels", settings.expWebNovels.toString())
             setProperty("activityPill", settings.activityPill.toString())
             setProperty("compactInterface", settings.compactInterface.toString())
             setProperty("hiddenShortcuts", settings.hiddenShortcuts)
             setProperty("historySuggestions", settings.historySuggestions.toString())
+            setProperty("rememberRecentAnime", settings.rememberRecentAnime.toString())
+            setProperty("favoriteSettings", settings.favoriteSettings)
             setProperty("browsePresets", settings.browsePresets)
             setProperty("browseView", settings.browseView)
             setProperty("recoverSession", settings.recoverSession.toString())

@@ -14,6 +14,7 @@ import me.enivzoy.anilife.app.data.LocalEpisode
 import me.enivzoy.anilife.app.data.LocalPlayback
 import me.enivzoy.anilife.core.model.AnimeCard
 import me.enivzoy.anilife.core.model.AnimeDetail
+import me.enivzoy.anilife.core.model.Episode
 
 internal data class EpisodeListing(val rows: List<AnimeEpisode>, val loading: Boolean, val error: String?)
 
@@ -25,6 +26,18 @@ internal fun includeAvailableEpisodes(
     val extra = (local + listOfNotNull(requested)).filter { it.isFinite() && it > 0 }
     if (extra.isEmpty()) return catalog
     return (catalog + extra.map { AnimeEpisode(it, null) }).distinctBy { it.number }.sortedBy { it.number }
+}
+
+internal fun withStreamingMetadata(rows: List<AnimeEpisode>, metadata: Map<Int, Episode>): List<AnimeEpisode> {
+    if (metadata.isEmpty()) return rows
+    return rows.map { row ->
+        if (row.number % 1.0 != 0.0) return@map row
+        val extra = metadata[row.number.toInt()] ?: return@map row
+        row.copy(
+            title = row.title?.takeIf(String::isNotBlank) ?: extra.title,
+            thumbnail = row.thumbnail?.takeIf(String::isNotBlank) ?: extra.thumbnail,
+        )
+    }
 }
 
 /** Detail and Watch both expose actionable numbers before asking for optional metadata. */
@@ -52,11 +65,12 @@ internal fun rememberEpisodeListing(
             val found = providers.episodes(id, known, detail.malId) { catalog = it }
             if (found.isNotEmpty()) catalog = found
             if (repository != null) {
-                val missing = found.filter { it.title.isNullOrBlank() }.map { it.number }
+                val enriched = withStreamingMetadata(found, detail.streamingEpisodes)
+                val missing = enriched.filter { it.title.isNullOrBlank() }.map { it.number }
                 if (missing.isNotEmpty()) {
                     // The provider has already tried MAL. Only ask AniList for gaps.
                     val titles = repository.episodeTitles(AnimeCard(id = id, title = detail.title), missing)
-                    if (titles.isNotEmpty()) catalog = found.map { row ->
+                    if (titles.isNotEmpty()) catalog = enriched.map { row ->
                         if (row.title.isNullOrBlank()) row.copy(title = titles[row.number]) else row
                     }
                 }
@@ -69,8 +83,9 @@ internal fun rememberEpisodeListing(
             pending = false
         }
     }
-    val rows = remember(catalog, localNumbers, requested, offline) {
-        includeAvailableEpisodes(catalog, localNumbers, requested.takeUnless { offline })
+    val rows = remember(catalog, localNumbers, requested, offline, detail.streamingEpisodes) {
+        val available = includeAvailableEpisodes(catalog, localNumbers, requested.takeUnless { offline })
+        if (offline) available else withStreamingMetadata(available, detail.streamingEpisodes)
     }
     return EpisodeListing(rows, pending && rows.isEmpty(), error.takeIf { rows.isEmpty() })
 }

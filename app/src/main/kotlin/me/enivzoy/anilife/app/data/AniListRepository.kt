@@ -310,6 +310,8 @@ class AniListRepository internal constructor(
         sourceFormat: String? = null,
         onProgress: ((Long, Long?, Float?) -> Unit)? = null,
     ): LocalEpisode {
+        // Reject invalid links before starting any network lookup for the title.
+        DirectMediaDownloader.validatedDownloadUri(url)
         val matchedAnime = try {
             search(animeTitle).results
                 .maxByOrNull { MediaAutoDetector.matchScore(animeTitle, it) }

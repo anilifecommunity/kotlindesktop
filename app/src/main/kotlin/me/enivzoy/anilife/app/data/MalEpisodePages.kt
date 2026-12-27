@@ -2,7 +2,9 @@ package me.enivzoy.anilife.app.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonArray
@@ -35,6 +37,27 @@ internal class MalEpisodePages(private val fetch: (Long, Int) -> JsonObject) {
             val metadata = load(malId, page)
             result.putAll(metadata.titles)
             if (!metadata.hasNext) break
+        }
+        return result
+    }
+
+    /** Stop at the first unavailable page. Partial results are safe because only explicit flags are excluded. */
+    suspend fun downloadFillers(malId: Long, through: Int): Set<Int> {
+        if (malId <= 0 || through !in 1..MAX_CATALOG_EPISODES) return emptySet()
+        val result = mutableSetOf<Int>()
+        try {
+            withTimeoutOrNull(12_000L) {
+                for (page in 1..pageOf(through)) {
+                    val metadata = load(malId, page)
+                    metadata.fillers.filter { it <= through }.mapTo(result) { it.toInt() }
+                    if (!metadata.hasNext || page == pageOf(through)) break
+                    if (cache["$malId/${page + 1}"] == null) delay(350L)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            ProviderLog.warn("Download filler metadata unavailable (${failure.javaClass.simpleName})")
         }
         return result
     }

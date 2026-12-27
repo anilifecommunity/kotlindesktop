@@ -6,8 +6,24 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import me.enivzoy.anilife.app.data.AnimeEpisode
 import me.enivzoy.anilife.app.data.ContinueProgress
+import me.enivzoy.anilife.core.model.Episode
 
 class EpisodeSectionTest {
+    @Test
+    fun streamingMetadataOnlyFillsExistingGapsAndNeverReplacesCatalogArt() {
+        val initial = listOf(AnimeEpisode(1.0, null), AnimeEpisode(1.5, null), AnimeEpisode(2.0, "New", "real"))
+        val metadata = mapOf(
+            1 to Episode(1, "Opening", thumbnail = "fallback"),
+            2 to Episode(2, "Old", thumbnail = "older"),
+            3 to Episode(3, "Not listed", thumbnail = "unused"),
+        )
+        assertEquals(
+            listOf(AnimeEpisode(1.0, "Opening", "fallback"), initial[1], initial[2]),
+            withStreamingMetadata(initial, metadata),
+        )
+        assertEquals(initial, withStreamingMetadata(initial, emptyMap()))
+    }
+
     @Test
     fun splitsLongSeriesIntoHundredEpisodeRanges() {
         val episodes = (1..201).map { AnimeEpisode(it.toDouble(), null) }

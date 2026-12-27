@@ -237,6 +237,7 @@ internal fun InspectorContent(
 		InspectorDetail(uiText(UiText.SERVER_LANGUAGES), item.languages.sorted().joinToString(", ").ifBlank { unknown })
 		Text(uiText(UiText.SERVER_OBSERVATION_HELP), color = AniLifeColors.MutedForeground, fontSize = 11.sp)
 	}
+	ProviderHealthCard(item.provider)
 	val playbackLabel = uiText(UiText.SERVER_PLAYBACK_ACCESSIBLE)
 	val pinLabel = uiText(UiText.SERVER_PIN)
 	InspectorCard {

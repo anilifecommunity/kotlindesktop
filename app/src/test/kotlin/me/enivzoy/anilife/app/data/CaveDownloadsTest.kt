@@ -9,6 +9,7 @@ import me.enivzoy.anilife.core.model.AnimeCard
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
@@ -93,8 +94,8 @@ class CaveDownloadsTest {
 	fun realDownloadUsesCaveFolderAndIndex() = runBlocking {
 		val root = Files.createTempDirectory("cave-download-http")
 		val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+		val bytes = checkNotNull(javaClass.getResourceAsStream("/anilife-intro.mp4")).use { it.readBytes() }
 		server.createContext("/video.mp4") { exchange ->
-			val bytes = byteArrayOf(1, 2, 3, 4)
 			exchange.sendResponseHeaders(200, bytes.size.toLong())
 			exchange.responseBody.use { it.write(bytes) }
 		}
@@ -112,7 +113,7 @@ class CaveDownloadsTest {
 			val saved = LocalDownloadsStore(index).entries.value.single()
 			assertEquals(adult, saved.anime)
 			assertTrue(saved.path.startsWith(root.resolve("videos").resolve("Anime Collection")))
-			assertEquals(listOf<Byte>(1, 2, 3, 4), Files.readAllBytes(saved.path).toList())
+			assertContentEquals(bytes, Files.readAllBytes(saved.path))
 		} finally {
 			server.stop(0)
 			root.toFile().deleteRecursively()

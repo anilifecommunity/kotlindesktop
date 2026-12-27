@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.enivzoy.anilife.mpv.EndReason
 import me.enivzoy.anilife.mpv.Event
+import me.enivzoy.anilife.core.diagnostics.MpvRole
 import me.enivzoy.anilife.mpv.Mpv
 
 private val ambienceLogger = KotlinLogging.logger {}
@@ -41,7 +42,7 @@ internal interface AmbiencePlayer {
 }
 
 private class MpvAmbiencePlayer : AmbiencePlayer {
-	private val player = Mpv(initialOptions = listOf(
+	private val player = Mpv(role = MpvRole.AMBIENCE, initialOptions = listOf(
 		"vo" to "null", "video" to "no", "pause" to "yes", "volume" to "0",
 		"audio-exclusive" to "no", "terminal" to "no", "loop-file" to "no",
 	))

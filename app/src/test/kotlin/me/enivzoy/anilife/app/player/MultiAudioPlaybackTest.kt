@@ -35,6 +35,21 @@ class MultiAudioPlaybackTest {
         } finally {
             if (process.isAlive) process.destroyForcibly()
         }
+        // The first provider failed before FileLoaded. Its Hindi preference must not
+        // override an explicit English choice on the replacement stream.
+        val replacement = MpvPlaybackEngine(url = root.resolve("missing.mkv").toString(),
+            renderWidth = 160, renderHeight = 90, preferredAudioLanguage = AudioLanguage("hi"), preferredAudioIsDub = true)
+        try {
+            replacement.switchSource(video, emptyMap(), emptyList(), AudioLanguage("en"), audioIsDub = true)
+            replacement.start()
+            withTimeout(10_000) {
+                while (replacement.isLoading || replacement.positionSeconds < 0.5) delay(40)
+            }
+            assertEquals("en", replacement.audioTracks.single { it.selected }.language.code)
+        } finally {
+            replacement.close()
+        }
+
         val player = MpvPlaybackEngine(url = video, renderWidth = 160, renderHeight = 90,
             preferredAudioLanguage = AudioLanguage("hi"), preferredAudioIsDub = true)
         try {

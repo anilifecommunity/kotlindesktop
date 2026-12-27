@@ -600,13 +600,13 @@ private fun initialWindowSize(): DpSize {
     val configuration = GraphicsEnvironment.getLocalGraphicsEnvironment()
         .defaultScreenDevice
         .defaultConfiguration
-    val density = configuration.defaultTransform.scaleX.takeIf { it > 0.0 } ?: 1.0
-    val screen = Toolkit.getDefaultToolkit().screenSize
-    val workArea = usableScreenBounds(configuration)
-    val availableWidth = (workArea.width / density).coerceAtLeast(1.0)
-    val availableHeight = (workArea.height / density).coerceAtLeast(1.0)
-    val width = ((screen.width / density - 48.0).coerceIn(800.0, 1280.0)).coerceAtMost(availableWidth)
-    val height = ((screen.height / density - 96.0).coerceIn(480.0, 760.0)).coerceAtMost(availableHeight)
+    return initialWindowSize(configuration.bounds, usableScreenBounds(configuration))
+}
+
+// AWT reports both rectangles in logical coordinates, just like the saved window bounds.
+internal fun initialWindowSize(screen: Rectangle, workArea: Rectangle): DpSize {
+    val width = (screen.width - 48).coerceIn(800, 1280).coerceAtMost(workArea.width.coerceAtLeast(1))
+    val height = (screen.height - 96).coerceIn(480, 760).coerceAtMost(workArea.height.coerceAtLeast(1))
     return DpSize(width.dp, height.dp)
 }
 

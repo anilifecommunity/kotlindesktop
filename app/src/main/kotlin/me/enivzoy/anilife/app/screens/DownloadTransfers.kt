@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import me.enivzoy.anilife.app.data.DownloadEngine
+import me.enivzoy.anilife.app.data.DownloadSwitchReason
 import me.enivzoy.anilife.app.data.DownloadJob
 import me.enivzoy.anilife.app.data.DownloadPause
 import me.enivzoy.anilife.app.data.DownloadQueueManager
@@ -69,12 +70,52 @@ internal fun queueTabLabel(jobs: List<DownloadJob>): String {
 }
 
 @Composable
-internal fun runningDownloadLabel(job: DownloadJob): String = when (job.engine) {
-    DownloadEngine.TurboDL -> label("Downloading · TurboDL", "正在下载 · TurboDL")
-    DownloadEngine.Recovering -> label("Recovering · TurboDL", "正在恢复 · TurboDL")
-    DownloadEngine.Fallback -> label("Downloading · Fallback", "正在下载 · 备用引擎")
-    DownloadEngine.FFmpeg -> label("Downloading · FFmpeg", "正在下载 · FFmpeg")
-    null -> if (job.downloaded == 0L) label("Finding video source…", "正在查找视频源…") else label("Downloading", "正在下载")
+internal fun runningDownloadLabel(job: DownloadJob): String {
+    job.retryAtNanos?.let { deadline ->
+        // Only visible rows tick. No per-second writes or copies of the entire queue.
+        val remaining = androidx.compose.runtime.produceState(0L, deadline) {
+            do {
+                value = ((deadline - System.nanoTime() + 999_999_999L) / 1_000_000_000L).coerceAtLeast(0L)
+                if (value > 0) kotlinx.coroutines.delay(1_000L)
+            } while (value > 0)
+        }.value
+        val time = formatPlayerTime(remaining.toDouble())
+        return label("Rate limited · Retry in $time", "请求过多 · $time 后重试")
+    }
+    val engine = when (job.engine) {
+        DownloadEngine.TurboDL -> label("Downloading · TurboDL", "正在下载 · TurboDL")
+        DownloadEngine.Recovering -> label("Recovering · TurboDL", "正在恢复 · TurboDL")
+        DownloadEngine.Fallback -> label("Downloading · Fallback", "正在下载 · 备用引擎")
+        DownloadEngine.FFmpeg -> label("Downloading · FFmpeg", "正在下载 · FFmpeg")
+        null -> if (job.downloaded == 0L) label("Finding video source…", "正在查找视频源…") else label("Downloading", "正在下载")
+    }
+    val status = if (job.bytesPerSecond == null || job.engine == DownloadEngine.Recovering) engine
+        else engine + " · " + transferSummary(job)
+    val reason = when (job.switchReason) {
+        DownloadSwitchReason.MissingAudio -> label("missing audio", "缺少音轨")
+        DownloadSwitchReason.InvalidMedia -> label("incomplete video", "视频不完整")
+        DownloadSwitchReason.Quality -> label("resolution mismatch", "分辨率不符")
+        DownloadSwitchReason.RateLimited -> label("rate limited", "请求过多")
+        DownloadSwitchReason.Access -> label("link rejected", "链接被拒绝")
+        DownloadSwitchReason.Connection -> label("connection failed", "连接失败")
+        null -> return status
+    }
+    return if (job.engine == null) label("Switching server · $reason", "正在切换服务器 · $reason")
+        else status + label(" · Switched server ($reason)", " · 已切换服务器（$reason）")
+}
+
+@Composable
+internal fun transferSummary(job: DownloadJob): String {
+    val speed = job.bytesPerSecond ?: return ""
+    val eta = job.etaSeconds?.let { formatPlayerTime(it.toDouble()) }
+    val speedText = androidx.compose.runtime.remember(speed) { transferRateLabel(speed) }
+    return listOfNotNull(speedText, eta?.let { label("$it left", "剩余 $it") }).joinToString(" · ")
+}
+
+internal fun transferRateLabel(bytes: Long): String = when {
+    bytes >= 1_048_576 -> String.format(java.util.Locale.ROOT, "%.1f MiB/s", bytes / 1_048_576.0)
+    bytes >= 1024 -> "${bytes / 1024} KiB/s"
+    else -> "$bytes B/s"
 }
 
 @Composable
@@ -149,6 +190,7 @@ internal fun DownloadTransfers(queue: DownloadQueueManager, jobs: List<DownloadJ
                                 color = AniLifeColors.Foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val status = when {
                                 job.pauseReason != null -> downloadPauseHelp(job.pauseReason)
+                                job.retryAtNanos != null -> runningDownloadLabel(job)
                                 index != null -> label("Queued", "待下载")
                                 else -> runningDownloadLabel(job)
                             }

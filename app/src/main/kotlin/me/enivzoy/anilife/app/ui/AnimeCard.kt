@@ -40,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.scale
@@ -107,6 +109,7 @@ internal fun AnimePosterTile(
     upscaled: Boolean = false,
     onEditEntry: (() -> Unit)? = null,
     preview: Boolean = false,
+    hoverTint: Color? = null,
     overlay: (@Composable BoxScope.() -> Unit)? = null,
 ) {
     var menuAt by remember(anime.id) { mutableStateOf<IntOffset?>(null) }
@@ -114,7 +117,7 @@ internal fun AnimePosterTile(
     val hovered by interaction.collectIsHoveredAsState()
     val zoom by rememberAppFloat(if (hovered) 1.035f else 1f, useSpring = false, durationMillis = 180)
     val ring by animateColorAsState(
-        if (hovered) AniLifeColors.Ring.copy(alpha = 0.75f) else Color.Transparent,
+        if (hovered) AniLifeColors.Ring.copy(alpha = if (hoverTint == null) .75f else .58f) else Color.Transparent,
         appTween(180),
         label = "poster-ring",
     )
@@ -124,7 +127,8 @@ internal fun AnimePosterTile(
     Column(
         modifier = modifier
             .then(if (width != null) Modifier.width(width) else Modifier)
-            .clip(RoundedCornerShape(10.dp))
+            // The cover clips its own contents. Clipping the whole tile cuts off its halo.
+            .then(if (hoverTint == null) Modifier.clip(RoundedCornerShape(10.dp)) else Modifier)
             .posterContext { menuAt = it }
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .pointerHoverIcon(PointerIcon.Hand),
@@ -134,9 +138,14 @@ internal fun AnimePosterTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
+                .then(
+                    if (hoverTint != null && hoverTint.alpha > 0f && ring.alpha > 0f) {
+                        Modifier.dropShadow(shape, Shadow(radius = 8.dp, color = hoverTint.copy(alpha = ring.alpha * .8f)))
+                    } else Modifier,
+                )
                 .clip(shape)
                 .background(tint)
-                .then(if (ring.alpha > 0f) Modifier.edgeOutline(2.dp, 8.dp, ring) else Modifier),
+                .then(if (ring.alpha > 0f) Modifier.edgeOutline(if (hoverTint == null) 2.dp else 1.dp, 8.dp, ring) else Modifier),
         ) {
             // Attach a sampling layer only to the inspected poster. Keep the image in the
             // same composition slot so hovering never restarts artwork requests.

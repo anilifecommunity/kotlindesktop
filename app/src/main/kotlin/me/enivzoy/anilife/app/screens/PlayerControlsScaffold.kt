@@ -97,6 +97,7 @@ internal fun PlayerControlsScaffold(
     bottomActions: @Composable RowScope.(showLabels: Boolean) -> Unit = {},
     previews: TimelinePreview? = null,
     bufferedSeconds: Double = 0.0,
+    skipTimes: me.enivzoy.anilife.core.model.SkipTimes? = null,
     controlLayout: String = "classic",
     onScrubbing: (Boolean) -> Unit = {},
     seekSession: String? = null,
@@ -243,6 +244,7 @@ internal fun PlayerControlsScaffold(
                     },
                     previews = previews,
                     bufferedSeconds = bufferedSeconds,
+                    skipTimes = skipTimes,
                 )
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

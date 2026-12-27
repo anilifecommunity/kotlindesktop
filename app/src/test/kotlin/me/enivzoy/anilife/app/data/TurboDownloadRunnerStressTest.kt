@@ -19,7 +19,7 @@ class TurboDownloadRunnerStressTest {
     @Test
     fun downloadsThreeEpisodesConcurrently(@TempDir root: Path) = runBlocking {
         TurboDownloadEngine.ensureInitialized()
-        val payload = ByteArray(4 * 1024 * 1024) { (it % 251).toByte() }
+        val payload = transferVideo()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val executor = Executors.newCachedThreadPool()
         server.executor = executor

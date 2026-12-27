@@ -167,6 +167,9 @@ internal fun MangaScreen(
     }.focusRequester(focus).focusable()) {
         val file = local
         val selected = title
+        if (settings.expManga && !detail.isAdult && (file != null || (selected != null && enabled && chapter != null))) {
+            MangaDisplaySession()
+        }
         val reading = settings.expManga && !settings.caveIncognito && settings.discordPresenceEnabled && !detail.isAdult &&
             (file != null || (selected != null && enabled && chapter != null))
         val report: ((Double?, Int, Int) -> Unit)? = if (reading && onReading != null) {
@@ -189,7 +192,7 @@ internal fun MangaScreen(
                     MangaReader(book.title, book.pageCount, settings, update, ::back,
                         entry = entry,
                         initialPage = library?.shelf?.entries?.value?.get(entry.key)?.page ?: 0,
-                        onProgress = { page -> library?.recordPage(entry, 0, "", null, page, book.pageCount, settings) },
+                        onProgress = { page, pair -> library?.recordPage(entry, 0, "", null, page, book.pageCount, settings, pair) },
                         onVisiblePage = report?.let { send -> { page -> send(null, page, book.pageCount) } },
                         load = book::page)
                 }
@@ -485,8 +488,8 @@ private fun ChapterBrowser(
                             ?.takeIf { it.chapterId == chapter.index && it.page < total - 1 }?.page
                             ?: if (saved.read) 0 else saved.lastPageRead,
                         onVisiblePage = report?.let { send -> { page -> send(chapter.number, page, total) } },
-                        onProgress = { page ->
-                            library?.recordPage(entry, chapter.index, chapter.name, chapter.number, page, total, settings)
+                        onProgress = { page, pair ->
+                            library?.recordPage(entry, chapter.index, chapter.name, chapter.number, page, total, settings, pair)
                             val read = saved.read || page == total - 1
                             if (page != saved.lastPageRead || read != saved.read) {
                                 if (!settings.caveIncognito && session.source.value == null) {

@@ -25,12 +25,27 @@ import me.enivzoy.anilife.app.data.MangaEntry
 import me.enivzoy.anilife.app.data.MangaLayout
 import me.enivzoy.anilife.app.ui.*
 
-internal fun readerPageStep(key: Key, rtl: Boolean): Int = when (key) {
+internal class MangaDisplay {
+    var fullscreen by mutableStateOf(false)
+}
+
+internal val LocalMangaDisplay = staticCompositionLocalOf<MangaDisplay?> { null }
+
+/** Scope fullscreen to the reading session, including loading between chapters. */
+@Composable
+internal fun MangaDisplaySession() {
+    val display = LocalMangaDisplay.current ?: return
+    DisposableEffect(display) { onDispose { display.fullscreen = false } }
+}
+
+internal fun readerPageStep(key: Key, rtl: Boolean, action: MangaAction? = MangaShortcuts("").actionFor(key)): Int = when (key) {
     Key.DirectionLeft -> if (rtl) 1 else -1
     Key.DirectionRight -> if (rtl) -1 else 1
-    Key.PageDown -> 1
-    Key.PageUp -> -1
-    else -> 0
+    else -> when (action) {
+        MangaAction.NEXT -> 1
+        MangaAction.PREVIOUS -> -1
+        else -> 0
+    }
 }
 
 @Composable
@@ -41,7 +56,7 @@ internal fun MangaReader(
     update: ((AppSettings) -> AppSettings) -> Unit,
     onBack: () -> Unit,
     initialPage: Int = 0,
-    onProgress: suspend (Int) -> Unit = {},
+    onProgress: suspend (Int, Boolean) -> Unit = { _, _ -> },
     previousChapter: (() -> Unit)? = null,
     nextChapter: (() -> Unit)? = null,
     onVisiblePage: ((Int) -> Unit)? = null,
@@ -62,7 +77,8 @@ internal fun MangaReader(
             library.submit { preferences(entry, BookPreferences.from(change(effective))) }
         } else update
     MangaReaderView(title, count, effective, edit, onBack, initialPage, onProgress, previousChapter, nextChapter,
-        onVisiblePage, toggleBook, overrides != null, fallbackSource, load) {
+        onVisiblePage, toggleBook, overrides != null, fallbackSource,
+        saveShortcuts = { keys -> update { it.copy(mangaShortcutOverrides = keys) } }, load = load) {
         if (library != null && entry != null && chapterId != null && chapterId > 0) {
             ChapterBookmark(library, entry, chapterId)
         }
@@ -73,21 +89,23 @@ internal fun MangaReader(
 @Composable
 private fun MangaReaderView(
     title: String, count: Int, settings: AppSettings, update: ((AppSettings) -> AppSettings) -> Unit,
-    onBack: () -> Unit, initialPage: Int, onProgress: suspend (Int) -> Unit,
+    onBack: () -> Unit, initialPage: Int, onProgress: suspend (Int, Boolean) -> Unit,
     previousChapter: (() -> Unit)?, nextChapter: (() -> Unit)?, onVisiblePage: ((Int) -> Unit)?,
     toggleBook: (() -> Unit)?, custom: Boolean, fallbackSource: String?,
-    load: suspend (Int) -> ByteArray, bookmark: @Composable () -> Unit,
+    saveShortcuts: (String) -> Unit, load: suspend (Int) -> ByteArray, bookmark: @Composable () -> Unit,
 ) {
     require(count > 0)
     var page by remember(count, title) { mutableIntStateOf(initialPage.coerceIn(0, count - 1)) }
     var controls by remember { mutableStateOf(false) }
+    var editingKeys by remember { mutableStateOf(false) }
+    val shortcuts = remember(settings.mangaShortcutOverrides) { MangaShortcuts(settings.mangaShortcutOverrides) }
+    val display = LocalMangaDisplay.current ?: remember { MangaDisplay() }
+    fun toggleFullscreen() { display.fullscreen = !display.fullscreen }
     var progressError by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val layout = settings.mangaLayout
     val continuous = layout != MangaLayout.PAGE
     val spread = !continuous && settings.mangaDoublePage
-    val first = if (spread) page - page % 2 else page
-    val last = if (spread) minOf(first + 1, count - 1) else page
     val rtl = layout != MangaLayout.VERTICAL && settings.mangaRtl
     val scope = rememberCoroutineScope()
     val latestLoad by rememberUpdatedState(load)
@@ -96,6 +114,14 @@ private fun MangaReaderView(
         MangaPageWindow(count, scope, settings.mangaCropMargins) { latestLoad(it) }
     }
     DisposableEffect(window) { onDispose { window.close() } }
+    // Keep the candidate pair resident, even when a landscape page is displayed alone.
+    // A split affects only this pair, so jumps, backwards turns and resumes stay aligned.
+    val start = if (spread) page - page % 2 else page
+    val end = if (spread) minOf(start + 1, count - 1) else page
+    if (!continuous) LaunchedEffect(window, start, end) { window.show(start, end, false) }
+    val pair = start != end && window.aspect(start) <= 1f && window.aspect(end) <= 1f
+    val first = if (pair) start else page
+    val last = if (pair) end else page
     val list = remember(window, layout, rtl) { LazyListState(page, 0) }
     // Reading the top of a long final page does not complete the chapter.
     val visible = (!continuous || list.firstVisibleItemIndex == page) &&
@@ -107,18 +133,22 @@ private fun MangaReaderView(
     if (onVisiblePage != null && visible) {
         LaunchedEffect(window, progressPage) { onVisiblePage(progressPage + 1) }
     }
-    LaunchedEffect(window, progressPage, ready) {
+    LaunchedEffect(window, first, progressPage, ready) {
         if (ready) {
             delay(500)
-            progressError = loadState { latestProgress(progressPage) } is LoadState.Failed
+            progressError = loadState { latestProgress(progressPage, pair) } is LoadState.Failed
         }
     }
     fun jump(index: Int) {
         page = index.coerceIn(0, count - 1)
         if (continuous) list.requestScrollToItem(page)
     }
+    // A pending pair can still turn out to be two single pages. Do not skip either
+    // one or transition chapters just because the second image is slow to arrive.
+    val next = (if (visible) last else page) + 1
+    val previous = (if (visible) first else page) - 1
     fun move(delta: Int) {
-        val target = if (delta > 0) last + 1 else first - 1
+        val target = if (delta > 0) next else previous
         when {
             target < 0 -> previousChapter?.invoke()
             target >= count -> nextChapter?.invoke()
@@ -126,18 +156,33 @@ private fun MangaReaderView(
         }
     }
     fun zoom(delta: Int) = update { it.copy(mangaZoom = (it.mangaZoom + delta).coerceIn(50, 250)) }
-    LaunchedEffect(focus) { focus.requestFocus() }
+    // A clicked navigation button can become disabled at the last spread and drop
+    // keyboard focus. Return it to the reader after a page turn, never during scrolling.
+    LaunchedEffect(editingKeys, if (continuous) null else page) {
+        if (!editingKeys) focus.requestFocus()
+    }
+    if (editingKeys) MangaShortcutDialog(shortcuts, saveShortcuts) { editingKeys = false }
     Column(Modifier.fillMaxSize().background(AniLifeColors.Background)
         .onPreviewKeyEvent { event ->
-            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            val step = readerPageStep(event.key, rtl)
+            if (editingKeys || event.type != KeyEventType.KeyDown || event.isCtrlPressed ||
+                event.isAltPressed || event.isMetaPressed) return@onPreviewKeyEvent false
+            val action = shortcuts.actionFor(event.key)
+            val step = readerPageStep(event.key, rtl, action)
             when {
                 step != 0 -> move(step)
-                event.key == Key.MoveHome -> jump(0)
-                event.key == Key.MoveEnd -> jump(count - 1)
-                event.key == Key.Escape -> if (controls) controls = false else onBack()
-                event.key == Key.Equals || event.key == Key.Plus -> zoom(10)
-                event.key == Key.Minus -> zoom(-10)
+                event.key == Key.Escape -> when {
+                    controls -> controls = false
+                    display.fullscreen -> display.fullscreen = false
+                    else -> onBack()
+                }
+                action == MangaAction.FIRST -> jump(0)
+                action == MangaAction.LAST -> jump(count - 1)
+                action == MangaAction.ZOOM_IN -> zoom(10)
+                action == MangaAction.ZOOM_OUT -> zoom(-10)
+                action == MangaAction.PREVIOUS_CHAPTER -> previousChapter?.invoke()
+                action == MangaAction.NEXT_CHAPTER -> nextChapter?.invoke()
+                action == MangaAction.CONTROLS -> controls = !controls
+                action == MangaAction.FULLSCREEN -> toggleFullscreen()
                 else -> return@onPreviewKeyEvent false
             }
             true
@@ -155,6 +200,9 @@ private fun MangaReaderView(
                     uiText(UiText.MANGA_NEXT_CHAPTER), enabled = nextChapter != null)
             }
             SpotifyShortcut(reader = true)
+            GlassIconButton(::toggleFullscreen,
+                if (display.fullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                if (display.fullscreen) shelfText("Exit fullscreen", "退出全屏") else shelfText("Fullscreen", "全屏"))
             GlassIconButton({ controls = !controls }, Icons.Rounded.Tune, uiText(UiText.MANGA_CONTROLS), selected = controls)
         }
         if (controls) {
@@ -192,8 +240,12 @@ private fun MangaReaderView(
                 GlassIconButton({ zoom(-10) }, Icons.Rounded.Remove, uiText(UiText.MANGA_ZOOM_OUT), enabled = settings.mangaZoom > 50)
                 GlassButton(onClick = { update { it.copy(mangaZoom = 100) } }, compact = true) { Text("${settings.mangaZoom}%") }
                 GlassIconButton({ zoom(10) }, Icons.Rounded.Add, uiText(UiText.MANGA_ZOOM_IN), enabled = settings.mangaZoom < 250)
+                GlassButton({ editingKeys = true }, compact = true, leadingIcon = Icons.Rounded.Keyboard) {
+                    Text(shelfText("Shortcuts", "快捷键"))
+                }
             }
-            Text(uiText(if (continuous) UiText.MANGA_SCROLL_KEYS else UiText.MANGA_KEYS), color = AniLifeColors.MutedForeground, fontSize = 12.sp,
+            Text(shortcuts.hint(continuous),
+                color = AniLifeColors.MutedForeground, fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))
         }
         val pageLabel = uiText(UiText.MANGA_PAGE, page + 1, count)
@@ -205,14 +257,14 @@ private fun MangaReaderView(
                     MangaStrip(window, list, count, settings, onPage = { page = it }, onNext = nextChapter)
                 }
             } else {
-                SingleMangaPage(window, first, count, settings)
+                SingleMangaPage(window, first, count, settings, pair)
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val left = if (rtl) 1 else -1
-            val canNext = last < count - 1 || nextChapter != null
-            val canPrevious = first > 0 || previousChapter != null
+            val canNext = next < count || nextChapter != null
+            val canPrevious = previous >= 0 || previousChapter != null
             GlassIconButton({ move(left) }, Icons.Rounded.ChevronLeft, uiText(if (rtl) UiText.NEXT else UiText.PREVIOUS),
                 enabled = if (rtl) canNext else canPrevious)
             if (count > 1) {

@@ -129,6 +129,7 @@ internal fun DetailScreen(
     var aniListActionPending by remember(id) { mutableStateOf(false) }
     var showEntryEditor by remember(id) { mutableStateOf(false) }
     var isLoadingRecap by remember(id) { mutableStateOf(false) }
+    var recapStage by remember(id) { mutableStateOf("") }
     var recapVideos by remember(id) { mutableStateOf(emptyList<RecapVideo>()) }
     var showRecapSelector by remember(id) { mutableStateOf(false) }
     var recapError by remember(id) { mutableStateOf<String?>(null) }
@@ -156,14 +157,19 @@ internal fun DetailScreen(
         recapVideos = emptyList()
         recapError = null
         recapSearchFailed = false
+        recapStage = "Checking yt-dlp…"
         isLoadingRecap = true
         recapJob = scope.launch {
             try {
                 val executable = me.enivzoy.anilife.app.data.SillyMode.recapYtDlp()
-                recapVideos = RecapFinder.find(title, executable)
+                if (generation != recapGeneration) return@launch
+                recapStage = "Searching YouTube for full-season recaps…"
+                val results = RecapFinder.find(title, executable)
+                if (generation == recapGeneration) recapVideos = results
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                if (generation != recapGeneration) return@launch
                 recapSearchFailed = true
                 recapError = "Could not search for recaps. Check your connection or update yt-dlp."
             } finally {
@@ -177,6 +183,7 @@ internal fun DetailScreen(
         val generation = recapGeneration
         recapJob?.cancel()
         recapError = null
+        recapStage = "Updating yt-dlp…"
         isLoadingRecap = true
         recapJob = scope.launch {
             try {
@@ -221,6 +228,7 @@ internal fun DetailScreen(
             }
             is LoadState.Ready -> {
                 val card = remember(current.value) { current.value.toCard() }
+                RecordRecentAnime(card, settings, caveMode)
                 val remoteEntry = remember(trackingEntries, card) { trackingEntries.firstOrNull { it.matches(card) } }
                 DetailContent(
                     detail = current.value,
@@ -354,6 +362,7 @@ internal fun DetailScreen(
             page = recapPage,
             exhausted = recapExhausted,
             loading = isLoadingRecap,
+            loadingText = recapStage,
             error = recapError,
             searchFailed = recapSearchFailed,
             mashupStatus = mashupStatus,
@@ -386,12 +395,14 @@ internal fun DetailScreen(
                 }
                 recapGeneration++
                 val generation = recapGeneration
+                recapStage = "Opening recap…"
                 isLoadingRecap = true
                 recapError = null
                 recapJob = scope.launch {
                     try {
                         val executable = me.enivzoy.anilife.app.data.SillyMode.recapYtDlp()
                         val stream = RecapFinder.resolveStream(video.id, executable)
+                        if (generation != recapGeneration) return@launch
                         if (stream == null) {
                             recapError = "Couldn't play that recap. Try another video."
                         } else {
@@ -401,7 +412,7 @@ internal fun DetailScreen(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (failure: Exception) {
-                        recapError = "Couldn't play that recap. Try another video or update yt-dlp."
+                        if (generation == recapGeneration) recapError = "Couldn't play that recap. Try another video or update yt-dlp."
                     } finally {
                         if (generation == recapGeneration) isLoadingRecap = false
                     }
@@ -509,12 +520,28 @@ internal fun DetailScreen(
         val downloaded = remember(localEpisodes, d.id, d.title, caveMode) {
             localEpisodes.asSequence()
                 .filter { it.anime.id == d.id || (!caveMode && MediaAutoDetector.matchScore(d.title, it.anime) >= 0.55) }
-                .map { it.episode.toInt() }
-                .toSet()
+                .filter { it.episode % 1.0 == 0.0 }
+                .groupBy({ it.audio.equals("dub", ignoreCase = true) }, { it.episode.toInt() })
+                .mapValues { it.value.toSet() }
+        }
+        val malId = d.malId
+        val watchedThrough = remember(trackingEntries, d, caveMode) {
+            val card = d.toCard()
+            if (caveMode) 0 else trackingEntries.firstOrNull { it.matches(card) }?.progress ?: 0
+        }
+        val servers = currentServerPriority()
+        val serverOptions = remember(servers) {
+            listOf("Auto") + servers.filter { it.enabled && it.provider.isNotBlank() && it.server.isNotBlank() }
+                .map { me.enivzoy.anilife.app.data.downloadServerLabel(it.provider, it.server) }.distinct()
         }
         DownloadConfigDialog(
             detail = d,
-            downloadedEpisodeNumbers = downloaded,
+            downloadedEpisodeNumbers = downloaded[false].orEmpty(),
+            downloadedDubs = downloaded[true].orEmpty(),
+            watchedThrough = watchedThrough,
+            serverOptions = serverOptions,
+            loadFillers = if (caveMode || settings?.offlineMode == true || malId == null || malId <= 0) null
+                else { through -> providers.downloadFillers(malId, through) },
             defaultStartEpisode = 1,
             defaultSaveDirectory = settings?.downloadDirectory ?: DirectMediaDownloader.defaultDownloadDirectory().toString(),
             displayedSaveDirectory = if (caveMode) java.nio.file.Path.of(settings?.downloadDirectory ?: DirectMediaDownloader.defaultDownloadDirectory().toString()).resolve("Anime Collection").toString() else settings?.downloadDirectory ?: DirectMediaDownloader.defaultDownloadDirectory().toString(),
@@ -539,6 +566,8 @@ internal fun DetailScreen(
                                 Resolution.P360 -> 360
                             },
                             server = config.firstChoiceServer,
+                            switchServers = config.switchServers,
+                            strictResolution = config.strictResolution,
                         )
                         selectedEpisodes.forEach { episode ->
                             val resolve: suspend (me.enivzoy.anilife.app.data.DownloadSourceExclusions) -> AnimeVideoSource? = { exclusions ->
@@ -549,7 +578,9 @@ internal fun DetailScreen(
                                     episode.toDouble(),
                                     dub,
                                     downloadExclusions = exclusions,
+                                    earlyMatch = target::matchesDownloadPreference,
                                     adult = caveMode || me.enivzoy.anilife.app.data.adultProviderLookup(d.isAdult, d.genres),
+                                    preferAdultProviders = caveMode || d.isAdult,
                                     mode = me.enivzoy.anilife.app.data.ProviderSelectionMode.DOWNLOAD,
                                     language = me.enivzoy.anilife.app.data.SeriesAudioPreferenceStoreInstance.get(d.id)
                                         ?: settings?.preferredAudioLanguage,
@@ -561,6 +592,9 @@ internal fun DetailScreen(
                                 requireNotNull(caveDownloads).enqueue(
                                     anime = d.toCard(), episode = episode.toDouble(), audio = config.audio.name.lowercase(),
                                     normalDownloadRoot = downloadRoot, maxHeight = target.resolution, resolve = resolve,
+                                    preferredServer = target.server,
+                                    switchServers = target.switchServers,
+                                    strictResolution = target.strictResolution,
                                     batchSize = selectedEpisodes.size,
                                 )
                             } else {
@@ -569,6 +603,8 @@ internal fun DetailScreen(
                                     downloadRoot = downloadRoot, anime = d.toCard(), maxHeight = target.resolution,
                                     preferredServer = target.server,
                                     audioLanguage = me.enivzoy.anilife.app.data.SeriesAudioPreferenceStoreInstance.get(d.id) ?: settings?.preferredAudioLanguage,
+                                    switchServers = target.switchServers,
+                                    strictResolution = target.strictResolution,
                                     batchSize = selectedEpisodes.size, resolve = resolve,
                                 )
                             }

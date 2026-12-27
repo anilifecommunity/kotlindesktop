@@ -174,9 +174,14 @@ internal fun PaletteContent(
         val shown = nearby.mapNotNull { (it.screen as? Screen.Detail)?.id }.toSet()
         results.filterNot { it.id in shown }
     }
-    var selected by remember(trimmed, attempt, pages) { mutableIntStateOf(-1) }
+    // Local and manga matches can arrive above a highlighted anime while the field has focus.
+    val targets = remember(pages, uniqueResults) {
+        pages.map { it.screen } + uniqueResults.map { Screen.Detail(it.id) }
+    }
+    var selection by remember(trimmed, attempt) { mutableStateOf<Screen?>(null) }
+    fun selectedIndex() = targets.indexOfFirst { it == selection }
     val focus = remember { FocusRequester() }
-    val count = pages.size + uniqueResults.size
+    val count = targets.size
 
     LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(trimmed, attempt) {
@@ -222,9 +227,10 @@ internal fun PaletteContent(
                         if (event.type != KeyEventType.KeyDown || count == 0 ||
                             event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed
                         ) return@onPreviewKeyEvent false
+                        val selected = selectedIndex()
                         when (event.key) {
-                            Key.DirectionDown -> selected = (selected + 1) % count
-                            Key.DirectionUp -> selected = if (selected <= 0) count - 1 else selected - 1
+                            Key.DirectionDown -> selection = targets[(selected + 1) % count]
+                            Key.DirectionUp -> selection = targets[if (selected <= 0) count - 1 else selected - 1]
                             Key.Enter, Key.NumPadEnter -> {
                                 val index = selected.coerceAtLeast(0)
                                 if (index < pages.size) onNavigate(pages[index].screen)
@@ -239,7 +245,7 @@ internal fun PaletteContent(
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(AniLifeColors.Border))
         PaletteBody(searchingTitles, caveMode, uniqueResults, searching || mangaPending, failed, onOpenAnime, onNavigate,
-            selected = selected, onRetry = { attempt++; focus.requestFocus() }, pages = pages)
+            selected = selectedIndex(), onRetry = { attempt++; focus.requestFocus() }, pages = pages)
     }
 }
 
@@ -265,11 +271,12 @@ internal fun PaletteBody(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp),
         )
-        if (pages.isEmpty() && results.isEmpty()) {
+        val empty = pages.isEmpty() && results.isEmpty()
+        if (empty || failed) {
             val message = when {
                 !searchingTitles -> UiText.PALETTE_NO_PAGE
-                searching -> UiText.PALETTE_SEARCHING
                 failed -> UiText.PALETTE_FAILED
+                searching -> UiText.PALETTE_SEARCHING
                 else -> UiText.PALETTE_EMPTY
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -277,7 +284,7 @@ internal fun PaletteBody(
                     modifier = Modifier.weight(1f).padding(vertical = 12.dp))
                 if (failed) TextButton(onClick = onRetry) { Text(uiText(UiText.ERROR_TRY_AGAIN)) }
             }
-            return@Column
+            if (empty) return@Column
         }
 
         val listState = rememberLazyListState()

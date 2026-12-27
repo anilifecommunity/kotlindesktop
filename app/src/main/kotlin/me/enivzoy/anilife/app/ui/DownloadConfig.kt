@@ -18,5 +18,5 @@ data class DownloadConfig(
     val saveDirectory: String,
     val firstChoiceServer: String = "Auto",
     val switchServers: Boolean = false,
-    val skipFiller: Boolean = false,
+    val strictResolution: Boolean = false,
 )

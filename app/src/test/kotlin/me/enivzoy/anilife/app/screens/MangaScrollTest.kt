@@ -68,7 +68,7 @@ class MangaScrollTest {
         var advances = 0
         setContent {
             AniLifeTheme(settings) {
-                MangaReader("Chapter 1", 2, settings, {}, {}, onProgress = { progress.add(it) },
+                MangaReader("Chapter 1", 2, settings, {}, {}, onProgress = { page, _ -> progress.add(page) },
                     nextChapter = { advances++ }, onVisiblePage = { visible.add(it) }, load = { reads.add(it); bytes })
             }
         }

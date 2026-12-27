@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -78,6 +79,10 @@ import java.io.File
 
 private val DialogShape = RoundedCornerShape(16.dp)
 
+// Filter the user's selection without destroying it when audio or filler preferences change.
+internal fun selectedForDownload(requested: Set<Int>, downloaded: Set<Int>, skipped: Set<Int>) =
+    requested.filterTo(mutableSetOf()) { it !in downloaded && it !in skipped }
+
 @Composable
 fun DownloadConfigDialog(
     detail: AnimeDetail,
@@ -89,6 +94,9 @@ fun DownloadConfigDialog(
     serverOptions: List<String> = listOf("Auto"),
     displayedSaveDirectory: String = defaultSaveDirectory,
     unknownEpisodeFallback: Int = 0,
+    downloadedDubs: Set<Int> = downloadedEpisodeNumbers,
+    watchedThrough: Int = 0,
+    loadFillers: (suspend (Int) -> Set<Int>)? = null,
 ) {
     val totalEpisodes = detail.episodes?.takeIf { it > 0 } ?: unknownEpisodeFallback
     val episodes = remember(detail.id, totalEpisodes) { (1..totalEpisodes).toList() }
@@ -97,22 +105,32 @@ fun DownloadConfigDialog(
 
     var selectedAudio by remember { mutableStateOf(AudioType.Sub) }
     var selectedResolution by remember { mutableStateOf(Resolution.Auto) }
-    var firstChoiceServer by remember { mutableStateOf(serverOptions.firstOrNull() ?: "Auto") }
+    var preferredServer by remember { mutableStateOf(serverOptions.firstOrNull() ?: "Auto") }
+    val firstChoiceServer = preferredServer.takeIf { it in serverOptions } ?: "Auto"
     var switchServers by remember { mutableStateOf(false) }
-    var skipFiller by remember { mutableStateOf(false) }
+    var requireExact by remember { mutableStateOf(false) }
+    val strict = requireExact && selectedResolution != Resolution.Auto
+    val downloaded = if (selectedAudio == AudioType.Dub) downloadedDubs else downloadedEpisodeNumbers
+    var skipFiller by remember(detail.id, loadFillers != null) { mutableStateOf(false) }
+    var filler by remember(detail.id, totalEpisodes, skipFiller) { mutableStateOf<Set<Int>?>(null) }
+    LaunchedEffect(detail.id, totalEpisodes, skipFiller) {
+        if (skipFiller) filler = loadFillers?.invoke(totalEpisodes).orEmpty()
+    }
+    val loadingFillers = skipFiller && filler == null
+    val skipped = filler.orEmpty()
     var activeRange by remember(detail.id, totalEpisodes) { mutableIntStateOf(0) }
-    val selectedEpisodes = remember(detail.id, totalEpisodes) {
+    val requested = remember(detail.id, totalEpisodes) {
         mutableStateSetOf<Int>().apply {
-            addAll(episodes.filter { it >= startEpisode && it !in downloadedEpisodeNumbers })
+            addAll(episodes.filter { it >= startEpisode })
         }
     }
-    LaunchedEffect(downloadedEpisodeNumbers) {
-        selectedEpisodes.removeAll(downloadedEpisodeNumbers)
+    val selectedEpisodes by remember(requested, downloaded, skipped) {
+        derivedStateOf { selectedForDownload(requested, downloaded, skipped) }
     }
 
     val selectedCount = selectedEpisodes.size
-    val selectedPerRange = remember(detail.id, ranges) {
-        ranges.map { range -> derivedStateOf { range.count { it in selectedEpisodes } } }
+    val selectedPerRange = remember(selectedEpisodes, ranges) {
+        ranges.map { range -> range.count { it in selectedEpisodes } }
     }
     val selectedSizeText = remember(selectedCount, selectedResolution) {
         val megabytes = selectedCount * (330 * selectedResolution.factor).toInt()
@@ -125,11 +143,11 @@ fun DownloadConfigDialog(
         value = withContext(Dispatchers.IO) { totalBytes(defaultSaveDirectory) }
     }
 
-    fun availableIn(range: List<Int>) = range.filter { it !in downloadedEpisodeNumbers }
+    fun availableIn(range: List<Int>) = range.filter { it !in downloaded && it !in skipped }
 
     fun selectFrom(start: Int) {
-        selectedEpisodes.clear()
-        selectedEpisodes.addAll(episodes.filter { it >= start && it !in downloadedEpisodeNumbers })
+        requested.clear()
+        requested.addAll(episodes.filter { it >= start })
     }
 
     Dialog(
@@ -169,13 +187,17 @@ fun DownloadConfigDialog(
                     ServerRow(
                         selected = firstChoiceServer,
                         options = serverOptions,
-                        onSelect = { firstChoiceServer = it },
+                        onSelect = { preferredServer = it },
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SectionLabel(uiText(UiText.DOWNLOAD_CONFIG_QUALITY))
                         Text(
-                            uiText(UiText.DOWNLOAD_CONFIG_QUALITY_HELP),
+                            uiText(when {
+                                strict -> UiText.DOWNLOAD_CONFIG_EXACT_ONLY
+                                selectedResolution == Resolution.Auto -> UiText.DOWNLOAD_CONFIG_BEST_HELP
+                                else -> UiText.DOWNLOAD_CONFIG_QUALITY_HELP
+                            }),
                             color = AniLifeColors.MutedForeground,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
@@ -191,18 +213,33 @@ fun DownloadConfigDialog(
                         }
                     }
 
-                    ToggleRow(
-                        title = uiText(UiText.DOWNLOAD_CONFIG_SWITCH),
-                        subtitle = uiText(UiText.DOWNLOAD_CONFIG_SWITCH_HELP),
-                        checked = switchServers,
-                        onCheckedChange = { switchServers = it },
-                    )
+                    if (selectedResolution != Resolution.Auto) {
+                        ToggleRow(
+                            title = uiText(UiText.DOWNLOAD_CONFIG_EXACT, selectedResolution.label),
+                            subtitle = uiText(UiText.DOWNLOAD_CONFIG_EXACT_HELP),
+                            checked = requireExact,
+                            onCheckedChange = { requireExact = it },
+                        )
+                    }
+                    if (!strict) {
+                        val limit = if (selectedResolution == Resolution.Auto) "1080p" else selectedResolution.label
+                        ToggleRow(
+                            title = uiText(UiText.DOWNLOAD_CONFIG_SWITCH),
+                            subtitle = uiText(UiText.DOWNLOAD_CONFIG_SWITCH_HELP, limit),
+                            checked = switchServers,
+                            onCheckedChange = { switchServers = it },
+                        )
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SectionLabel(uiText(UiText.PLAYER_EPISODES))
-                        ToggleRow(
+                        if (loadFillers != null && totalEpisodes > 0) ToggleRow(
                             title = uiText(UiText.DOWNLOAD_CONFIG_SKIP_FILLER),
-                            subtitle = uiText(if (skipFiller) UiText.DOWNLOAD_CONFIG_FILLER_ON else UiText.DOWNLOAD_CONFIG_FILLER_OFF),
+                            subtitle = when {
+                                loadingFillers -> uiText(UiText.DOWNLOAD_CONFIG_FILLER_LOADING)
+                                !skipFiller -> uiText(UiText.DOWNLOAD_CONFIG_FILLER_OFF)
+                                else -> uiText(UiText.DOWNLOAD_CONFIG_FILLER_ON, skipped.size)
+                            },
                             checked = skipFiller,
                             onCheckedChange = { skipFiller = it },
                         )
@@ -218,7 +255,7 @@ fun DownloadConfigDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 ranges.forEachIndexed { index, range ->
-                                    val count by selectedPerRange[index]
+                                    val count = selectedPerRange[index]
                                     val label = "${range.first()}-${range.last()}" + if (count > 0) " ($count)" else ""
                                     RangeChip(label, active = activeRange == index) { activeRange = index }
                                 }
@@ -233,24 +270,27 @@ fun DownloadConfigDialog(
                                     label = uiText(if (allActiveSelected) UiText.DOWNLOAD_CONFIG_CLEAR_RANGE else UiText.DOWNLOAD_CONFIG_SELECT_RANGE, activeReady.size),
                                     onClick = {
                                         if (allActiveSelected) {
-                                            selectedEpisodes.removeAll(activeReady)
+                                            requested.removeAll(activeReady)
                                         } else {
-                                            selectedEpisodes.addAll(activeReady)
+                                            requested.addAll(activeReady)
                                         }
                                     },
                                 )
-                                QuickAction(uiText(UiText.DOWNLOAD_CONFIG_UNWATCHED)) { selectFrom(startEpisode) }
+                                if (watchedThrough > 0) QuickAction(uiText(UiText.DOWNLOAD_CONFIG_UNWATCHED)) {
+                                    selectFrom(watchedThrough.coerceAtMost(totalEpisodes) + 1)
+                                }
                                 QuickAction(uiText(UiText.DOWNLOAD_CONFIG_FROM, startEpisode)) { selectFrom(startEpisode) }
-                                QuickAction(uiText(UiText.DOWNLOAD_CONFIG_CLEAR_ALL)) { selectedEpisodes.clear() }
+                                QuickAction(uiText(UiText.DOWNLOAD_CONFIG_CLEAR_ALL)) { requested.clear() }
                             }
 
                             EpisodeGrid(
-                                episodes = episodes,
-                                downloaded = downloadedEpisodeNumbers,
+                                episodes = active,
+                                downloaded = downloaded,
+                                skipped = skipped,
                                 selected = selectedEpisodes,
                                 onToggle = { episode ->
-                                    if (episode in selectedEpisodes) selectedEpisodes.remove(episode)
-                                    else selectedEpisodes.add(episode)
+                                    if (episode in selectedEpisodes) requested.remove(episode)
+                                    else requested.add(episode)
                                 },
                             )
 
@@ -288,7 +328,7 @@ fun DownloadConfigDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        if (episodes.isNotEmpty() && episodes.all { it in downloadedEpisodeNumbers }) {
+                        if (episodes.isNotEmpty() && episodes.all { it in downloaded }) {
                             Text(uiText(UiText.DOWNLOAD_CONFIG_ALL_DOWNLOADED), color = AniLifeColors.MutedForeground, fontSize = 12.sp)
                         }
                     }
@@ -298,7 +338,7 @@ fun DownloadConfigDialog(
 
                 Footer(
                     selectedCount = selectedCount,
-                    enabled = selectedCount > 0,
+                    enabled = selectedCount > 0 && !loadingFillers,
                     onCancel = onDismiss,
                     onConfirm = {
                         onConfirm(
@@ -309,8 +349,8 @@ fun DownloadConfigDialog(
                                 episodeNumbers = selectedEpisodes.sorted(),
                                 saveDirectory = defaultSaveDirectory,
                                 firstChoiceServer = firstChoiceServer,
-                                switchServers = switchServers,
-                                skipFiller = skipFiller,
+                                switchServers = switchServers || strict,
+                                strictResolution = strict,
                             ),
                         )
                     },
@@ -500,9 +540,11 @@ internal fun EpisodeGrid(
     episodes: List<Int>,
     downloaded: Set<Int>,
     selected: Set<Int>,
+    skipped: Set<Int> = emptySet(),
     onToggle: (Int) -> Unit,
 ) {
     val gridState = rememberLazyGridState()
+    LaunchedEffect(episodes.firstOrNull()) { gridState.scrollToItem(0) }
     Box(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 56.dp),
@@ -512,27 +554,26 @@ internal fun EpisodeGrid(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(episodes, key = { it }) { episode ->
-                val isDownloaded = episode in downloaded
-                val isSelected by remember(episode, selected) {
-                    derivedStateOf { episode in selected }
-                }
+                val disabled = episode in downloaded || episode in skipped
+                val isSelected = episode in selected
                 Box(
                     Modifier.aspectRatio(1.6f)
                         .clip(RoundedCornerShape(6.dp))
                         .background(
                             when {
-                                isDownloaded -> AniLifeColors.CardHover.copy(alpha = 0.5f)
+                                disabled -> AniLifeColors.CardHover.copy(alpha = 0.5f)
                                 isSelected -> AniLifeColors.Primary
                                 else -> AniLifeColors.Secondary
                             },
                         )
-                        .then(if (isDownloaded) Modifier else Modifier.clickable { onToggle(episode) }),
+                        .then(if (disabled) Modifier else Modifier.clickable { onToggle(episode) }),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         episode.toString(),
+                        textDecoration = if (episode in skipped) TextDecoration.LineThrough else TextDecoration.None,
                         color = when {
-                            isDownloaded -> AniLifeColors.MutedForeground.copy(alpha = 0.5f)
+                            disabled -> AniLifeColors.MutedForeground.copy(alpha = 0.5f)
                             isSelected -> AniLifeColors.PrimaryForeground
                             else -> AniLifeColors.Foreground
                         },

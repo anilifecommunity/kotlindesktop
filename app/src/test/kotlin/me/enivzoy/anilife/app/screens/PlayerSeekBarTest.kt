@@ -16,6 +16,28 @@ import me.enivzoy.anilife.app.data.AppSettings
 
 @OptIn(ExperimentalComposeUiApi::class)
 class PlayerSeekBarTest {
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test
+    fun pausingDuringPreloadAllowsOneCompletedRetry() = androidx.compose.ui.test.runDesktopComposeUiTest(320, 180) {
+        val due = mutableStateOf(true)
+        val calls = mutableListOf<Double>()
+        setContent {
+            NextEpisodePreloadEffect(due.value, 2.0, "current") { episode ->
+                calls += episode
+                if (calls.size == 1) kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        mainClock.advanceTimeBy(1_000)
+        runOnIdle { assertEquals(listOf(2.0), calls) }
+        repeat(2) {
+            runOnIdle { due.value = false }
+            waitForIdle()
+            runOnIdle { due.value = true }
+            mainClock.advanceTimeBy(1_000)
+            runOnIdle { assertEquals(listOf(2.0, 2.0), calls) }
+        }
+    }
+
     @Test
     fun theWholeBarSeeksBeyondTheBufferAndCommitsOnlyOnRelease() {
         val seeks = mutableListOf<Double>()

@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.IOException
+import java.lang.module.ModuleFinder
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -35,6 +36,20 @@ internal data class IndexAsset(val name: String, val url: String)
 internal enum class ProviderAccess { ENABLED, DISABLED, UNAVAILABLE }
 
 internal fun isIndexStatusOk(body: String): Boolean = body.trim() == "OK"
+
+// The packaged image includes jdk.compiler. The separate setup JRE may have
+// java.compiler (the API) without jdk.compiler (the source-file launcher).
+internal fun extensionJavaLauncher(
+    installDir: File?,
+    currentHome: File,
+    javaName: String,
+    currentHasCompiler: Boolean,
+): File? {
+    val bundled = installDir?.resolve("runtime/bin/$javaName")
+    val current = currentHome.resolve("bin/$javaName")
+    if (bundled != null && bundled != current && bundled.isFile) return bundled
+    return current.takeIf { currentHasCompiler && it.isFile }
+}
 
 // Both paths read the same file on main. Only a transport failure permits another
 // attempt. A response other than OK is authoritative, including an empty file.
@@ -72,7 +87,7 @@ internal fun parseIndexAssets(body: String): List<IndexAsset> {
  * Fails closed: until check.status answers exactly OK, nothing loads.
  */
 object ExtensionIndexer {
-    private const val STATUS_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/check.status"
+    internal const val STATUS_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/check.status"
     private const val STATUS_API_URL = "https://api.github.com/repos/Enivzoy/extindex/contents/check.status?ref=main"
     private const val SCRIPT_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/run.java"
     private const val INDEX_URL = "https://api.github.com/repos/Enivzoy/extindex/contents/data"
@@ -88,6 +103,7 @@ object ExtensionIndexer {
             .followRedirects(HttpClient.Redirect.NORMAL)
             .build()
     }
+    internal val connectionProbeClient: HttpClient get() = http.value
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycle = Any()
     private var scriptProcess: Process? = null
@@ -203,7 +219,9 @@ object ExtensionIndexer {
                         else "Provider system disabled by check.status; skipping extension sync")
                     return@runInterruptible
                 }
-                attempt("Extension bootstrap script failed") { installScript() }
+                if (attempt("Extension bootstrap script failed") { installScript() } == null) {
+                    RuntimeDiagnostics.extensionFailed()
+                }
                 attempt("Extension index sync failed") { downloadProviders() }
             }
         } finally {
@@ -218,6 +236,9 @@ object ExtensionIndexer {
     }
 
     private fun installScript() {
+        val executable = checkNotNull(installedJava()) {
+            "Extension script needs a Java launcher with jdk.compiler"
+        }
         val directory = portableUserDataDirectory()
         Files.createDirectories(directory.toPath())
         val script = directory.toPath().resolve("run.java")
@@ -230,15 +251,10 @@ object ExtensionIndexer {
         } finally {
             Files.deleteIfExists(temporary)
         }
-        runScript(script)
+        runScript(script, executable)
     }
 
-    private fun runScript(script: Path) {
-        val executable = installedJava()
-        if (executable == null) {
-            ProviderLog.warn("Extension script skipped: no Java 21 runtime found")
-            return
-        }
+    private fun runScript(script: Path, executable: File) {
         val classpath = System.getProperty("java.class.path").orEmpty()
         val log = portableUserDataDirectory().toPath().resolve("extension-script.log")
         val command = buildList {
@@ -259,12 +275,9 @@ object ExtensionIndexer {
             builder.start().also { scriptProcess = it }
         }
         try {
-            if (!process.waitFor(SCRIPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                ProviderLog.warn("Extension script timed out")
-            } else if (process.exitValue() != 0) {
-                checkRunning()
-                ProviderLog.warn("Extension script exited with ${process.exitValue()}")
-            }
+            check(process.waitFor(SCRIPT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) { "Extension script timed out" }
+            checkRunning()
+            check(process.exitValue() == 0) { "Extension script exited with ${process.exitValue()}" }
         } finally {
             if (process.isAlive) process.destroyForcibly()
             synchronized(lifecycle) { if (scriptProcess === process) scriptProcess = null }
@@ -276,10 +289,12 @@ object ExtensionIndexer {
             ?: System.getProperty("jpackage.app-path")?.takeIf(String::isNotBlank)?.let {
                 File(it).parentFile.absolutePath
             }
-        val bundled = install?.let { File(it, "runtime/bin/${javaName()}") }?.takeIf(File::isFile)
-        if (bundled != null) return bundled
-        val current = File(System.getProperty("java.home"), "bin/${javaName()}")
-        return current.takeIf(File::isFile)
+        return extensionJavaLauncher(
+            install?.let(::File),
+            File(System.getProperty("java.home")),
+            javaName(),
+            ModuleFinder.ofSystem().find("jdk.compiler").isPresent,
+        )
     }
 
     private fun javaName(): String =

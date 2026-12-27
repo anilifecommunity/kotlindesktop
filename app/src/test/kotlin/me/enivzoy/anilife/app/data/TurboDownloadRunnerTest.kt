@@ -40,6 +40,33 @@ class TurboDownloadRunnerTest {
     }
 
     @Test
+    fun resumeCleanupOnlyRemovesThisTransfersOrphanMarker(@TempDir root: Path) {
+        val runner = TurboDownloadRunner()
+        val partial = root.resolve("episode.mkv.part.ts").toFile()
+        val marker = root.resolve("episode.mkv.part.ts.source").toFile()
+        val identity = java.util.UUID.randomUUID().toString()
+        val other = java.util.UUID.randomUUID().toString()
+        assertFailsWith<SourceException> {
+            runner.withResume(partial, identity) { throw SourceException(SourceFailure.MissingAudio) }
+        }
+        assertFalse(marker.exists())
+        runner.withResume(partial, identity) { marker.writeText(other) }
+        assertEquals(other, marker.readText())
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            runner.withResume(partial, identity) {
+                partial.writeText("resumable")
+                throw kotlinx.coroutines.CancellationException()
+            }
+        }
+        assertEquals(identity, marker.readText())
+        runner.withResume(partial, identity) {
+            assertEquals("resumable", partial.readText())
+            Files.move(partial.toPath(), root.resolve("episode.mkv"))
+        }
+        assertFalse(marker.exists())
+    }
+
+    @Test
     fun aSuccessfulHttpErrorPageNeverReplacesAPreviouslySavedEpisode(@TempDir root: Path) = runBlocking {
         val payload = "\uFEFF  <!DOCTYPE html><html>Temporarily unavailable</html>".padEnd(4096).toByteArray()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -82,7 +109,7 @@ class TurboDownloadRunnerTest {
 
     @Test
     fun downloadsDirectFileAndPreservesHeaders() = runBlocking {
-        val payload = ByteArray(512 * 1024) { (it % 251).toByte() }
+        val payload = transferVideo(frames = 2)
         val seen = mutableListOf<String>()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val executor = Executors.newCachedThreadPool()

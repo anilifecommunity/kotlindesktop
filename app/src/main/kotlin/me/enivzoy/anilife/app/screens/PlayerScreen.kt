@@ -66,6 +66,7 @@ import me.enivzoy.anilife.app.data.ContinueStoreInstance
 import me.enivzoy.anilife.app.data.HolidaySchedule
 import me.enivzoy.anilife.app.data.AnimeEpisode
 import me.enivzoy.anilife.app.data.AnimeVideoSource
+import me.enivzoy.anilife.app.data.playbackBackups
 import me.enivzoy.anilife.app.data.isLikelyPlayableStream
 import me.enivzoy.anilife.app.data.AnimeSubtitleSource
 import me.enivzoy.anilife.app.data.AppSettings
@@ -77,6 +78,7 @@ import me.enivzoy.anilife.app.data.AniListSync
 import me.enivzoy.anilife.app.data.MyAnimeListSync
 import me.enivzoy.anilife.app.player.MpvPlaybackEngine
 import me.enivzoy.anilife.app.player.TimelinePreview
+import me.enivzoy.anilife.app.player.PlaybackProbe
 import me.enivzoy.anilife.app.player.canProbeTimeline
 import me.enivzoy.anilife.app.player.VideoCanvas
 import me.enivzoy.anilife.app.player.PlayerAudioChoice
@@ -140,7 +142,7 @@ fun PlayerScreen(
     providerStatus: String? = null,
     playbackNotice: String? = null,
     canFindMore: Boolean = false,
-    onFindMore: suspend ((Int, Int) -> Unit) -> Triple<List<AnimeVideoSource>, Int, Int> = { Triple(emptyList(), 0, 0) },
+    onFindMore: suspend (Boolean, (Int, Int) -> Unit) -> Triple<List<AnimeVideoSource>, Int, Int> = { _, _ -> Triple(emptyList(), 0, 0) },
     onMoreSources: (List<AnimeVideoSource>, Set<String>?) -> Boolean = { _, _ -> false },
     detail: AnimeDetail? = null,
     settings: AppSettings = AppSettings(),
@@ -165,6 +167,7 @@ fun PlayerScreen(
     onPresence: (Presence?) -> Unit = {},
     fillerEpisodes: Set<Double> = emptySet(),
     onPlaybackOutcome: (String, Boolean) -> Unit = { _, _ -> },
+    onBackupResponse: ((AnimeVideoSource, Long) -> Unit)? = null,
     onFirstFrame: () -> Unit = {},
     onStreamingBuffering: (Boolean) -> Unit = {},
     loadSeasonDetail: (suspend (Long) -> AnimeDetail)? = null,
@@ -272,7 +275,7 @@ fun PlayerScreen(
                 val (left, switched) = searchServerBatches(
                     automatic = automatic,
                     lookup = {
-                        val (found, remainingProviders, failures) = latestFindMore.value { attempt, total ->
+                        val (found, remainingProviders, failures) = latestFindMore.value(false) { attempt, total ->
                             scope.launch {
                                 if (generation == searchGeneration) searchStatus = "Searching batch ($attempt of $total)..."
                             }
@@ -315,7 +318,10 @@ fun PlayerScreen(
     val selectNextSource: (String, String) -> Unit = { failedUrl, reason ->
         scope.launch {
             if (!failedUrl.startsWith("http", true) || failedUrl != currentUrl.value || failedUrl in failedSourceUrls) return@launch
-            privacyLatch.whenAllowed { reportOutcome(failedUrl, false) }
+            privacyLatch.whenAllowed {
+                if (detail?.isAdult != true) me.enivzoy.anilife.app.data.RuntimeDiagnostics.playbackFailed()
+                reportOutcome(failedUrl, false)
+            }
             failedSourceUrls = failedSourceUrls + failedUrl
             val failed = currentAlternatives.value.firstOrNull { it.url == failedUrl }
             if (failed != null) {
@@ -323,14 +329,9 @@ fun PlayerScreen(
                     "Playback failed ${me.enivzoy.anilife.app.data.ServerLog.label(failed)} $reason",
                 )
             }
-            val next = me.enivzoy.anilife.app.data.nextPlayableSource(
-                currentAlternatives.value.filter { failed == null || it.audio.equals(failed.audio, true) },
-                failedUrl,
-                failedSourceUrls,
-            )
-            if (next != null) {
+            // Recovery must not record a manual server or language preference.
+            if (latestMoreSources.value(emptyList(), failedSourceUrls)) {
                 if (searchJob?.isActive == true) cancelSearch()
-                currentOnSourceSelect.value(next)
             } else {
                 me.enivzoy.anilife.app.data.ServerLog.warn("No playable fallback source after failure")
                 findMore(failedSourceUrls)
@@ -519,6 +520,60 @@ fun PlayerScreen(
             last = position
         }
     }
+    // A single speculative batch belongs to this open attempt. A real frame,
+    // manual search, navigation or pause cancels it without touching the resolver.
+    val opening = remote && engine != null && engine.isPlaying && !engine.hasEnded && engine.error == null &&
+        (engine.isLoading || engine.currentLoadedUrl != playbackUrl || !engine.frames.hasFrame)
+    val prepareBackup = opening && canFindMore && !isPrivatePlayback && !prankActive && !settings.offlineMode &&
+        !isTransitioningEpisode && detail?.isAdult != true && searchGeneration == 0 && remaining != 0
+    val latestAudio = rememberUpdatedState(audioTrack)
+    fun hasBackup(source: String) =
+        playbackBackups(currentAlternatives.value, source, latestAudio.value, failedSourceUrls).isNotEmpty()
+    LaunchedEffect(engine, playbackUrl, retryGeneration, searchKey, prepareBackup) {
+        val source = playbackUrl ?: return@LaunchedEffect
+        if (!prepareBackup || hasBackup(source)) return@LaunchedEffect
+        delay(3_000)
+        if (source != currentUrl.value || hasBackup(source) || searchGeneration != 0) return@LaunchedEffect
+        try {
+            val (found, _, _) = latestFindMore.value(true) { _, _ -> }
+            if (source == currentUrl.value && searchGeneration == 0 && source !in failedSourceUrls &&
+                playbackBackups(found, source, latestAudio.value, failedSourceUrls).isNotEmpty()
+            ) {
+                latestMoreSources.value(found, null)
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            me.enivzoy.anilife.app.data.ServerLog.warn("Backup lookup unavailable reason=${failure.javaClass.simpleName}")
+        }
+    }
+
+    val verified = remember(engine, playbackUrl, retryGeneration, searchKey) { mutableSetOf<String>() }
+    val reportBackup by rememberUpdatedState(onBackupResponse)
+    val probeAllowed = opening && !isPrivatePlayback && !prankActive && !settings.offlineMode &&
+        settings.proxyMode == "direct" && onBackupResponse != null && !isTransitioningEpisode
+    val candidates = remember(probeAllowed, playbackUrl, alternatives, audioTrack, failedSourceUrls) {
+        if (!probeAllowed) emptyList() else {
+            playbackBackups(alternatives, playbackUrl, audioTrack, failedSourceUrls)
+                .filter(PlaybackProbe::eligible).distinctBy { it.provider to it.server }.take(2)
+        }
+    }
+    LaunchedEffect(engine, playbackUrl, retryGeneration, searchKey, candidates, settings.preferredResolution) {
+        if (candidates.isEmpty()) return@LaunchedEffect
+        // Never block the first open or probe an already playing URL.
+        delay(1_000)
+        val cap = settings.preferredResolution.removeSuffix("p").toIntOrNull() ?: Int.MAX_VALUE
+        candidates.filterNot { it.url in verified }.forEach { candidate ->
+            launch {
+                val millis = PlaybackProbe.measure(candidate, cap) ?: return@launch
+                if (currentUrl.value != playbackUrl || candidate.url in failedSourceUrls) return@launch
+                privacyLatch.whenAllowed {
+                    verified += candidate.url
+                    reportBackup?.invoke(candidate, millis)
+                }
+            }
+        }
+    }
     var health by remember(engine, playbackUrl, retryGeneration) { mutableStateOf(StreamHealth.OK) }
     val autoQuality = settings.autoQualityOnSlowConnections && settings.preferredResolution == "auto"
     LaunchedEffect(engine, playbackUrl, retryGeneration, isTransitioningEpisode, searchKey, autoQuality) {
@@ -529,8 +584,16 @@ fun PlayerScreen(
         while (player.currentUrl == source && player.error == null && !player.hasEnded) {
             val previousHealth = health
             val now = System.nanoTime() / 1_000_000
-            health = watchdog.check(now, player.positionSeconds, player.isPlaying)
-            if (!player.isLoading && player.currentLoadedUrl == source) {
+            val waitingForFirstFrame = player.isLoading || player.currentLoadedUrl != source || !player.frames.hasFrame
+            val backups = if (waitingForFirstFrame) {
+                playbackBackups(currentAlternatives.value, source, latestAudio.value, failedSourceUrls)
+            } else emptyList()
+            health = watchdog.check(now, player.positionSeconds, player.isPlaying,
+                startupBackupReady = backups.isNotEmpty(),
+                verifiedBackup = backups.any { it.url in verified },
+                receivingMedia = player.receivingMedia,
+            )
+            if (!waitingForFirstFrame) {
                 when (watchdog.recovery(now)) {
                     StreamRecovery.SEEK_IN_PLACE -> withContext(Dispatchers.IO) { player.recoverBuffer(source) }
                     StreamRecovery.LOWER_QUALITY -> if (autoQuality && selectedSource != null) {
@@ -824,18 +887,12 @@ fun PlayerScreen(
 
     // The next episode is offered in the file's last half-minute, with a countdown that plays it
     // unless the viewer stays. Counted in played time, so a pause holds the count.
-    val preload by rememberUpdatedState(onPreloadNext)
     val preloadDue = !sleep.stopAfterCurrent && onPreloadNext != null && next != null && remote && !isPrivatePlayback && !scrubbing &&
         !prankActive && !isTransitioningEpisode && !upNextDismissed && isPlaying && !buffering &&
         engine?.currentLoadedUrl == playbackUrl && engine?.error == null &&
         shouldPreloadNext(settings, positionSeconds, durationSeconds)
-    var preloaded by remember(detail?.id, episode, audioTrack, next) { mutableStateOf(false) }
-    LaunchedEffect(preloadDue, episode, next, audioTrack, playbackUrl) {
-        if (!preloadDue || preloaded) return@LaunchedEffect
-        // A quick drag past the credits shouldn't start a search.
-        delay(750L)
-        preloaded = true
-        preload?.invoke(next)
+    androidx.compose.runtime.key(detail?.id, episode, audioTrack) {
+        NextEpisodePreloadEffect(preloadDue, next, playbackUrl, onPreloadNext)
     }
     val upNextDue = allowAutoplay && undoSeek == null && !isTransitioningEpisode && engine != null && !engine.hasEnded &&
         next != null && nextEpisodeDue(positionSeconds, durationSeconds, skipTimes?.outro)
@@ -1191,6 +1248,7 @@ fun PlayerScreen(
             exit = fadeOut(appTween(260)),
         ) {
         PlayerControlsScaffold(
+            skipTimes = skipTimes,
             title = showTitle,
             subtitle = episodeLine,
             positionSeconds = positionSeconds,
@@ -1416,6 +1474,25 @@ internal fun droppableSmartEpisodes(visited: List<Double>, keep: Int): List<Doub
 
 internal fun smartDownloadDue(position: Double, duration: Double): Boolean =
     duration > 0.0 && position.isFinite() && position / duration >= 0.5
+
+@Composable
+internal fun NextEpisodePreloadEffect(
+    due: Boolean,
+    next: Double?,
+    playbackUrl: String?,
+    onPreload: (suspend (Double) -> Unit)?,
+) {
+    val preload by rememberUpdatedState(onPreload)
+    var preloaded by remember(next) { mutableStateOf(false) }
+    LaunchedEffect(due, next, playbackUrl) {
+        if (!due || next == null || preloaded) return@LaunchedEffect
+        // A quick drag past the credits shouldn't start a search.
+        delay(750L)
+        // Pausing or buffering cancels this effect. Only remember a completed attempt.
+        preload?.invoke(next) ?: return@LaunchedEffect
+        preloaded = true
+    }
+}
 
 // Leave room in the 60-second source cache for the autoplay countdown.
 internal fun shouldPreloadNext(settings: AppSettings, position: Double, duration: Double): Boolean =

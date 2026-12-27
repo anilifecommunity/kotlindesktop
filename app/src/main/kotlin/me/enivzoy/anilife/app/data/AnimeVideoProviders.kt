@@ -133,12 +133,31 @@ internal fun nextPlayableSource(
         isLikelyPlayableStream(source)
 }
 
+/** Match the current track before considering an automatic server switch. */
+internal fun playbackBackups(
+    sources: List<AnimeVideoSource>,
+    currentUrl: String,
+    audio: String,
+    failedUrls: Set<String>,
+): List<AnimeVideoSource> {
+    val current = sources.firstOrNull { it.url == currentUrl && it.audio.equals(audio, true) }
+    val language = current?.playbackAudioLanguage?.code
+    return sources.filter { candidate ->
+        candidate.url != currentUrl && candidate.url !in failedUrls &&
+            candidate.audio.equals(audio, true) && isLikelyPlayableStream(candidate) &&
+            (language == null || candidate.playbackAudioLanguage?.code == null ||
+                candidate.playbackAudioLanguage?.code == language)
+    }.sortedBy { language != null && it.playbackAudioLanguage?.code == null }
+}
+
 private val resolutionPattern = Regex("(\\d{3,4})\\s*p", RegexOption.IGNORE_CASE)
 private val primaryLanguagePattern = Regex("^[a-z]{2,3}$")
 
 private fun resolutionOf(quality: String?): Int =
     resolutionPattern.find(quality.orEmpty())
         ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+internal class ProviderLookupTimeout : IllegalStateException("The provider search timed out. Try again.")
 
 /** Hentai modules are only queried for 18+ or Ecchi titles. */
 internal fun adultProviderLookup(isAdult: Boolean, genres: List<String>): Boolean =
@@ -219,18 +238,27 @@ class AnimeVideoProviders(
     suspend fun hasProviders(): Boolean =
         ExtensionIndexer.isProviderSystemEnabled && files.hasModules()
 
-    internal fun recordPlayback(seriesId: Long, source: AnimeVideoSource, succeeded: Boolean) {
-        if (!manualOnly) SeriesProviderPerformanceStoreInstance.recordPlayback(seriesId, source, succeeded)
+    internal fun recordPlayback(
+        seriesId: Long, source: AnimeVideoSource, succeeded: Boolean, dub: Boolean, language: String?,
+    ) {
+        if (!manualOnly) SeriesProviderPerformanceStoreInstance.recordPlayback(
+            seriesId, source, succeeded, dub = dub, language = language,
+        )
     }
 
     internal fun orderForPlayback(
         seriesId: Long, dub: Boolean, language: String?, enabled: List<AnimeVideoSource>,
+        playback: Boolean = true,
     ): List<AnimeVideoSource> {
         if (manualOnly || enabled.size < 2) return enabled
         val pinned = serverPreferences().filter { it.pinnedPosition != null }
         val key = providerAudioKey(seriesId.toString(), dub, language)
         fun fixed(source: AnimeVideoSource) = pinned.any { it.matches(source) }
-        val free = SeriesProviderPerformanceStoreInstance.orderServers(key, enabled.filterNot(::fixed)).iterator()
+        val store = SeriesProviderPerformanceStoreInstance
+        val deferred = if (playback) store.recentPlaybackFailures(key, System.currentTimeMillis()) else emptySet()
+        val free = store.orderServers(
+            key, enabled.filterNot(::fixed), deferredProviders = deferred, useMediaTimings = playback,
+        ).iterator()
         return enabled.map { if (fixed(it)) it else free.next() }
     }
 
@@ -266,6 +294,9 @@ class AnimeVideoProviders(
 
     suspend fun fillerEpisodes(malId: Long, episode: Int): Set<Double> =
         if (manualOnly) emptySet() else episodePages.fillers(malId, episode)
+
+    internal suspend fun downloadFillers(malId: Long, through: Int): Set<Int> =
+        if (manualOnly) emptySet() else episodePages.downloadFillers(malId, through)
 
     private fun getExternalJson(url: String): String {
         try {
@@ -324,15 +355,22 @@ class AnimeVideoProviders(
         onProviderFailures: (Int) -> Unit = {},
         preferAdultProviders: Boolean = adult,
         downloadExclusions: DownloadSourceExclusions = DownloadSourceExclusions(),
+        resumeFallback: ((AnimeVideoSource) -> Boolean)? = null,
     ): List<AnimeVideoSource> = withContext(Dispatchers.IO) {
         val reload = refresh || (mode == ProviderSelectionMode.DOWNLOAD && downloadExclusions.needsRefresh)
         val historyKey = providerAudioKey(anilistId.toString(), dub, language)
         val rememberHistory = !manualOnly && !adult
         val hasPins = serverPreferences().any { it.enabled && it.pinnedPosition != null }
+        val downloadHints = downloadExclusions.takeIf {
+            mode == ProviderSelectionMode.DOWNLOAD && rememberHistory && !hasPins &&
+                (it.preferredDownload != null || it.recentlyInvalid.isNotEmpty())
+        }
         // Find More must continue from the providers already tried by autoplay.
         val cacheMode = if (mode == ProviderSelectionMode.DOWNLOAD) mode else ProviderSelectionMode.PLAYBACK
-        val cacheKey = "$anilistId|$episode|$dub|$adult|$cacheMode|${language.orEmpty()}|${fallbackLanguage.orEmpty()}|${malId ?: 0}|${titles.distinct().joinToString("\u0001")}"
-        requests.withLock("$anilistId|$episode|$dub|$adult|${malId ?: 0}") {
+        val cacheKey = "$anilistId|$episode|$dub|$adult|$preferAdultProviders|$cacheMode|${language.orEmpty()}|${fallbackLanguage.orEmpty()}|${malId ?: 0}|${titles.distinct().joinToString("\u0001")}"
+        // Only coalesce lookups that can reuse the same result. A download must never
+        // hold Continue Watching behind its full provider budget for the same episode.
+        requests.withLock(cacheKey) {
             if (!ExtensionIndexer.isProviderSystemEnabled) {
                 onRemaining(0)
                 return@withLock emptyList()
@@ -343,16 +381,29 @@ class AnimeVideoProviders(
                 isLikelyPlayableStream(source) &&
                     matchesRequestedAudio(source, dub) &&
                     serverPreferences().none { !it.enabled && it.matches(source) }
+            // Keep looking if only an incompatible rendition is cached. The selector keeps all
+            // safe alternatives, so the final picker can fall back when no preference matches.
             fun eligible(source: AnimeVideoSource): Boolean =
-                enabled(source) && (mode != ProviderSelectionMode.DOWNLOAD || downloadExclusions.accepts(source))
-            val cachedEnabled = fresh?.sources?.any(::eligible) == true
+                enabled(source) && (mode != ProviderSelectionMode.DOWNLOAD ||
+                    (downloadExclusions.accepts(source) && earlyMatch(source) &&
+                        (downloadHints == null || downloadServerIdentity(source) !in downloadHints.recentlyInvalid)))
+            val playback = mode == ProviderSelectionMode.PLAYBACK || mode == ProviderSelectionMode.AUTOPLAY
+            val history = if (fresh != null && playback && rememberHistory && !hasPins) SeriesProviderPerformanceStoreInstance else null
+            val now = System.currentTimeMillis()
+            val deferred = history?.recentPlaybackFailures(historyKey, now).orEmpty()
+            // A cached URL may be reachable but unable to start. Keep it as a last resort
+            // while looking for a healthy alternative from an untried provider.
+            val cachedEnabled = fresh?.sources?.any {
+                eligible(it) && it.provider.lowercase() !in deferred &&
+                    history?.coolingDown("confirmed:$historyKey", it.provider, now) != true
+            } == true
             // A provider refresh may time out or return fewer servers. Use still-valid,
             // untried sources from this episode and audio track before discarding them.
             if (reload && !refresh && !findMore && !downloadExclusions.forceRefresh && cachedEnabled) {
                 val installed = wasmProviders.providerIndex(adult).keys
                 val remaining = downloadExclusions.untriedCachedSources(fresh.sources, installed, ::enabled)
                 if (remaining.isNotEmpty()) {
-                    return@withLock if (rememberHistory) orderForPlayback(anilistId, dub, language, remaining) else remaining
+                    return@withLock if (rememberHistory) orderForPlayback(anilistId, dub, language, remaining, playback = false) else remaining
                 }
             }
             if (reload) sourceCache.remove(cacheKey)
@@ -361,12 +412,17 @@ class AnimeVideoProviders(
                     onSourcesDiscovered(fresh.sources)
                     sourceCache.replace(cacheKey, fresh, fresh.copy(preloaded = false))
                 }
-                return@withLock if (rememberHistory) orderForPlayback(anilistId, dub, language, fresh.sources)
+                return@withLock if (rememberHistory) orderForPlayback(anilistId, dub, language, fresh.sources, playback)
                     else fresh.sources
             }
             val continueSearch = !reload && (findMore || (fresh != null && fresh.sources.isNotEmpty() && !cachedEnabled))
             val attempted = if (continueSearch) fresh?.attempted.orEmpty().toMutableSet() else mutableSetOf()
             val previousSources = if (continueSearch) fresh?.sources.orEmpty() else emptyList()
+            fun combine(selected: List<AnimeVideoSource>) = prioritizeAudioLanguage(
+                mergeVideoSources(previousSources + selected).filter {
+                    isLikelyPlayableStream(it) && (mode != ProviderSelectionMode.DOWNLOAD || matchesRequestedAudio(it, dub))
+                }, language, fallbackLanguage,
+            )
             val startedAt = System.nanoTime()
             ActionBreadcrumbs.record("Resolving stream URL for episode: $episode")
             val title = WasmAnimeTitle(anilistId, malId, titles.filter(String::isNotBlank).distinct())
@@ -381,11 +437,26 @@ class AnimeVideoProviders(
             val names = index.keys.toList()
             var completed = 0
             var failed = 0
+            var timeouts = 0
             var budgetExhausted = false
             val selected = try {
                 selector.select(
                     seriesId = historyKey,
                     rememberHistory = rememberHistory,
+                    downloadHints = downloadHints,
+                    allowTimeoutBackoff = !hasPins && !findMore,
+                    resumeFallback = resumeFallback.takeIf { !hasPins && !findMore && rememberHistory },
+                    onResumeReady = { results ->
+                        // Use the same language, server and playback history ordering as the
+                        // final picker. Only a set of compatible, unlabelled renditions qualifies.
+                        val preferences = serverPreferences()
+                        if (resumeFallback != null && preferences.none { it.enabled && it.pinnedPosition != null }) {
+                            val enabled = prioritizeServers(combine(results), preferences).filter(::eligible)
+                            if (enabled.isNotEmpty() && enabled.all(resumeFallback)) {
+                                onPlayable(orderForPlayback(anilistId, dub, language, enabled).first())
+                            }
+                        }
+                    },
                     providers = names.filterNot { it.lowercase() in attempted },
                     isNsfw = adult,
                     preferAdultProviders = preferAdultProviders,
@@ -398,15 +469,20 @@ class AnimeVideoProviders(
                     acceptSource = ::eligible,
                     earlyMatch = earlyMatch,
                     onAttempt = { attempted += it.lowercase(); completed++ },
-                    onFailure = { failed++ },
+                    onFailure = { failure ->
+                        failed++
+                        if (failure is ProviderLookupTimeout) timeouts++
+                    },
                     onBudgetExhausted = { budgetExhausted = true },
                     maxProviders = if (findMore) 4 else Int.MAX_VALUE,
                     lookupTimeoutMs = maxLookupMillis.coerceAtMost(45_000L),
                 ) { provider ->
+                    val sink = this
                     val probe = currentCoroutineContext().job
                     runInterruptible(Dispatchers.IO) {
                         wasmProviders.sourcesFor(
                             providerName = provider,
+                            resultSink = sink,
                             path = index.getValue(provider),
                             probe = probe,
                             title = title,
@@ -424,18 +500,19 @@ class AnimeVideoProviders(
                 ProviderLog.warn("WebAssembly provider lookup failed episode=$episode dub=$dub", failure)
                 throw IllegalStateException("Could not search video providers.", failure)
             }
-            if (budgetExhausted && selected.isEmpty() && (!findMore || completed == 0)) {
-                throw IllegalStateException("The provider search timed out. Try again.")
+            if (rememberHistory) RuntimeDiagnostics.providerLookup(completed, failed)
+            // With few installed providers every probe can time out before the overall budget.
+            val cachedFallback = playback && previousSources.any(::enabled)
+            if (!cachedFallback && (budgetExhausted || timeouts > 0) && selected.isEmpty() && (!findMore || completed == 0)) {
+                if (rememberHistory) RuntimeDiagnostics.providerTimeout()
+                ProviderLog.warn("No streams before deadline mode=$mode completed=$completed providers=${index.size} failed=$failed timeouts=$timeouts")
+                throw ProviderLookupTimeout()
             }
-            if (!findMore && completed > 0 && failed == completed && selected.isEmpty()) {
+            if (!cachedFallback && !findMore && completed > 0 && failed == completed && selected.isEmpty()) {
                 throw IllegalStateException("The provider search failed. Check your connection and try again.")
             }
             onProviderFailures(failed)
-            val combined = prioritizeAudioLanguage(
-                mergeVideoSources(previousSources + selected).filter {
-                    isLikelyPlayableStream(it) && (mode != ProviderSelectionMode.DOWNLOAD || matchesRequestedAudio(it, dub))
-                }, language, fallbackLanguage,
-            )
+            val combined = combine(selected)
             onRemaining(names.count { (adult || !isNsfwProviderName(it)) && it.lowercase() !in attempted })
             val preloading = mode == ProviderSelectionMode.PRELOAD
             if (preloading && combined.none(::eligible)) return@withLock emptyList()

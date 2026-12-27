@@ -141,11 +141,7 @@ internal fun EpisodeSection(
             else -> key(detail.id, offline) {
                 EpisodePicker(
                     episodes = episodes,
-                    fallbackArt = if (episodes.size == 1 || episodes.any { !it.thumbnail.isNullOrBlank() }) {
-                        detail.banner ?: detail.cover
-                    } else {
-                        null
-                    },
+                    fallbackArt = if (offline) null else detail.banner?.takeIf(String::isNotBlank) ?: detail.cover,
                     aniListWatchedEpisodes = aniListWatchedEpisodes,
                     continueProgress = continueProgress,
                     localByEpisode = remember(localEpisodes, detail.id, detail.title) {
@@ -331,6 +327,7 @@ private fun EpisodeCard(
                     modifier = Modifier.fillMaxSize().episodeArtwork(hidden),
                     placeholderColor = Color.Transparent,
                     showMissingLabel = false,
+                    fallbackUrl = fallbackArt,
                 )
             }
             Box(

@@ -7,6 +7,16 @@ import me.enivzoy.anilife.core.model.RecapVideo
 
 class RecapSelectorTest {
     @Test
+    fun theLastAvailablePageDoesNotOfferEmptyResults() {
+        assertEquals(0, remainingRecapPages(0, 0))
+        assertEquals(0, remainingRecapPages(5, 0))
+        assertEquals(1, remainingRecapPages(6, 0))
+        assertEquals(2, remainingRecapPages(12, 0))
+        assertEquals(0, remainingRecapPages(12, 2))
+        assertEquals(0, remainingRecapPages(25, 3))
+    }
+
+    @Test
     fun pagesContainFiveDistinctResultsAndOnlyThreeSkips() {
         val videos = (1..20).map { RecapVideo("id$it", "title $it", "channel", 1200, "") }
         assertEquals((1..5).map { "id$it" }, recapPage(videos, 0).map { it.id })

@@ -60,6 +60,8 @@ internal class DownloadQueueStore(
                 batchSize = value("batch")?.toIntOrNull()?.coerceIn(1, MAX_CATALOG_EPISODES) ?: 1,
                 audioLanguage = value("language")?.let { AudioLanguages.parse(it)?.code },
                 preferredServer = safeText(value("server")) ?: "Auto",
+                switchServers = value("switchServers").toBoolean(),
+                strictResolution = value("strictResolution").toBoolean(),
                 status = if (failed) DownloadStatus.Failed else DownloadStatus.Queued,
                 pauseReason = if (failed) null else when (value("pause")) {
                     "manual" -> DownloadPause.User
@@ -101,6 +103,8 @@ internal class DownloadQueueStore(
             put("native", safeText(anime.titleNative))
             put("ecchi", adultProviderLookup(false, anime.genres))
             put("server", safeText(job.preferredServer))
+            put("switchServers", job.switchServers)
+            put("strictResolution", job.strictResolution)
             put("language", job.audioLanguage?.let { AudioLanguages.parse(it)?.code })
             put("failed", job.status == DownloadStatus.Failed)
             when (job.pauseReason) {
