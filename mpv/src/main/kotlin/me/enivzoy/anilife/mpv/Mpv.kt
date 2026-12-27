@@ -406,7 +406,7 @@ class Mpv(
 
     private fun eventLoop() {
         while (!stopRequested.get()) {
-            val ev: Pointer = callPointer(mpvWaitEvent, arrayOf<Any?>(handle, -1.0))
+            val ev = callPointer(mpvWaitEvent, arrayOf<Any?>(handle, -1.0)) ?: break
             val eventId: Int = ev.getInt(0)
             when (eventId) {
                 MPV_EVENT_SHUTDOWN -> {
@@ -506,7 +506,7 @@ class Mpv(
     }
 
     private fun errorString(code: Int): String {
-        val ptr: Pointer = callPointer(mpvErrorString, arrayOf<Any?>(code))
+        val ptr = callPointer(mpvErrorString, arrayOf<Any?>(code))
         return ptr?.getString(0, "UTF-8") ?: "unknown error ($code)"
     }
 
@@ -516,8 +516,8 @@ class Mpv(
     @Suppress("UNCHECKED_CAST")
     private fun callLong(fn: Function, args: Array<Any?>): Long = fn.invokeLong(args)
 
-    @Suppress("UNCHECKED_CAST")
-    private fun callPointer(fn: Function, args: Array<Any?>): Pointer = fn.invokePointer(args)
+    // mpv_get_property_string returns NULL for unavailable stats, including during startup.
+    private fun callPointer(fn: Function, args: Array<Any?>): Pointer? = fn.invokePointer(args)
 
     private fun callVoid(fn: Function, args: Array<Any?>) = fn.invokeVoid(args)
 

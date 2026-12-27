@@ -16,6 +16,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DependencyManagerTest {
+    private val libraryName = if (linuxHost()) "libmpv.so.2" else "libmpv-2.dll"
+
     // configurePaths mutates process-wide properties. Preserve the test runner's
     // native library selection for subsequent playback integration tests.
     private val previousPaths = listOf(
@@ -46,11 +48,11 @@ class DependencyManagerTest {
     @Test
     fun configurePathsKeepsUserSuppliedMpvLibraryEvenWithAManagedCopy() {
         val dir = Files.createTempDirectory("anilife-mpv-override")
-        val userLib = File(dir.toFile(), "custom/libmpv-2.dll").apply {
+        val userLib = File(dir.toFile(), "custom/$libraryName").apply {
             parentFile.mkdirs()
             writeText("user supplied")
         }
-        val managed = dir.resolve("mpv/libmpv-2.dll")
+        val managed = dir.resolve("mpv/$libraryName")
         Files.createDirectories(managed.parent)
         Files.writeString(managed, "managed")
         System.setProperty("AniLife.mpv.library", userLib.absolutePath)
@@ -65,7 +67,7 @@ class DependencyManagerTest {
     @Test
     fun configurePathsUsesTheManagedCopyWhenNoOverrideIsSet() {
         val dir = Files.createTempDirectory("anilife-mpv-managed")
-        val managed = dir.resolve("mpv/libmpv-2.dll")
+        val managed = dir.resolve("mpv/$libraryName")
         Files.createDirectories(managed.parent)
         Files.writeString(managed, "managed")
         System.clearProperty("AniLife.mpv.library")

@@ -15,6 +15,18 @@ import kotlin.test.assertTrue
 class MpvBindingTest {
 
     @Test
+    fun unavailableStringPropertyReturnsNullWhilePlayerIsAlive() {
+        val library = Mpv.defaultLibraryPath()?.takeIf { File(it).isFile } ?: return
+        val mpv = Mpv(libraryPath = library, initialOptions = emptyList())
+        try {
+            assertNull(mpv.getStringProperty("anilife-unavailable-property"))
+            assertNotNull(mpv.getStringProperty("mpv-version"))
+        } finally {
+            mpv.shutdown()
+        }
+    }
+
+    @Test
     fun initialisesAndShutsDown() {
         val library = Mpv.defaultLibraryPath()
         if (library == null || !File(library).exists()) {

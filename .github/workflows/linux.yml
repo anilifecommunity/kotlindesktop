@@ -51,7 +51,7 @@ jobs:
           export ANILIFE_TEST_FFMPEG="$ANILIFE_TEST_FFMPEG_DIR/ffmpeg"
           export ANILIFE_TEST_MPV_LIBRARY="$ANILIFE_LINUX_FIXTURES/mpv/libmpv.so.2"
           export ANILIFE_MPV_LIBRARY="$ANILIFE_TEST_MPV_LIBRARY"
-          xvfb-run -a ./gradlew :app:test --no-configuration-cache \
+          xvfb-run -a ./gradlew :mpv:test --tests '*MpvBindingTest.unavailableStringPropertyReturnsNullWhilePlayerIsAlive' :app:test --no-configuration-cache \
             --tests '*DiscordSocketTest' --tests '*MainLauncherTest' --tests '*AppImageUpdateTest' --tests '*HlsDubPlaybackTest' \
             --tests '*PlaybackDownloadIntegrationTest' --tests '*MultiAudioPlaybackTest' \
             --tests '*TurboHlsRecoveryTest' --tests '*HlsDownloadTracksTest'
