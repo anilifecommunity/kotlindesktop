@@ -201,6 +201,8 @@ class AccountTransferTest {
                 {"anilistId":102,"title":"Second","cover":null,"addedAt":4}]}""",
         )
 
+        runBlocking { s.transfer.restore(backup.selectedSections(true, false, true), applySettings = {}) }
+        assertTrue(s.account.pushed.isEmpty())
         val summary = runBlocking { s.transfer.restore(backup, applySettings = {}) }
 
         assertEquals(setOf(101L, 102L), s.account.pushed.single().map { it.id }.toSet())

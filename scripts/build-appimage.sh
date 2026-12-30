@@ -25,6 +25,17 @@ DESKTOP
 cat >AppDir/AppRun <<'LAUNCH'
 #!/bin/sh
 set -eu
+# XWayland tilers may not reparent Java windows. Set the AWT hint before the JVM
+# starts, only on known tilers, and keep any explicit user configuration.
+if [ -z "${_JAVA_AWT_WM_NONREPARENTING+x}" ]; then
+    case "${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_DESKTOP:-}:${DESKTOP_SESSION:-}" in
+        *Hyprland*|*hyprland*|*sway*|*Sway*|*niri*|*bspwm*|*qtile*|*xmonad*)
+            export _JAVA_AWT_WM_NONREPARENTING=1 ;;
+    esac
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}${SWAYSOCK:-}" ]; then
+        export _JAVA_AWT_WM_NONREPARENTING=1
+    fi
+fi
 exec "$APPDIR/usr/bin/AniLife" "$@"
 LAUNCH
 if [[ ! -x AppDir/usr/bin/AniLife ]]; then

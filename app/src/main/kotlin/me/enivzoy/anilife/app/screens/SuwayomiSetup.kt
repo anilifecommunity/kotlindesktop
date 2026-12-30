@@ -13,7 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
+import me.enivzoy.anilife.app.ui.rememberWebLink
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,9 +112,9 @@ internal fun SuwayomiSetup(
 
 @Composable
 private fun SuwayomiTerms(onDecline: () -> Unit, onAccept: () -> Unit) {
-    val opener = LocalUriHandler.current
     val license = "$SUWAYOMI_PROJECT/tree/$SUWAYOMI_VERSION#license"
     var showLink by remember { mutableStateOf(false) }
+    val openLicense = rememberWebLink { showLink = true }
     AlertDialog(
         onDismissRequest = onDecline,
         containerColor = AniLifeColors.Card,
@@ -127,7 +127,7 @@ private fun SuwayomiTerms(onDecline: () -> Unit, onAccept: () -> Unit) {
                 Text(uiText(UiText.SUWA_CONSENT, SUWAYOMI_VERSION))
                 Text(uiText(UiText.SUWA_PRIVACY))
                 TextButton(onClick = {
-                    try { opener.openUri(license) } catch (_: Exception) { showLink = true }
+                    openLicense(license)
                 }) { Text(uiText(UiText.SUWA_LICENSE)) }
                 if (showLink) Text(license)
             }

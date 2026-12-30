@@ -253,7 +253,41 @@ private val webClient by lazy {
         .build()
 }
 
-internal data class NovelPosition(val chapter: Int = 0, val paragraph: Int = 0, val fontSize: Int = 19)
+internal const val NOVEL_MARK_LIMIT = 256
+internal const val NOVEL_DEFAULT_SPEED = 30
+internal val novelSpeedRange = 5..120
+
+/** Paragraph 0 is the chapter heading. Bookmarks have no character range. */
+internal data class NovelMark(
+    val chapter: Int, val paragraph: Int, val offset: Int, val start: Int = 0, val end: Int = 0,
+) {
+    val highlight get() = end > start
+
+    fun excerpt(book: NovelBook): String? {
+        val section = book.chapters.getOrNull(chapter) ?: return null
+        if (paragraph == 0 && !highlight) return section.title
+        val text = section.paragraphs.getOrNull(paragraph - 1) ?: return null
+        return when {
+            !highlight -> text
+            start >= 0 && end <= text.length -> text.substring(start, end)
+            else -> null
+        }
+    }
+}
+
+internal data class NovelPosition(
+    val chapter: Int = 0, val paragraph: Int = 0, val fontSize: Int = 19, val offset: Int = 0,
+    val speed: Int = NOVEL_DEFAULT_SPEED, val marks: List<NovelMark> = emptyList(),
+) {
+    fun encode(): String = buildString {
+        append("$chapter,$paragraph,$fontSize,$offset")
+        if (speed != NOVEL_DEFAULT_SPEED) append(",$speed")
+        for (mark in marks.take(NOVEL_MARK_LIMIT)) with(mark) {
+            appendLine()
+            append("$chapter,$paragraph,$offset,$start,$end")
+        }
+    }
+}
 
 /** The position file contains numbers only. Raw paths, URLs and query strings never go to disk. */
 internal class NovelPositions(private val directory: File = File(dependencyDirectory().parentFile, "novel-progress")) {
@@ -263,10 +297,25 @@ internal class NovelPositions(private val directory: File = File(dependencyDirec
     suspend fun load(key: String) = withContext(Dispatchers.IO) {
         lock.withLock {
             val file = record(key)
-            if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 64) return@withLock NovelPosition()
-            val parts = Files.newInputStream(file, NOFOLLOW_LINKS).use { it.readNBytes(64) }.decodeToString().split(',')
+            val limit = 16 * 1024
+            if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > limit) return@withLock NovelPosition()
+            val lines = Files.newInputStream(file, NOFOLLOW_LINKS).use { it.readNBytes(limit) }
+                .decodeToString().lineSequence().iterator()
+            val parts = lines.next().split(',')
+            val marks = lines.asSequence().take(NOVEL_MARK_LIMIT).mapNotNull { line ->
+                val fields = line.split(',')
+                if (fields.size != 5) return@mapNotNull null
+                val (chapter, paragraph, offset, start, end) = fields.map { it.toIntOrNull() ?: return@mapNotNull null }
+                if (chapter < 0 || paragraph < 0 || offset !in 0..1_000_000 || start < 0 ||
+                    (end <= start && (start != 0 || end != 0))) return@mapNotNull null
+                NovelMark(chapter, paragraph, offset, start, end)
+            }.distinct().toList()
             fun number(index: Int, fallback: Int) = parts.getOrNull(index)?.toIntOrNull() ?: fallback
-            NovelPosition(number(0, 0).coerceAtLeast(0), number(1, 0).coerceAtLeast(0), number(2, 19).coerceIn(14, 34))
+            NovelPosition(
+                number(0, 0).coerceAtLeast(0), number(1, 0).coerceAtLeast(0), number(2, 19).coerceIn(14, 34),
+                number(3, 0).takeIf { it in 0..1_000_000 } ?: 0,
+                number(4, NOVEL_DEFAULT_SPEED).coerceIn(novelSpeedRange), marks,
+            )
         }
     }
 
@@ -276,7 +325,7 @@ internal class NovelPositions(private val directory: File = File(dependencyDirec
             check(Files.isDirectory(path, NOFOLLOW_LINKS))
             val temp = Files.createTempFile(path, "reading-", ".part")
             try {
-                Files.writeString(temp, "${position.chapter},${position.paragraph},${position.fontSize}")
+                Files.writeString(temp, position.encode())
                 try {
                     Files.move(temp, record(key), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                 } catch (_: AtomicMoveNotSupportedException) {

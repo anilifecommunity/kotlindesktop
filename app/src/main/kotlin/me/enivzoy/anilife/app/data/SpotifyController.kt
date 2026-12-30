@@ -152,11 +152,13 @@ internal class SpotifyController(
             } catch (failure: Exception) {
                 val issue = (failure as? SpotifyFailure)?.reason ?: SpotifyIssue.NETWORK
                 mutable.update { it.copy(issue = issue) }
-            } finally {
-                mutable.update { it.copy(busy = false, signingIn = false) }
             }
         }
         if (authorizing) signIn = job
+        // Cancellation can happen before launch runs its first instruction.
+        job.invokeOnCompletion {
+            mutable.update { it.copy(busy = false, signingIn = false) }
+        }
     }
 
     fun connect(client: String) = runAction(authorizing = true) {

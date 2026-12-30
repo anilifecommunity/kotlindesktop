@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import me.enivzoy.anilife.app.data.MangaChapter
 import me.enivzoy.anilife.app.data.MangaEntry
 import me.enivzoy.anilife.app.data.AniListSync
+import me.enivzoy.anilife.app.data.MyAnimeListSync
 import me.enivzoy.anilife.app.ui.*
 
 @Composable
@@ -38,30 +39,43 @@ internal fun ShelfControls(library: MangaLibraryController, entry: MangaEntry, c
             if (subscribed) shelfText("Stop chapter alerts", "关闭更新提醒") else shelfText("Notify me about new chapters", "提醒我新章节"),
             selected = subscribed, enabled = books != null, alwaysGlass = true)
     }
-    if (entry.mangaId != null && entry.sourceId != "0") {
+    if (entry.sourceId == "0") return
+    if (entry.mangaId != null) {
         val account by AniListSync.user.collectAsState()
-        val id = account?.id
-        val enabled = id != null && saved?.syncAccount == id && saved?.mangaId == entry.mangaId
-        var prompt by remember(entry.key, id) { mutableStateOf(false) }
-        GlassIconButton({
-            if (enabled) library.submit { syncWith(entry, null) } else prompt = true
-        }, if (enabled) Icons.Rounded.CloudDone else Icons.Rounded.CloudUpload,
-            if (enabled) shelfText("Stop AniList sync", "停止同步 AniList") else shelfText("Sync with AniList", "同步到 AniList"),
-            selected = enabled, enabled = books != null, alwaysGlass = true)
-        if (prompt) AlertDialog(onDismissRequest = { prompt = false },
-            title = { Text(shelfText("Sync with AniList", "同步到 AniList")) },
-            text = {
-                Text(if (id == null) shelfText("Connect AniList in account settings first.", "请先在账户设置中连接 AniList。")
-                    else shelfText("Send completed, whole-number chapters of ${entry.title} to your AniList reading list while online?",
-                        "在线时，将《${entry.title}》读完的整数章节同步到 AniList 阅读列表？"))
-            },
-            confirmButton = {
-                if (id != null) TextButton({ library.submit { syncWith(entry, id) }; prompt = false }) {
-                    Text(shelfText("Enable", "启用"))
-                }
-            },
-            dismissButton = { TextButton({ prompt = false }) { Text(uiText(UiText.CANCEL)) } })
+        TrackerSyncButton("AniList", entry.title, account?.id, saved?.syncAccount.takeIf { saved?.mangaId == entry.mangaId },
+            books != null) { id -> library.submit { syncWith(entry, id) } }
     }
+    if (entry.malMangaId != null) {
+        val account by MyAnimeListSync.user.collectAsState()
+        TrackerSyncButton("MyAnimeList", entry.title, account?.id, saved?.malSyncAccount.takeIf { saved?.malMangaId == entry.malMangaId },
+            books != null) { id -> library.submit { syncMalWith(entry, id) } }
+    }
+}
+
+@Composable
+private fun TrackerSyncButton(
+    service: String, title: String, id: Long?, linked: Long?, available: Boolean, change: (Long?) -> Unit,
+) {
+    val enabled = id != null && linked == id
+    var prompt by remember(service, title, id) { mutableStateOf(false) }
+    GlassIconButton({
+        if (enabled) change(null) else prompt = true
+    }, if (enabled) Icons.Rounded.CloudDone else Icons.Rounded.CloudUpload,
+        if (enabled) shelfText("Stop $service sync", "停止同步 $service") else shelfText("Sync with $service", "同步到 $service"),
+        selected = enabled, enabled = available, alwaysGlass = true)
+    if (prompt) AlertDialog(onDismissRequest = { prompt = false },
+        title = { Text(shelfText("Sync with $service", "同步到 $service")) },
+        text = {
+            Text(if (id == null) shelfText("Connect $service in account settings first.", "请先在账户设置中连接 $service。")
+                else shelfText("Send completed, whole-number chapters of $title to your $service reading list while online?",
+                    "在线时，将《$title》读完的整数章节同步到 $service 阅读列表？"))
+        },
+        confirmButton = {
+            if (id != null) TextButton({ change(id); prompt = false }) {
+                Text(shelfText("Enable", "启用"))
+            }
+        },
+        dismissButton = { TextButton({ prompt = false }) { Text(uiText(UiText.CANCEL)) } })
 }
 
 @Composable
@@ -137,8 +151,8 @@ internal fun ChapterTransferStatus(library: MangaLibraryController, showShelfErr
     val syncError by library.syncError.collectAsState()
     if (syncError) Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) {
-            MangaNote(shelfText("Saved locally. Check your AniList connection and reopen the last page to retry.",
-                "已保存在本地，请检查 AniList 连接后重新阅读最后一页以重试。"))
+            MangaNote(shelfText("Saved locally. Check your linked account and reopen the last page to retry.",
+                "已保存在本地，请检查账户连接后重新阅读最后一页以重试。"))
         }
         GlassIconButton(library::dismissSyncError, Icons.Rounded.Close, shelfText("Dismiss", "关闭"))
     }

@@ -165,9 +165,15 @@ fun main() {
     if (relaunchWithSetupJre { instance?.close() }) return
     val settingsStore = AppSettingsStore()
     val startupSettings = settingsStore.settings.value
-    configureUiRenderer(startupSettings.softwareUiRendering, System.getProperties(), System.getenv("SKIKO_RENDER_API"))
+    val rendererOverride = System.getenv("SKIKO_RENDER_API")
+    configureUiRenderer(startupSettings.softwareUiRendering, System.getProperties(), rendererOverride)
+    // The bundled Skiko Linux backend supports OpenGL and software fallback, not Vulkan.
+    if (linuxHost() && rendererOverride.isNullOrBlank() && System.getProperty("skiko.renderApi").isNullOrBlank()) {
+        System.setProperty("skiko.renderApi", "OPENGL")
+    }
     NetworkSettingsController.prepare(startupSettings)
-    DiagnosticLogging.syncWith(settingsStore.settings.value)
+    DiagnosticLogging.configureBuild(Updater.currentVersion())
+    DiagnosticLogging.syncWith(startupSettings)
     if (DiagnosticLogging.active) DiagnosticLogging.logSessionContext(startupSettings, Updater.currentVersion())
     try {
         DirectMediaDownloader.ensureDownloadDirectory()
@@ -203,12 +209,14 @@ fun main() {
     }, "anilife-runtime-stop"))
     val setupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val dependencyManager = DependencyManager(setupScope, dependencyDirectory())
+    // Smoke tests exercise the packaged launcher and real dependency checks without starting account services.
+    val appImageSmoke = linuxHost() && System.getProperty("anilife.appImageSmoke") == "true"
     val startup = DesktopStartup(setupScope, settingsStore, dependencyManager, skipSetup(), showcaseRequested())
     application {
     DisposableEffect(setupScope) { onDispose { setupScope.cancel() } }
     val appSettings by settingsStore.settings.collectAsState()
     LaunchedEffect(appSettings.offlineMode) {
-        if (!appSettings.offlineMode) ExtensionIndexer.start()
+        if (!appImageSmoke && !appSettings.offlineMode) ExtensionIndexer.start()
     }
     var dopaminePopup by remember { mutableStateOf<DopaminePopupState?>(null) }
     LaunchedEffect(appSettings.effectiveDiagnosticsEnabled) {
@@ -230,6 +238,7 @@ fun main() {
         }
     }
     LaunchedEffect(Unit) {
+        if (appImageSmoke) return@LaunchedEffect
         val today = SecureTime.today()
         val before = settingsStore.settings.value
         val update = StreakManager.update(
@@ -341,6 +350,12 @@ fun main() {
         icon = icon,
     ) {
         FrameProbe()
+        if (linuxHost()) {
+            DisposableEffect(window) {
+                val layout = LinuxWindowLayout(window)
+                onDispose { layout.close() }
+            }
+        }
         var showing by remember(window) { mutableStateOf(window.isVisible) }
         DisposableEffect(window) {
             val listener = object : java.awt.event.ComponentAdapter() {
@@ -415,6 +430,8 @@ fun main() {
                         }
                     } else if (result is LoadState.Failed) {
                         ErrorPanel(result.message, onRetry = startup::retry)
+                    } else if (appImageSmoke && target is StartupTarget.Home) {
+                        LinuxAppImageSmoke { exitApplication() }
                     } else if (target is StartupTarget.Home) androidx.compose.runtime.CompositionLocalProvider(
                         LocalWindowInactive provides inactive,
                     ) { AniLifeApp(settingsStore = settingsStore, stores = target.stores, onPlayerFullscreen = { fullscreen ->

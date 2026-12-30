@@ -142,6 +142,7 @@ data class DownloadJob(
     val retryAtNanos: Long? = null,
     val rateLimitRetries: Int = 0,
     val attemptsBeforeWait: Int = 0,
+    val repair: DownloadRepair? = null,
 )
 
 internal fun downloadProgressFraction(downloaded: Long, total: Long?): Float =
@@ -194,6 +195,7 @@ class DownloadQueueManager(
     private val _jobs = MutableStateFlow<List<DownloadJob>>(emptyList())
     val jobs: StateFlow<List<DownloadJob>> = _jobs.asStateFlow()
 
+    @Volatile private var repairResolver: (suspend (DownloadJob, DownloadSourceExclusions) -> AnimeVideoSource?)? = null
     private val handles = mutableMapOf<String, Job>()
     private val enqueueLock = Any()
     private val writers = mutableSetOf<Destination>()
@@ -256,6 +258,7 @@ class DownloadQueueManager(
         resolve: suspend (DownloadJob, DownloadSourceExclusions) -> AnimeVideoSource?,
     ) = withContext(Dispatchers.IO) {
         recoveryLock.withLock {
+            repairResolver = resolve.takeIf { allowResume }
             if (store == null) {
                 val pending = storage.read().map { job ->
                     job.copy(resolve = { exclusions ->
@@ -342,6 +345,25 @@ class DownloadQueueManager(
             strictResolution = strictResolution,
             audioLanguage = audioLanguage,
         )
+        return queue(job)
+    }
+
+    internal fun enqueueRepair(repair: DownloadRepair, batchSize: Int): Boolean {
+        if (runner == null || repairResolver == null) return false
+        val item = repair.episode
+        val job = DownloadJob(
+            title = item.anime.title, episode = item.episode, url = "", audio = item.audio,
+            anime = item.anime, episodeTitle = item.episodeTitle, downloadRoot = repair.root,
+            batchSize = batchSize, switchServers = true, repair = repair,
+        )
+        val ready = job.copy(resolve = { exclusions ->
+            val resolver = checkNotNull(repairResolver) { "Go online and enable providers to retry this repair." }
+            resolver(job, exclusions)
+        })
+        return queue(ready) == ready.id
+    }
+
+    private fun queue(job: DownloadJob): String {
         synchronized(enqueueLock) {
             // Check and insert under the same lock: two callers must not both observe "no job"
             // and enqueue the same episode.
@@ -794,7 +816,11 @@ class DownloadQueueManager(
                 val progress = reporter::report
                 val episode = if (runner != null) {
                     withContext(engineReporter + DownloadPolicy(job)) {
-                        runner.run(job.copy(url = url, headers = headers, provider = provider, sourceFormat = format), url, headers, progress)
+                        val attemptJob = job.copy(url = url, headers = headers, provider = provider, sourceFormat = format)
+                        if (job.repair == null) runner.run(attemptJob, url, headers, progress)
+                        else job.repair.replace { staging ->
+                            runner.run(attemptJob.copy(downloadRoot = staging), url, headers, progress)
+                        }
                     }
                 } else {
                     val downloader = requireNotNull(repository) { "No download runner is configured." }

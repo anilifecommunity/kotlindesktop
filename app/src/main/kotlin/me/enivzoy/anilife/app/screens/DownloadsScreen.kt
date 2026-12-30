@@ -175,6 +175,7 @@ fun DownloadsScreen(
     val importTitle = uiText(UiText.DOWNLOAD_SELECT_IMPORT)
     val importFolderTitle = uiText(UiText.DOWNLOAD_SELECT_IMPORT_FOLDER)
     var showDownloadDialog by remember { mutableStateOf(false) }
+    var integrityScan by remember(configuredMediaRoot) { mutableStateOf<List<LocalEpisode>?>(null) }
     var downloadError by remember { mutableStateOf<String?>(null) }
     val candidateIndex = remember { mutableStateMapOf<String, Int>() }
     val localSeriesCovers = remember { mutableStateMapOf<Long, String>() }
@@ -399,6 +400,7 @@ fun DownloadsScreen(
                 audioTrack = settings.audio,
                 onAudioChange = { audio -> onSettingsChange { it.copy(audio = audio) } },
                 onClearFinishedDownloads = queueManager::clearFinished,
+                onCheckFiles = { integrityScan = episodes.distinctBy(::entryKey) },
             )
         } else {
             EpisodeList(
@@ -519,6 +521,14 @@ fun DownloadsScreen(
         )
     }
 
+    integrityScan?.let { files ->
+        DownloadIntegrityDialog(
+            files, configuredMediaRoot, settings.offlineMode, queueManager,
+            onDismiss = { integrityScan = null },
+            onQueued = { integrityScan = null; topTab = 2 },
+        )
+    }
+
     if (showDownloadDialog) {
         DirectDownloadDialog(
             audio = settings.audio,
@@ -575,6 +585,7 @@ internal fun DownloadsHome(
     audioTrack: String,
     onAudioChange: (String) -> Unit,
     onClearFinishedDownloads: () -> Unit,
+    onCheckFiles: (() -> Unit)? = null,
 ) {
     var query by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("All") }
@@ -638,6 +649,7 @@ internal fun DownloadsHome(
             autoDetect = if (!empty) onAutoDetect else null,
             onImport = onImportPortable,
             onDirect = onDirectDownload,
+            onCheckFiles = onCheckFiles.takeIf { episodes.isNotEmpty() },
             onUpscale = onUpscale.takeIf { upscaleEnabled },
             onClear = onClearFinishedDownloads.takeIf {
                 downloadJobs.any { job ->

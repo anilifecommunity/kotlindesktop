@@ -123,16 +123,20 @@ class AniListClient(
             }
         """.trimIndent()
 
-        val airedBefore = nowSeconds() - NEWEST_AIRED_BUFFER_SECONDS
+        val now = clock() / 1_000L
+        val windowStart = now - now % HOME_BUCKET_SECONDS
+        val variables = buildJsonObject {
+            put("season", season)
+            put("year", year)
+            put("airedBefore", windowStart - NEWEST_AIRED_BUFFER_SECONDS)
+        }
         val data = execute(
             query,
-            buildJsonObject {
-                put("season", season)
-                put("year", year)
-                // bucketing keeps the cache key stable for repeated home loads within the window
-                put("airedBefore", airedBefore - airedBefore % HOME_BUCKET_SECONDS)
-            },
+            variables,
             maxAgeSeconds = 600,
+            // Refresh at each airing boundary but retain the last successful page for offline use.
+            cacheVariables = JsonObject(variables - "airedBefore"),
+            freshSinceMillis = windowStart * 1_000L,
         )
 
         fun pageCards(key: String): List<AnimeCard> =
@@ -638,12 +642,16 @@ class AniListClient(
         query: String,
         variables: JsonObject = buildJsonObject { },
         maxAgeSeconds: Long = 0,
+        cacheVariables: JsonObject = variables,
+        freshSinceMillis: Long = 0,
     ): JsonObject = withContext(Dispatchers.IO) {
         // Bypass cache reads and key generation entirely for live-only requests.
         if (cache == null || maxAgeSeconds <= 0) return@withContext fetch(query, variables)
-        val key = cacheKey(query, variables)
+        val key = cacheKey(query, cacheVariables)
         val cached = cache.get(key)
-        if (cached != null && clock() - cached.savedAtMillis <= maxAgeSeconds * 1_000L) {
+        if (cached != null && cached.savedAtMillis >= freshSinceMillis &&
+            clock() - cached.savedAtMillis in 0L..(maxAgeSeconds * 1_000L)
+        ) {
             return@withContext cached.data
         }
 

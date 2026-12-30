@@ -93,6 +93,27 @@ class AniSkipClientTest {
     }
 
     @Test
+    fun followsRelationRulesWhenOriginalEpisodeReturns404() = runBlocking {
+        val s = server { exchange ->
+            when (exchange.requestURI.path) {
+                "/relation-rules/16498" -> respond(exchange, 200, """
+                    {"found":true,"rules":[{"from":{"start":50,"end":59},"to":{"malId":38524,"start":1,"end":10}}]}
+                """.trimIndent())
+                "/skip-times/38524/2" -> respond(exchange, 200, """
+                    {"found":true,"results":[{"skipType":"op","interval":{"startTime":5.0,"endTime":95.0}}]}
+                """.trimIndent())
+                else -> respond(exchange, 404, """{"found":false}""")
+            }
+        }
+        try {
+            val client = AniSkipClient(endpoint = "http://127.0.0.1:${s.address.port}")
+            assertEquals(5.0, client.skipTimes(16498, 51)?.intro?.start)
+        } finally {
+            s.stop(0)
+        }
+    }
+
+    @Test
     fun followsRelationRulesWhenFirstLookupIsEmpty() = runBlocking {
         val s = server { exchange ->
             val uri = exchange.requestURI.toString()

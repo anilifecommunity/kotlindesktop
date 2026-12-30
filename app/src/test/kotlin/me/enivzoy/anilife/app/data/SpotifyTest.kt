@@ -105,6 +105,20 @@ class SpotifyTest {
     private suspend fun SpotifyController.idle() = withTimeout(5000) { state.first { !it.busy } }
 
     @Test
+    fun immediateLoginCancellationAllowsAnotherAttempt(@TempDir root: File) = runBlocking {
+        val controller = SpotifyController(this, SpotifyStore(root), login = { awaitCancellation() })
+        controller.idle()
+        controller.connect(client)
+        controller.cancelLogin()
+        assertFalse(controller.idle().signingIn)
+        controller.connect(client)
+        yield()
+        assertTrue(controller.state.value.signingIn)
+        controller.cancelLogin()
+        assertFalse(controller.idle().signingIn)
+    }
+
+    @Test
     fun signInLibraryRefreshRotationAndRemoteControls(@TempDir root: File) = runBlocking {
         val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val base = "http://127.0.0.1:" + http.address.port

@@ -9,6 +9,15 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 private val diagnosticLogger = KotlinLogging.logger("AniLife.diagnostics")
 
 object DiagnosticLogging {
+    @Volatile var linuxPreview: Boolean = false
+        private set
+
+    /** Set once at desktop startup. Never persist the release policy in user preferences. */
+    fun configureBuild(version: String) {
+        linuxPreview = linuxHost() && version.substringAfter('-', "").uppercase() in
+            setOf("PRE", "PRERELEASE", "TESTING")
+    }
+
 	@Volatile var enabled: Boolean = false
 	@Volatile internal var suppressedForSession: Boolean = false
 	val active: Boolean get() = enabled && !suppressedForSession

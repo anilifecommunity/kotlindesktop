@@ -41,6 +41,17 @@ internal data class MangaSource(
 internal data class MangaTitle(val id: Int, val title: String, val author: String? = null)
 internal class MangaPackageUnavailable : IOException("Package unavailable from the selected repository.")
 internal class MangaRepositoryFailure(cause: IOException) : IOException("Suwayomi could not load the repository.", cause)
+internal enum class SourceProblem { DENIED, LIMITED, TIMEOUT, OFFLINE, TEMPORARY, REJECTED }
+internal class MangaSourceFailure(val problem: SourceProblem) : IOException("Suwayomi search: $problem")
+
+private fun sourceProblem(text: String): SourceProblem = when {
+    Regex("""(?i)\b429\b|too many requests|rate limit""").containsMatchIn(text) -> SourceProblem.LIMITED
+    Regex("""(?i)\b(401|403)\b|forbidden|cloudflare|captcha|access denied""").containsMatchIn(text) -> SourceProblem.DENIED
+    Regex("""(?i)timed? ?out|\b(408|504)\b""").containsMatchIn(text) -> SourceProblem.TIMEOUT
+    Regex("""(?i)\b50[0-3]\b|connection reset|temporarily unavailable""").containsMatchIn(text) -> SourceProblem.TEMPORARY
+    else -> SourceProblem.REJECTED
+}
+
 internal class MangaLoginRequired : IOException("Sign in through the extension settings.")
 
 // index is the stable GraphQL chapter ID. Suwayomi's page endpoint uses sourceOrder instead.
@@ -275,6 +286,11 @@ internal class MangaServer(val port: Int = 4567, private val readTimeoutMs: Int 
                     it.jsonObject["message"]?.jsonPrimitive?.content
                         ?.contains("username and password in the extension settings", ignoreCase = true) == true
                 }) throw MangaLoginRequired()
+            if ("fetchSourceManga" in query) {
+                throw MangaSourceFailure(sourceProblem(errors.joinToString(" ") {
+                    it.jsonObject["message"]?.jsonPrimitive?.content.orEmpty().take(1024)
+                }))
+            }
             throw IOException("Suwayomi rejected this request. Check the source and server permissions.")
         }
         response.getValue("data").jsonObject
@@ -297,6 +313,9 @@ internal class MangaServer(val port: Int = 4567, private val readTimeoutMs: Int 
                 connection.outputStream.use { it.write(json.toByteArray()) }
             }
             val status = connection.responseCode
+            if (status !in 200..299 && json?.contains("fetchSourceManga") == true) {
+                throw MangaSourceFailure(sourceProblem(status.toString()))
+            }
             if (status !in 200..299) throw IOException("Suwayomi returned HTTP $status.")
             if (connection.contentLengthLong > limit) throw IOException("Suwayomi response is too large.")
             connection.inputStream.use { stream ->
@@ -323,6 +342,7 @@ internal class MangaServer(val port: Int = 4567, private val readTimeoutMs: Int 
                 bytes.toByteArray()
             }
         } catch (e: ConnectException) {
+            if (json?.contains("fetchSourceManga") == true) throw MangaSourceFailure(SourceProblem.OFFLINE)
             throw IOException("Start Suwayomi Server on port $port and try again.", e)
         } finally {
             connection.disconnect()

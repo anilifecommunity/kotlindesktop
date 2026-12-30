@@ -81,7 +81,8 @@ internal class DownloadQueueStore(
         for (job in jobs) {
             val anime = job.anime ?: continue
             val root = job.downloadRoot ?: continue
-            if (anime.id <= 0 || anime.isAdult || job.onDownloaded != null || job.resolve == null) continue
+            // Repair consent only applies to the file inspected in this session.
+            if (job.repair != null || anime.id <= 0 || anime.isAdult || job.onDownloaded != null || job.resolve == null) continue
             if (job.status == DownloadStatus.Done || job.status == DownloadStatus.Cancelled) continue
             val title = safeText(job.title) ?: continue
             val prefix = "job.${count++}."

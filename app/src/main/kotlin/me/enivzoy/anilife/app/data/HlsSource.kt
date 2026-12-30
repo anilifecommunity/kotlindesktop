@@ -704,7 +704,7 @@ internal object HlsSource {
         return if (gate == null) fetchSegment(uri, headers, audioOrigin, cdnHosts, burstRetry, onRetry)
         else gate.hlsBudget.withSlots(uri.host, normal = coroutineContext[DownloadPolicy]?.hlsConnections ?: 8, wanted = 1) {
             fetchSegment(uri, headers, audioOrigin, cdnHosts, burstRetry, onRetry)
-        }
+        }.also { streamingBandwidth.pace(it.size) }
     }
 
     private suspend fun fetchSegment(

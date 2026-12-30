@@ -20,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.enivzoy.anilife.app.data.AppSettings
@@ -30,15 +29,11 @@ import me.enivzoy.anilife.app.ui.*
 
 @Composable
 internal fun AboutSettings(currentVersion: String, settings: AppSettings) {
-    val handler = LocalUriHandler.current
     var linkError by remember { mutableStateOf(false) }
+    val launchLink = rememberWebLink { linkError = true }
     fun open(uri: String) {
-        linkError = try {
-            handler.openUri(uri)
-            false
-        } catch (_: Exception) {
-            true
-        }
+        linkError = false
+        launchLink(uri)
     }
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {

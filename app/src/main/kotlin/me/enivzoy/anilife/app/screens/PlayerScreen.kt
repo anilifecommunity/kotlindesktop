@@ -242,6 +242,14 @@ fun PlayerScreen(
     val currentOnSourceSelect = rememberUpdatedState(onSourceSelect)
     val reportOutcome by rememberUpdatedState(onPlaybackOutcome)
     var failedSourceUrls by remember(searchSession, detail?.id, episode) { mutableStateOf<Set<String>>(emptySet()) }
+    var recovery by remember(searchSession, detail?.id, episode) { mutableStateOf(ServerRecovery()) }
+    var recoveryNotice by remember(searchSession, detail?.id, episode) { mutableStateOf<String?>(null) }
+    LaunchedEffect(recoveryNotice) {
+        if (recoveryNotice != null) {
+            delay(4_500L)
+            recoveryNotice = null
+        }
+    }
     var retryGeneration by remember(searchSession, detail?.id, episode) { mutableIntStateOf(0) }
     var engineRevision by remember(searchSession, detail?.id, episode) { mutableIntStateOf(0) }
     val searchKey = listOf(searchSession, detail?.id, episode, audioTrack.lowercase(), canFindMore)
@@ -327,6 +335,8 @@ fun PlayerScreen(
             }
             failedSourceUrls = failedSourceUrls + failedUrl
             val failed = currentAlternatives.value.firstOrNull { it.url == failedUrl }
+            recovery = recovery.failed(failed, reason)
+            recoveryNotice = null
             if (failed != null) {
                 me.enivzoy.anilife.app.data.ServerLog.warn(
                     "Playback failed ${me.enivzoy.anilife.app.data.ServerLog.label(failed)} $reason",
@@ -378,6 +388,8 @@ fun PlayerScreen(
                         if (failed != currentUrl.value) return@launch
                         privacyLatch.whenAllowed { reportOutcome(failed, false) }
                         failedSourceUrls = failedSourceUrls + failed
+                        recovery = recovery.failed(currentAlternatives.value.firstOrNull { it.url == failed }, "rollback")
+                        recoveryNotice = null
                         currentAlternatives.value.firstOrNull { it.url == restored }?.let(currentOnSourceSelect.value)
                     }
                 },
@@ -658,7 +670,11 @@ fun PlayerScreen(
                         val replacement = slowerConnectionSource(
                             selectedSource, currentAlternatives.value, failedSourceUrls, player.currentAudioLanguage,
                         )
-                        if (replacement != null) currentOnSourceSelect.value(replacement)
+                        if (replacement != null) {
+                            recovery = recovery.failed(selectedSource, "quality")
+                            recoveryNotice = null
+                            currentOnSourceSelect.value(replacement)
+                        }
                     }
                     null -> Unit
                 }
@@ -674,6 +690,11 @@ fun PlayerScreen(
         }
     }
     val buffering = engine?.pausedForCache == true || health != StreamHealth.OK
+    val onlinePlayback = remote && !prankActive && engine != null && engine.error == null &&
+        !engine.hasEnded && !isTransitioningEpisode && (isPlaying || engine.pausedForCache)
+    val playbackLimit = if (onlinePlayback) settings.streamingDownloadMiB else 0
+    LaunchedEffect(playbackLimit) { me.enivzoy.anilife.app.data.streamingBandwidth.setLimit(playbackLimit) }
+    DisposableEffect(Unit) { onDispose { me.enivzoy.anilife.app.data.streamingBandwidth.setLimit(0) } }
     val reportBuffering by rememberUpdatedState(onStreamingBuffering)
     val waitingForStream = remote && buffering && !prankActive && engine != null && engine.error == null &&
         !engine.hasEnded && !isTransitioningEpisode && (engine.isPlaying || engine.pausedForCache)
@@ -704,6 +725,22 @@ fun PlayerScreen(
         engine.frames.hasFrame && engine.currentLoadedUrl == playbackUrl && !prankActive
     LaunchedEffect(engine, frameReady) {
         if (frameReady) onFirstFrame()
+    }
+    LaunchedEffect(engine, playbackUrl, frameReady, recovery, isPlaying, buffering) {
+        if (engine == null || !frameReady || !remote || recovery.failures.isEmpty() ||
+            recovery.playing != null || !isPlaying || buffering) return@LaunchedEffect
+        var previous = engine.positionSeconds
+        while (engine.error == null && !engine.hasEnded && engine.currentLoadedUrl == playbackUrl) {
+            delay(750)
+            val current = engine.positionSeconds
+            if (current - previous in 0.05..5.0 && engine.isPlaying && !engine.pausedForCache &&
+                engine.currentLoadedUrl == playbackUrl && currentUrl.value == playbackUrl && engine.error == null) {
+                recovery = recovery.confirmed(currentAlternatives.value.firstOrNull { it.url == playbackUrl })
+                recoveryNotice = recovery.message
+                break
+            }
+            previous = current
+        }
     }
     val previewReady = frameReady && !buffering && !isPipMode && !isTransitioningEpisode
     LaunchedEffect(previews, previewReady, isPlaying) {
@@ -1244,6 +1281,7 @@ fun PlayerScreen(
             ?: engine?.error
             ?: audioError?.takeIf { engine == null }
             ?: providerStatus
+            ?: recoveryNotice?.takeUnless { isPipMode }
             ?: localPlaybackNotice
         if (notice != null && !prankActive) {
             Text(
@@ -1395,7 +1433,9 @@ fun PlayerScreen(
             selectedSourceUrl = url,
             canFindMore = canFindMore,
             searchingServers = searchJob?.isActive == true,
-            serverSearchStatus = searchStatus,
+            serverSearchStatus = (recovery.failures + listOfNotNull(
+                recovery.playing?.let { "Playback resumed on $it" }, searchStatus,
+            )).joinToString("\n").ifEmpty { null },
             onFindMore = { findMore() },
             onCancelFindMore = { cancelSearch() },
             subtitles = engine?.subtitleTracks.orEmpty(),

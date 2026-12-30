@@ -1,7 +1,12 @@
 package me.enivzoy.anilife.app.data
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import me.enivzoy.anilife.core.model.Update
 import java.net.InetSocketAddress
 import java.net.http.HttpClient
@@ -123,6 +128,39 @@ class UpdaterLoggingTest {
         } finally {
             server.stop(0)
             root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cancelledCheckCannotPublishALateManifest() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        server.createContext("/latest") { exchange ->
+            started.complete(Unit)
+            release.await(5, TimeUnit.SECONDS)
+            val base = "http://127.0.0.1:${server.address.port}"
+            val body = """{"version":"1.0.2","url":"$base/app.exe","sizeBytes":1,"assets":[
+                {"name":"$LINUX_APPIMAGE","url":"$base/$LINUX_APPIMAGE","sizeBytes":1,"sha256":"${"a".repeat(64)}"}
+            ]}"""
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        val url = "http://127.0.0.1:${server.address.port}/latest"
+        val updater = Updater(HttpClient.newHttpClient(), url, url)
+        try {
+            val check = launch { updater.check("1.0.0") }
+            withTimeout(5000) { started.await() }
+            check.cancel()
+            release.countDown()
+            check.join()
+            assertEquals(null, updater.update.value)
+            assertEquals("1.0.2", updater.check("1.0.0")?.version)
+        } finally {
+            release.countDown()
+            server.stop(0)
         }
     }
 

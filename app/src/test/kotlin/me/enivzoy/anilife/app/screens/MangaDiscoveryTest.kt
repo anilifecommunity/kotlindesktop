@@ -78,6 +78,50 @@ class MangaDiscoveryTest {
     }
 
     @Test
+    fun failedFirstQueryStillTriesTheAliasAndStopsOnAccessDenial() {
+        val sources = """{"data":{"sources":{"nodes":[{"id":"100","name":"MangaFire","lang":"en","isNsfw":false}]}}}"""
+        withServer({ body ->
+            if ("Alias" in body) """{"data":{"fetchSourceManga":{"mangas":[{"id":22,"title":"Alias"}]}}}"""
+            else """{"errors":[{"message":"internal error"}]}"""
+        }, sources) { settings ->
+            kotlinx.coroutines.runBlocking {
+                val server = me.enivzoy.anilife.app.data.MangaServer(settings.mangaPort)
+                val lookup = MangaLookup()
+                lookup.discover(server, server.sources(), listOf("Example", "Alias"), null, false) {}
+                assertNull(lookup.popup)
+                assertEquals("Alias", lookup.results.values.single().books.single().title)
+                assertNull(lookup.results.values.single().error)
+            }
+        }
+        requests.clear()
+        withServer({ """{"errors":[{"message":"HTTP 403 Forbidden"}]}""" }, sources) { settings ->
+            kotlinx.coroutines.runBlocking {
+                val server = me.enivzoy.anilife.app.data.MangaServer(settings.mangaPort)
+                val lookup = MangaLookup()
+                lookup.discover(server, server.sources(), listOf("Example", "Alias"), null, false) {}
+                assertEquals(1, requests.count { "fetchSourceManga" in it })
+                assertEquals("MANGA_ACCESS_DENIED", lookup.results.values.single().error?.name)
+            }
+        }
+    }
+
+    @Test
+    fun temporaryErrorsRetryOnceAndRateLimitsNeverRetry() {
+        for ((code, expected) in listOf(503 to 2, 429 to 1)) {
+            requests.clear()
+            withServer({ """{"errors":[{"message":"HTTP $code"}]}""" }) { settings ->
+                kotlinx.coroutines.runBlocking {
+                    val server = me.enivzoy.anilife.app.data.MangaServer(settings.mangaPort)
+                    val lookup = MangaLookup()
+                    lookup.discover(server, server.sources().take(1), listOf("Example", "Alias"), null, false) {}
+                    assertEquals(expected, requests.count { "fetchSourceManga" in it })
+                    assertEquals("MANGA_CHECK_FAILED", lookup.popup?.name)
+                }
+            }
+        }
+    }
+
+    @Test
     fun emptySourcesShowOnePopupAfterAliasesAndOfferExtensions() {
         var opened = false
         withServer({ """{"data":{"fetchSourceManga":{"mangas":[]}}}""" }) { settings ->

@@ -3,7 +3,6 @@ package me.enivzoy.anilife.app.data
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
-import java.awt.Desktop
 import java.net.InetSocketAddress
 import java.net.URI
 import java.net.URLDecoder
@@ -53,7 +52,7 @@ private fun nonce() = base64(ByteArray(48).also(SecureRandom()::nextBytes))
 
 internal fun browseSpotify(uri: URI) {
     try {
-        Desktop.getDesktop().browse(uri)
+        openDesktopBrowser(uri)
     } catch (_: Exception) {
         throw SpotifyFailure(SpotifyIssue.BROWSER)
     }

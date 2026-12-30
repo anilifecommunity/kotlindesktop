@@ -44,28 +44,33 @@ internal fun MangaDiscoverScreen(query: String, submit: (String) -> Unit, choose
             LoadState.Loading -> CircularProgressIndicator()
             is LoadState.Failed -> ErrorPanel(shelfText("Couldn’t reach AniList. Check your connection.", "无法连接 AniList，请检查网络。"), { retry++ })
             is LoadState.Ready -> if (state.value.isEmpty()) MangaNote(uiText(UiText.MANGA_NO_MATCH)) else key(query) {
-                val grid = rememberLazyGridState()
-                Box(Modifier.fillMaxSize()) {
-                    LazyVerticalGrid(GridCells.Adaptive(152.dp), state = grid, horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(end = 12.dp)) {
-                        items(state.value, key = { it.id }) { card ->
-                            Column(Modifier.fillMaxWidth().clip(GlassShapes.grouped).background(AniLifeColors.Card)
-                                .clickable { choose(card) }) {
-                                RemoteImage(card.cover, null, Modifier.fillMaxWidth().aspectRatio(0.72f))
-                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(card.title, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
-                                        color = AniLifeColors.CardForeground, style = MaterialTheme.typography.titleSmall)
-                                    val info = listOfNotNull(card.year?.toString(), card.score?.let { "${it.toInt()}%" })
-                                    Text(info.joinToString("  ·  "), color = AniLifeColors.MutedForeground,
-                                        style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
+                MangaCardGrid(state.value, choose)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MangaCardGrid(cards: List<AnimeCard>, choose: (AnimeCard) -> Unit, subtitle: (AnimeCard) -> String? = { null }) {
+    val grid = rememberLazyGridState()
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Adaptive(152.dp), state = grid, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(end = 12.dp)) {
+            items(cards, key = { it.id }) { card ->
+                Column(Modifier.fillMaxWidth().clip(GlassShapes.grouped).background(AniLifeColors.Card)
+                    .clickable { choose(card) }) {
+                    RemoteImage(card.cover, null, Modifier.fillMaxWidth().aspectRatio(0.72f))
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(card.title, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis,
+                            color = AniLifeColors.CardForeground, style = MaterialTheme.typography.titleSmall)
+                        val info = listOfNotNull(card.year?.toString(), card.score?.let { "${it.toInt()}%" })
+                        Text(subtitle(card) ?: info.joinToString("  ·  "), color = AniLifeColors.MutedForeground,
+                            style = MaterialTheme.typography.bodySmall)
                     }
-                    PageScrollbar(grid, Modifier.align(Alignment.CenterEnd))
                 }
             }
         }
+        PageScrollbar(grid, Modifier.align(Alignment.CenterEnd))
     }
 }
 

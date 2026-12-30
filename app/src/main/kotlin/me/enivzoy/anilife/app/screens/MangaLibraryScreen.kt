@@ -158,11 +158,20 @@ internal fun MangaLibraryScreen(
     val failed by library.error.collectAsState()
     val transfer = library.transfer.collectAsState()
     val activeBook by remember(transfer) { derivedStateOf { transfer.value?.book } }
+    val aniList by AniListSync.user.collectAsState()
+    val mal by MyAnimeListSync.user.collectAsState()
+    val aniId = aniList?.id.takeUnless { settings.offlineMode }
+    val malId = mal?.id.takeUnless { settings.offlineMode }
+    val tabs = listOfNotNull(MangaTab.Local, aniId?.let { MangaTab.AniList }, malId?.let { MangaTab.MAL })
+    var selectedTab by remember(aniId, malId) { mutableStateOf<MangaTab?>(null) }
+    val tab = selectedTab ?: if (entries?.isEmpty() == true) tabs.getOrNull(1) ?: MangaTab.Local else MangaTab.Local
+    var accountBook by remember(aniId, malId) { mutableStateOf<ReadingItem?>(null) }
+    var status by remember(aniId, malId) { mutableStateOf<ReadingStatus?>(null) }
     var current by remember(resumeKey) { mutableStateOf(resumeKey) }
     var offlineId by remember(resumeKey) { mutableStateOf<Int?>(null) }
     var local by remember { mutableStateOf<File?>(null) }
     var expanded by remember { mutableStateOf<String?>(null) }
-    var query by remember { mutableStateOf("") }
+    var query by remember(tab, aniId, malId) { mutableStateOf("") }
     var filter by remember { mutableStateOf(ShelfFilter.All) }
     var alphabetical by remember { mutableStateOf(false) }
     val list = rememberLazyListState()
@@ -178,6 +187,12 @@ internal fun MangaLibraryScreen(
         useOnline = false
         local = null
     }
+    val accountItem = accountBook
+    if (accountItem != null) {
+        MangaScreen(accountItem.card.asMangaDetail(), settings, update, { accountBook = null },
+            onProviders, onReading, imported = accountItem)
+        return
+    }
     val downloadId = offlineId ?: chosen?.takeIf { !useOnline && it.canResumeOffline() }?.chapterId
     val file = local ?: chosen?.let { item ->
         item.localPath?.let(::File) ?: downloadId?.let { library.shelf.archive(item, it) }
@@ -191,6 +206,11 @@ internal fun MangaLibraryScreen(
             onReading, fromLibrary = chosen)
         return
     }
+    // Keep tracker requests out of the reader. Returning to the shelf also refreshes external changes.
+    val synced by library.synced.collectAsState()
+    var revision by remember(aniId, malId) { mutableIntStateOf(0) }
+    val aniBooks = rememberReadingList(MangaTab.AniList, aniId, revision + synced)
+    val malBooks = rememberReadingList(MangaTab.MAL, malId, revision + synced)
     Column(Modifier.fillMaxSize().padding(24.dp).onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) { onBack(); true } else false
     }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -210,8 +230,8 @@ internal fun MangaLibraryScreen(
                 TextButton({ library.load() }) { Text(uiText(UiText.UPSCALE_RETRY)) }
             }
         }
-        if (entries == null) {
-            if (!failed) CircularProgressIndicator()
+        if (entries == null && !failed) {
+            CircularProgressIndicator()
             return@Column
         }
         val books = entries.orEmpty().values
@@ -220,7 +240,7 @@ internal fun MangaLibraryScreen(
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(query, { query = it }, Modifier.weight(1f), singleLine = true,
-                label = { Text(shelfText("Title or source", "标题或来源")) },
+                label = { Text(if (tab == MangaTab.Local) shelfText("Title or source", "标题或来源") else uiText(UiText.MANGA_QUERY)) },
                 leadingIcon = { Icon(Icons.Rounded.Search, null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) GlassIconButton({ query = "" }, Icons.Rounded.Close, shelfText("Clear search", "清除搜索"))
@@ -232,6 +252,21 @@ internal fun MangaLibraryScreen(
                 GlassIconButton(onProviders, Icons.Rounded.Extension, uiText(UiText.MANGA_EXTENSIONS), alwaysGlass = true)
             }
         }
+        if (tabs.size > 1) {
+            val labels = tabs.map { if (it == MangaTab.Local) shelfText("On this device", "本机") else it.name }
+            GlassSegmentedControl(labels, tabs.indexOf(tab), {
+                selectedTab = tabs[it]
+                status = null
+                close()
+            }, Modifier.widthIn(max = 480.dp).fillMaxWidth())
+        }
+        if (tab != MangaTab.Local) {
+            ChapterTransferStatus(library, showShelfError = false)
+            MangaAccountShelf(tab.name, if (tab == MangaTab.AniList) aniBooks else malBooks, query,
+                status, { status = it }, { revision++ }, { selectedTab = tab; accountBook = it })
+            return@Column
+        }
+        if (entries == null) return@Column
         if (books.isNotEmpty()) LibraryFilters(filter, { filter = it }, alphabetical, { alphabetical = it })
         if (chosen != null) {
             MangaNote(shelfText("This chapter isn't available offline. Check the server or choose a downloaded chapter.",
@@ -240,8 +275,10 @@ internal fun MangaLibraryScreen(
         ChapterTransferStatus(library, showShelfError = false)
         if (books.any { it.alertAfter != null } && !settings.offlineMode && online) CheckChapters(library, settings)
         if (books.isEmpty()) {
-            MangaNote(shelfText("Open Manga from an anime page or choose a local book. Your reading progress appears here.",
-                "从动画详情页打开漫画或选择本地漫画，阅读进度将显示在这里。"))
+            if (settings.offlineMode) MangaNote(shelfText("Open a local file or go online to load your reading lists.",
+                "打开本地文件或联网加载阅读列表。"))
+            else MangaNote(shelfText("Use Discover to find manga, add a book from its chapter list or open a local file.",
+                "使用「发现」搜索漫画，在章节列表中添加漫画，或打开本地文件。"))
         } else if (filtered.isEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MangaNote(shelfText("No matching books.", "没有匹配的漫画。"))

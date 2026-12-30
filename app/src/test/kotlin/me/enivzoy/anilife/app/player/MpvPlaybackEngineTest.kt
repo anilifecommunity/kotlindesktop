@@ -1,11 +1,15 @@
 package me.enivzoy.anilife.app.player
 
 import com.sun.net.httpserver.HttpServer
+import me.enivzoy.anilife.app.data.AnimeSubtitleSource
 import me.enivzoy.anilife.app.data.PlayerAction
 import me.enivzoy.anilife.app.data.SubtitleAppearance
 import me.enivzoy.anilife.mpv.Mpv
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.InetSocketAddress
+import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -26,6 +30,58 @@ class MpvPlaybackEngineTest {
         }
         engine.seekTo(10.0)
         assertEquals(0.0, engine.positionSeconds)
+    }
+
+    @Test
+    fun relativeSeeksDuringFallbackUseTheResumePointAndSurviveAnotherSwitch() {
+        val clip = File("src/main/resources/anilife-intro.mp4")
+        assumeTrue(playable(clip), "Requires libmpv and the intro clip")
+        MpvPlaybackEngine("initial", startPositionSeconds = 2.0, renderWidth = 160, renderHeight = 90).use { engine ->
+            engine.switchSource("alternate", emptyMap(), emptyList(), null)
+            engine.seekRelative(1.0)
+            engine.switchSource(clip.absolutePath, emptyMap(), emptyList(), null)
+            assertEquals(0.0, engine.positionSeconds)
+            engine.start()
+            assertTrue(await(10_000L) { !engine.isLoading || engine.error != null }, engine.error)
+            assertNull(engine.error)
+            assertTrue(engine.positionSeconds in 2.9..4.0, "expected 3s after fallback, got ${engine.positionSeconds}")
+        }
+    }
+
+    @Test
+    fun aReplacementWithoutAPriorCaptionChoiceUsesThePreferredProviderLanguage() {
+        val english = AnimeSubtitleSource("english.srt", "English", "en")
+        val french = AnimeSubtitleSource("french.srt", "French", "fr")
+        val sources = listOf(english, french)
+        MpvPlaybackEngine("initial", subtitleLanguage = "fr", renderWidth = 16, renderHeight = 16).use { engine ->
+            engine.switchSource("alternate", emptyMap(), sources, null)
+            assertEquals(french, engine.providerSubtitleForLoad())
+        }
+        MpvPlaybackEngine("initial", subtitlesByDefault = false, renderWidth = 16, renderHeight = 16).use { engine ->
+            engine.switchSource("alternate", emptyMap(), sources, null)
+            assertNull(engine.providerSubtitleForLoad())
+        }
+    }
+
+    @Test
+    fun fallbackUsesDefaultProviderCaptionsUntilTheViewerDisablesThem(@TempDir root: Path) {
+        val clip = File("src/main/resources/anilife-intro.mp4")
+        assumeTrue(playable(clip), "Requires libmpv and the intro clip")
+        val caption = root.resolve("french.srt").toFile()
+        caption.writeText("1\n00:00:00,000 --> 00:00:10,000\nBonjour\n")
+        val sources = listOf(AnimeSubtitleSource(caption.absolutePath, "French", "fr"))
+        MpvPlaybackEngine("initial", subtitleLanguage = "fr", renderWidth = 160, renderHeight = 90).use { engine ->
+            engine.switchSource(clip.absolutePath, emptyMap(), sources, null)
+            engine.start()
+            assertTrue(await(10_000L) {
+                !engine.isLoading && engine.subtitleTracks.any { it.external && it.selected && it.label == "French" }
+            }, engine.error)
+            engine.selectSubtitleTrack(null)
+            assertTrue(await(5_000L) { engine.subtitleTracks.none { it.selected } })
+            engine.switchSource(clip.absolutePath, emptyMap(), sources, null, retry = true)
+            assertTrue(await(10_000L) { engine.currentLoadedUrl == clip.absolutePath && !engine.isLoading })
+            assertTrue(engine.subtitleTracks.none { it.external || it.selected })
+        }
     }
 
     @Test

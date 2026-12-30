@@ -186,14 +186,18 @@ fun AppSidebar(
                 Spacer(Modifier.height(gap))
             }
             if (showDisco || sillyMode) {
-            NavIcon(
-                Icons.Rounded.VisibilityOff,
-                if (sillyMode) UiText.LEAVE_CAVE else UiText.ENTER_CAVE,
-                selected = sillyMode,
-                isToggle = true,
-                size = iconSize,
-            ) { onSillyMode() }
-            Spacer(Modifier.height(gap))
+                // Enter and Leave are distinct actions. Don't inherit the previous action's
+                // pressed, hover or keyboard focus interactions after rebuilding the rail.
+                androidx.compose.runtime.key(sillyMode) {
+                    NavIcon(
+                        Icons.Rounded.VisibilityOff,
+                        if (sillyMode) UiText.LEAVE_CAVE else UiText.ENTER_CAVE,
+                        selected = sillyMode,
+                        isToggle = true,
+                        size = iconSize,
+                    ) { onSillyMode() }
+                }
+                Spacer(Modifier.height(gap))
             }
             if (!sillyMode) {
                 NavIcon(Icons.Rounded.Person, UiText.PROFILE, selected = current is Screen.Profile, size = iconSize) { onNavigate(Screen.Profile) }

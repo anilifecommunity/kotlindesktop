@@ -51,7 +51,6 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +96,7 @@ fun DiscordProfilePreview(
     modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
-    val uriHandler = LocalUriHandler.current
+    val openLink = rememberWebLink()
     var copied by remember { mutableStateOf(false) }
     var elapsedSeconds by remember { mutableIntStateOf(325) } // 5:25
     var isPaused by remember { mutableStateOf(false) }
@@ -399,7 +398,7 @@ fun DiscordProfilePreview(
                             .clip(RoundedCornerShape(8.dp))
                             .background(DiscordCardTokens.ActivityBg)
                             .border(1.dp, DiscordCardTokens.ActivityBorder, RoundedCornerShape(8.dp))
-                            .clickable { uriHandler.openUri("https://anilife.cc") }
+                            .clickable { openLink("https://anilife.cc") }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -416,7 +415,7 @@ fun DiscordProfilePreview(
                             .clip(RoundedCornerShape(8.dp))
                             .background(DiscordCardTokens.ActivityBg)
                             .border(1.dp, DiscordCardTokens.ActivityBorder, RoundedCornerShape(8.dp))
-                            .clickable { uriHandler.openUri("https://github.com/anilifecommunity/kotlindesktop") }
+                            .clickable { openLink("https://github.com/anilifecommunity/kotlindesktop") }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
                     ) {

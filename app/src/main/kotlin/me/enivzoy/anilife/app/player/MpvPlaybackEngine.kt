@@ -395,14 +395,7 @@ class MpvPlaybackEngine(
                     ?.let { durationSeconds = it }
                 refreshTracks()
                 player?.let(::applyDefaultSubtitlesInternal)
-                val restorePreference = pendingRestore?.subtitlePreference
-                if (restorePreference != null && restorePreference != "off" && findSubtitleTrack(restorePreference) == null) {
-                    sourceSubtitles.firstOrNull { subtitleLanguageMatches(it.detectedLanguage, restorePreference) }?.let(::addSubtitle)
-                } else if (pendingRestore == null && subtitlesByDefault && findSubtitleTrack(subtitleLanguage) == null) {
-                    val preferred = sourceSubtitles.firstOrNull { subtitleLanguageMatches(it.detectedLanguage, subtitleLanguage) }
-                        ?: sourceSubtitles.firstOrNull()?.takeIf { subtitleTracks.isEmpty() }
-                    preferred?.let(::addSubtitle)
-                }
+                providerSubtitleForLoad()?.let(::addSubtitle)
                 lastGoodSource = LoadedSource(sourceUrl, sourceHeaders, sourceSubtitles, sourceAudioLanguage, sourceAudioIsDub, sourceLanguages)
                 pendingSwitchLabel = null
                 rollingBack = false
@@ -457,7 +450,8 @@ class MpvPlaybackEngine(
                 }
                 if (!isLoading || event.reason == EndReason.ERROR) {
                     synchronized(seekLock) {
-                        queuedSeek = null
+                        // A failed source may be retried or replaced for this same episode.
+                        if (event.reason != EndReason.ERROR) queuedSeek = null
                         queuedSubtitle = null
                     }
                 }
@@ -703,7 +697,7 @@ class MpvPlaybackEngine(
         if (url.isBlank() || (url == sourceUrl && !retry)) return
         synchronized(this) {
             synchronized(seekLock) {
-                queuedSeek = null
+                // A seek belongs to the episode, but track IDs belong to the old source.
                 queuedSubtitle = null
                 isLoading = true
                 loadedUrl = null
@@ -718,7 +712,8 @@ class MpvPlaybackEngine(
             // transport position and subtitle choice across all remaining attempts.
             val prior = pendingRestore
             pendingRestore = PlaybackRestore(
-                positionSeconds = prior?.positionSeconds ?: positionSeconds,
+                positionSeconds = prior?.positionSeconds
+                    ?: if (lastGoodSource == null) startPositionSeconds else positionSeconds,
                 // a switch before the first successful load should still autoplay
                 paused = prior?.paused ?: (!isPlaying && lastGoodSource != null),
                 subtitlePreference = prior?.subtitlePreference ?: subtitlePreference(),
@@ -763,6 +758,16 @@ class MpvPlaybackEngine(
         val mpv = player ?: return
         refreshTracks()
         applyDefaultSubtitlesInternal(mpv)
+    }
+
+    internal fun providerSubtitleForLoad(): AnimeSubtitleSource? {
+        // A fallback can have a transport restore before any source has offered captions.
+        val preference = pendingRestore?.subtitlePreference
+        if (preference == "off" || (preference == null && !subtitlesByDefault)) return null
+        val language = preference ?: subtitleLanguage
+        if (findSubtitleTrack(language) != null) return null
+        return sourceSubtitles.firstOrNull { subtitleLanguageMatches(it.detectedLanguage, language) }
+            ?: sourceSubtitles.firstOrNull()?.takeIf { preference == null && subtitleTracks.isEmpty() }
     }
 
     private fun applyDefaultSubtitlesInternal(mpv: Mpv) {

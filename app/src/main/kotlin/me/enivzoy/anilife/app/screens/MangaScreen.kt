@@ -112,6 +112,7 @@ internal fun MangaScreen(
     onProviders: () -> Unit,
     onReading: ((Instant, DiscordReading?) -> Unit)? = null,
     fromLibrary: MangaEntry? = null,
+    imported: ReadingItem? = null,
 ) {
     val indexEnabled by ExtensionIndexer.enabled.collectAsState()
     val enabled = indexEnabled && !settings.offlineMode
@@ -179,7 +180,7 @@ internal fun MangaScreen(
             val adaptation = remember(detail, publicTitle) { publicTitle?.let { detail.mangaForPresence(it) } }
             DisposableEffect(started) { onDispose { onReading(started, null) } }
             val send: (Double?, Int, Int) -> Unit = { number, page, pages ->
-                onReading(started, DiscordReading(publicTitle, number, page, pages, adaptation?.id, adaptation?.cover))
+                onReading(started, DiscordReading(publicTitle, number, page, pages, adaptation?.id?.takeIf { it > 0 }, adaptation?.cover))
             }
             send
         } else null
@@ -198,11 +199,15 @@ internal fun MangaScreen(
                 }
             }
         } else if (selected != null && enabled) {
-            val mangaId = detail.mangaForPresence(selected.book.title)?.id ?: fromLibrary?.takeIf {
+            val matched = detail.mangaForPresence(selected.book.title)
+            val stored = fromLibrary?.takeIf {
                 it.bookId == selected.book.id && it.sourceId == selected.source.id && it.title == selected.book.title
-            }?.mangaId
+            }
+            val mangaId = matched?.id?.takeIf { it > 0 } ?: stored?.mangaId
+            val malId = matched?.malId ?: stored?.malMangaId
+            val tracked = imported?.takeIf { matched != null && it.card.id == matched.id }?.progress ?: 0
             val animeId = if (detail.format in setOf("MANGA", "ONE_SHOT")) 0 else detail.id
-            ChapterBrowser(animeId, mangaId, server, selected, chapter, { chapter = it }, settings, update,
+            ChapterBrowser(animeId, mangaId, malId, tracked, server, selected, chapter, { chapter = it }, settings, update,
                 ::back, ::changeSource, report, automatic = preferred.isBlank() || preferred == "0") {
                 update { it.rememberMatch(detail.id, selected) }
             }
@@ -270,7 +275,7 @@ internal fun MangaScreen(
                     if (submitted.isNotBlank()) {
                         MangaSearchResults(server.port, targets,
                             if (searchVersion == 0 || submitted == queries.firstOrNull()) queries else listOf(submitted),
-                            lookup, saved, autoOpen, query.trim() == submitted, onProviders) { choice ->
+                            lookup, saved, autoOpen, query.trim() == submitted, onProviders, { searchVersion++ }) { choice ->
                             autoOpen = false
                             title = choice
                         }
@@ -284,7 +289,7 @@ internal fun MangaScreen(
 @Composable
 private fun MangaSearchResults(
     port: Int, targets: List<MangaSource>, queries: List<String>, lookup: MangaLookup,
-    saved: String?, automatic: Boolean, current: Boolean, onProviders: () -> Unit, onSelect: (MangaChoice) -> Unit,
+    saved: String?, automatic: Boolean, current: Boolean, onProviders: () -> Unit, retry: () -> Unit, onSelect: (MangaChoice) -> Unit,
 ) {
     val select by rememberUpdatedState(onSelect)
     val stillCurrent by rememberUpdatedState(current)
@@ -310,13 +315,22 @@ private fun MangaSearchResults(
         AlertDialog(
             onDismissRequest = { lookup.popup = null },
             title = { Text(uiText(if (failed) UiText.MANGA_ALL_FAILED else UiText.MANGA_NOT_FOUND)) },
-            text = { Text(uiText(message, queries.first())) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(uiText(message, queries.first()))
+                    targets.mapNotNull { source -> results[source]?.error?.let { source to it } }
+                        .take(3).forEach { (source, reason) -> Text(source.label() + " · " + uiText(reason)) }
+                }
+            },
             dismissButton = {
                 TextButton(onClick = { lookup.popup = null }) {
                     Text(uiText(if (books.isEmpty()) UiText.CANCEL else UiText.MANGA_REVIEW))
                 }
             },
             confirmButton = {
+                if (failed || message == UiText.MANGA_SOME_FAILED) {
+                    TextButton(onClick = { lookup.popup = null; retry() }) { Text(uiText(UiText.UPSCALE_RETRY)) }
+                }
                 TextButton(onClick = { lookup.popup = null; onProviders() }) { Text(uiText(UiText.MANGA_MANAGE)) }
             },
         )
@@ -383,10 +397,25 @@ private fun MangaRow(title: String, subtitle: String?, click: () -> Unit) {
     }
 }
 
+private fun MangaChapter.trackedAsRead(progress: Int) = number > 0 && number <= progress
+
+internal fun nextMangaChapter(chapters: List<MangaChapter>, progress: Int): Int {
+    val partial = chapters.indexOfFirst { !it.read && !it.trackedAsRead(progress) && it.lastPageRead > 0 }
+    if (partial >= 0) return partial
+    if (progress > 0) {
+        val later = chapters.indexOfFirst { !it.read && it.number > progress }
+        if (later >= 0) return later
+    }
+    val next = chapters.indexOfFirst { !it.read && !it.trackedAsRead(progress) }
+    return next.coerceAtLeast(0)
+}
+
 @Composable
 private fun ChapterBrowser(
     animeId: Long,
     mangaId: Long?,
+    malId: Long?,
+    tracked: Int,
     server: MangaServer,
     choice: MangaChoice,
     selected: Int?,
@@ -401,8 +430,8 @@ private fun ChapterBrowser(
 ) {
     val book = choice.book
     val library = LocalMangaLibrary.current.takeUnless { settings.caveIncognito }
-    val entry = remember(server, choice, mangaId) {
-        MangaEntry(animeId, book.title, choice.source.label(), server.port, choice.source.id, book.id, mangaId = mangaId)
+    val entry = remember(server, choice, mangaId, malId) {
+        MangaEntry(animeId, book.title, choice.source.label(), server.port, choice.source.id, book.id, mangaId = mangaId, malMangaId = malId)
     }
     var filter by remember(book) { mutableStateOf("") }
     var markedOnly by remember(book) { mutableStateOf(false) }
@@ -418,10 +447,9 @@ private fun ChapterBrowser(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (chapters.isNotEmpty()) {
                             val current = chapters.map { progress[it.index] ?: it }
-                            val resume = current.indexOfFirst { !it.read && it.lastPageRead > 0 }
-                            val index = if (resume >= 0) resume else current.indexOfFirst { !it.read }.coerceAtLeast(0)
+                            val index = nextMangaChapter(current, tracked)
                             GlassButton({ select(index) }, accent = true, leadingIcon = Icons.AutoMirrored.Rounded.MenuBook) {
-                                Text(uiText(if (resume >= 0 || index > 0) UiText.MANGA_CONTINUE else UiText.MANGA_START))
+                                Text(uiText(if (current[index].lastPageRead > 0 || index > 0) UiText.MANGA_CONTINUE else UiText.MANGA_START))
                             }
                         }
                         TextButton(onClick = changeSource) { Text(uiText(UiText.MANGA_CHANGE)) }
@@ -459,7 +487,7 @@ private fun ChapterBrowser(
                             items(visible, key = { it.index }) { (i, item) ->
                                 val saved = progress[item.index] ?: item
                                 val note = when {
-                                    saved.read || record?.finished?.contains(item.index) == true -> uiText(UiText.MANGA_READ)
+                                    saved.read || record?.finished?.contains(item.index) == true || item.trackedAsRead(tracked) -> uiText(UiText.MANGA_READ)
                                     saved.lastPageRead > 0 -> uiText(UiText.MANGA_RESUME, saved.lastPageRead + 1)
                                     else -> null
                                 }

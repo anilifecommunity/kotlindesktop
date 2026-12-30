@@ -1,6 +1,7 @@
 package me.enivzoy.anilife.app.data
 
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -57,6 +58,20 @@ internal fun downloadVerifier(height: Int?, probe: String? = DirectMediaDownload
         "Exact resolution requires ffprobe. Install FFmpeg with ffprobe or turn off exact resolution and retry."
     }
     return probe
+}
+
+// Check direct responses even when the optional media probe is unavailable.
+internal fun nonVideoResponse(file: File): String? {
+    val prefix = file.inputStream().use { it.readNBytes(512) }.toString(Charsets.UTF_8)
+        .trimStart { it.isWhitespace() || it == '\uFEFF' }.lowercase(Locale.ROOT)
+    return when {
+        prefix.startsWith("<!doctype html") || prefix.startsWith("<html") || prefix.startsWith("<head") ||
+            prefix.startsWith("<body") -> "an HTML page"
+        prefix.startsWith("<?xml") || prefix.startsWith("<error>") -> "an XML response"
+        prefix.startsWith("{") && prefix.drop(1).trimStart().startsWith("\"") -> "a JSON response"
+        prefix.startsWith("#extm3u") -> "a playlist"
+        else -> null
+    }
 }
 
 internal suspend fun verifyDownload(file: File, managed: Boolean, expectedSeconds: Double? = null) {

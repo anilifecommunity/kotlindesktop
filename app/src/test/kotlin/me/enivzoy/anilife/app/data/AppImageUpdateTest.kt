@@ -11,6 +11,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable
 import org.junit.jupiter.api.condition.EnabledOnOs
 import org.junit.jupiter.api.condition.OS
 import org.junit.jupiter.api.io.TempDir
@@ -121,6 +122,31 @@ class AppImageUpdateTest {
             assertFalse(Files.exists(staging))
         } finally {
             if (process.isAlive) process.destroyForcibly()
+        }
+    }
+
+    // Run after packaging. Use an isolated target and the same staging + atomic replacement as UpdateSession.
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @EnabledIfEnvironmentVariable(named = "ANILIFE_TEST_APPIMAGE", matches = ".+")
+    fun installsAndPlaysThePackagedAppImage(@TempDir root: Path) {
+        val candidate = Path.of(System.getenv("ANILIFE_TEST_APPIMAGE"))
+        val target = Files.write(root.resolve("AniLife test.AppImage"), image(1))
+        prepare(target).use { stage ->
+            Files.copy(candidate, stage.destination)
+            stage.install { active, previous ->
+                assertTrue(Files.isExecutable(active))
+                assertContentEquals(image(1), Files.readAllBytes(previous))
+                assertEquals(-1L, Files.mismatch(candidate, active))
+                val smoke = ProcessBuilder("/bin/bash", "../scripts/smoke-appimage.sh", active.toString())
+                    .inheritIO().start()
+                try {
+                    assertTrue(smoke.waitFor(150, TimeUnit.SECONDS), "Packaged launch timed out")
+                    assertEquals(0, smoke.exitValue(), "Packaged playback or updater smoke failed")
+                } finally {
+                    if (smoke.isAlive) smoke.destroyForcibly()
+                }
+            }
         }
     }
 

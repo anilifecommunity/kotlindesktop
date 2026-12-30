@@ -92,6 +92,42 @@ class AniListResponseCacheTest {
     }
 
     @Test
+    fun clockRollbackTriggersRefreshInsteadOfKeepingAFutureEntryFresh() = runBlocking {
+        val cache = MemoryCache { now }
+        val client = client(cache)
+        client.search("frieren")
+        now -= 60_000L
+        client.search("frieren")
+
+        assertEquals(2, requests)
+        assertEquals(now, cache.entries.values.single().savedAtMillis)
+    }
+
+    @Test
+    fun homeRefreshesAcrossAiringWindowsAndKeepsTheLastSuccessfulPageOffline() = runBlocking<Unit> {
+        val cache = MemoryCache { now }
+        val initialClient = client(cache)
+        now = 1_799_000L
+        body = """{"data":{"trending":{"media":[{"id":1,"isAdult":false}]}}}"""
+        assertEquals(1L, initialClient.home(season = "WINTER", year = 2026).trending.single().id)
+
+        now += 2_000L
+        body = """{"data":{"trending":{"media":[{"id":2,"isAdult":false}]}}}"""
+        assertEquals(2L, initialClient.home(season = "WINTER", year = 2026).trending.single().id)
+        assertEquals(1, cache.entries.size)
+
+        now += 3_600_000L
+        status = HttpURLConnection.HTTP_UNAVAILABLE
+        body = "upstream is down"
+        val offlineClient = client(cache)
+        val stale = offlineClient.home(season = "WINTER", year = 2026)
+        assertEquals(2L, stale.trending.single().id)
+        assertEquals(3, requests)
+        assertFailsWith<AniListException> { offlineClient.home(showAdult = true, season = "WINTER", year = 2026) }
+        assertFailsWith<AniListException> { offlineClient.home(season = "SPRING", year = 2026) }
+    }
+
+    @Test
     fun aFailedRequestFallsBackToTheStaleEntry() = runBlocking {
         val cache = MemoryCache { now }
         val client = client(cache)

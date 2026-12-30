@@ -86,7 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import io.github.oshai.kotlinlogging.KotlinLogging
-import java.awt.Desktop
+import me.enivzoy.anilife.app.data.openDesktopBrowser
 import java.net.URI
 import java.time.DateTimeException
 import java.time.Instant
@@ -258,13 +258,13 @@ fun ProfileScreen(
                 connecting = connecting,
                 onAniList = {
                     scope.launch {
+                        connecting = true
+                        error = null
                         try {
-                            withContext(Dispatchers.IO) { AniListSync.beginAuth() }
-                            showTokenField = true
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            error = failure.message ?: "Couldn't open AniList sign-in."
+                            error = launchAniListLogin()
+                            showTokenField = error == null || me.enivzoy.anilife.app.data.linuxHost()
+                        } finally {
+                            connecting = false
                         }
                     }
                 },
@@ -330,10 +330,7 @@ fun ProfileScreen(
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
-                                check(Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                                    "This system cannot open a browser."
-                                }
-                                Desktop.getDesktop().browse(URI.create(url))
+                                openDesktopBrowser(URI.create(url))
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -422,8 +419,9 @@ internal fun UnlinkedProfile(
                 textAlign = TextAlign.Center,
             )
             if (retryAvailable) ProfileButton(uiText(UiText.PROFILE_RETRY), onClick = onRetry, modifier = Modifier.fillMaxWidth())
-            ProfileButton(uiText(UiText.PROFILE_LINK_ANILIST), onClick = onAniList, modifier = Modifier.fillMaxWidth())
+            ProfileButton(uiText(UiText.PROFILE_LINK_ANILIST), onClick = onAniList, enabled = !connecting, modifier = Modifier.fillMaxWidth())
             if (showTokenField) {
+                LinuxAniListLoginLink()
                 Text(
                     uiText(UiText.PROFILE_TOKEN_HELP),
                     color = AniLifeColors.MutedForeground,
