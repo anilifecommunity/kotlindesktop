@@ -353,10 +353,14 @@ class Updater(
         currentVersion: String,
         updateChannel: UpdateChannel = UpdateChannel.RELEASE,
         skippedVersion: String? = null,
-    ): Update? = withContext(Dispatchers.IO) {
-        val update = fetchUpdate(currentVersion, updateChannel)?.takeUnless { it.version == skippedVersion }
+    ): Update? {
+        val update = withContext(Dispatchers.IO) {
+            fetchUpdate(currentVersion, updateChannel)?.takeUnless { it.version == skippedVersion }
+        }
+        // Publish on the caller's dispatcher only if the check is still current.
+        currentCoroutineContext().ensureActive()
         mutableUpdate.value = update
-        update
+        return update
     }
 
     fun clear() {
@@ -681,7 +685,7 @@ class Updater(
                     .GET()
                     .build()
                 val response = ResourceTracker.networkOpened(uri.host).use {
-                    http.send(request, HttpResponse.BodyHandlers.ofString())
+                    runInterruptible { http.send(request, HttpResponse.BodyHandlers.ofString()) }
                 }
                 val remaining = response.headers().firstValue("X-RateLimit-Remaining").orElse("n/a")
                 val reset = response.headers().firstValue("X-RateLimit-Reset").orElse("n/a")
@@ -755,7 +759,7 @@ class Updater(
                 .build()
             val response = try {
                 ResourceTracker.networkOpened(uri.host).use {
-                    http.send(request, HttpResponse.BodyHandlers.ofString())
+                    runInterruptible { http.send(request, HttpResponse.BodyHandlers.ofString()) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

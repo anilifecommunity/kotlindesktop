@@ -309,6 +309,23 @@ class DataTransferTest {
     private fun fixture() = Fixture(Files.createTempDirectory("AniLife-data"), FakeAniList())
 
     @Test
+    fun restoreOnlyTouchesSelectedSections() = fixture().use { f ->
+        val backup = AppBackup.decode(androidBackup)
+        runBlocking {
+            val preferences = f.transfer.restore(backup.selectedSections(true, false, false), applySettings = {})
+            assertEquals(6, preferences.settings)
+            assertTrue(f.library.entries.value.isEmpty())
+            assertTrue(f.continueStore.entries.value.isEmpty())
+            f.transfer.restore(backup.selectedSections(false, false, true), applySettings = { error("Settings changed") })
+            assertEquals(2, f.continueStore.entries.value.size)
+            assertTrue(f.library.entries.value.isEmpty())
+            val saved = f.transfer.restore(backup.selectedSections(false, true, false), applySettings = { error("Settings changed") })
+            assertEquals(0, saved.history)
+            assertEquals(2, f.library.entries.value.size)
+        }
+    }
+
+    @Test
     fun restoreFillsTheLibraryAndContinueWatchingFromAnAndroidBackup() = fixture().use { f ->
         val applied = mutableListOf<AppSettings>()
 

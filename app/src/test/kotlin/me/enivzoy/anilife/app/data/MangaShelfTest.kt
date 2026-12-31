@@ -121,6 +121,22 @@ class MangaShelfTest {
     }
 
     @Test
+    fun trackingAccountsAreIndependentAndPersistOnlyAfterOptIn() = usingShelf { shelf, root ->
+        val entry = book.copy(mangaId = 10, malMangaId = 12)
+        shelf.add(entry)
+        assertNull(shelf.entries.value?.get(entry.key)?.malSyncAccount)
+        shelf.syncWith(entry, 54)
+        shelf.syncMalWith(entry, 65)
+        val reopened = MangaShelf(root)
+        reopened.load()
+        assertEquals(12L, reopened.entries.value?.get(entry.key)?.malMangaId)
+        assertEquals(65L, reopened.entries.value?.get(entry.key)?.malSyncAccount)
+        reopened.syncMalWith(entry, null)
+        assertNull(reopened.entries.value?.get(entry.key)?.malSyncAccount)
+        assertEquals(54L, reopened.entries.value?.get(entry.key)?.syncAccount)
+    }
+
+    @Test
     fun cleanupOnlyRemovesPreviousCompletedUnbookmarkedManagedDownloadsOnOptIn() = usingShelf { shelf, _ ->
         for (id in 1..4) shelf.save(book, chapter.copy(id = id, number = id.toDouble()), 2, { page(it) })
         shelf.progress(book, 1, "One", 1, 2)

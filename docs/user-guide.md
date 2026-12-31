@@ -24,9 +24,23 @@ Spotify [Personal apps](https://developer.spotify.com/personal/documentation/web
 - **Use your playlists**. Select Home or Manga reader beside a playlist. With Spotify Premium, start Spotify on your preferred device and select **Play selection** in AniLife. Pause and resume affect the currently active Spotify device, even if its music was started elsewhere. Navigation and page turns never start or switch music. Spotify keeps playing independently, so pause it before watching a video.
 - **Disconnect and clear choices** removes both selections and the local Spotify session. Windows protects the saved refresh token and selections with DPAPI. To revoke the grant at Spotify, visit [Apps](https://www.spotify.com/account/apps/). AniLife sends no reading history or anime titles to Spotify, and never downloads audio.
 
+## Optional desktop readers
+
+Open **Settings > App > Experimental** and choose **Install** beside a reader. For offline installation, download its matching `.anilife` file from the same release and choose **Import** on that row. Each build accepts only its own verified packages. An updated desktop build may ask you to reinstall a reader before opening it.
+
+| Reader | What it opens | File prefix |
+| --- | --- | --- |
+| Light novels | Local EPUB books | `anilife-light-` |
+| Web novels | Saved TXT and HTML files, public HTTPS chapters with a direct connection | `anilife-web-` |
+| Local comics | CBZ and ZIP archives, image folders and folders of comic archives | `anilife-comics-` |
+
+Choose the file ending in `windows.anilife` or `linux.anilife` for your platform. **Readers** in the sidebar opens your only enabled reader directly or lets you choose between enabled readers. Disable a reader to hide it. **Remove** deletes just its package and keeps your books, bookmarks and reading progress.
+
+Manga, Suwayomi and **Open local manga** remain built in. They work independently of Local comics.
+
 ## Experimental manga reader
 
-Enable **Settings > App > Experimental > Manga**. This turns on local diagnostics while active. Web novels and Light novels are planned and their switches are disabled. The Manga button appears beside Recap on regular anime detail pages. It uses the same secondary theme colors as Download and Recap.
+Enable **Settings > App > Experimental > Manga**. This turns on local diagnostics while active. The Manga button appears beside Recap on regular anime detail pages. It uses the same secondary theme colors as Download and Recap.
 
 **Local books.** Click **Manga > Open local manga** and select a CBZ, ZIP or folder of page images. Files are ordered numerically. A local book needs no server or provider. Individual pages are limited to 20 MiB and 32 megapixels.
 

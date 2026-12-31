@@ -90,8 +90,9 @@ class AniSkipClient(
         // AniSkip intermittently answers 500s for the full type list while serving openings and
         // endings cleanly, so a narrower retry stands between a flaky upstream and an episode with
         // no timings at all. A second failure still throws: an outage must not look like "none".
-        val body = lookup(malId, episode, episodeLengthSeconds) ?: return null
-        parseSkipTimes(body, episodeLengthSeconds)?.let { return it }
+        // A 404 can mean the episode is filed under another cour, just like an empty result.
+        val body = lookup(malId, episode, episodeLengthSeconds)
+        if (body != null) parseSkipTimes(body, episodeLengthSeconds)?.let { return it }
 
         val rules = try {
             relationRules(malId)

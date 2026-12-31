@@ -78,7 +78,13 @@ internal object TurboDownloadEngine {
             TurboBootstrap.create(
                 config = turboConfig(),
                 extraPlugins = listOf(HlsPlugin(), ValidatedHlsPlugin),
-            )
+            ).also { initialized ->
+                scope.launch {
+                    streamingBandwidth.bytesPerSecond.collect { limit ->
+                        if (initialized.client.config.globalSpeedLimitBytesPerSec != limit) refreshNetwork()
+                    }
+                }
+            }
         } catch (failure: Throwable) {
             if (failure is CancellationException || failure is VirtualMachineError) throw failure
             _available.value = false
@@ -118,6 +124,7 @@ internal object TurboDownloadEngine {
     fun connectionsFor(batchSize: Int): Int = if (batchSize >= 24) 12 else 8
 
     /** Rebuilds the client config after the DNS/proxy settings change. */
+    @Synchronized
     fun refreshNetwork() {
         // A new client reads the current configuration when the first download starts.
         if (!engine.isInitialized()) return
@@ -126,6 +133,7 @@ internal object TurboDownloadEngine {
     }
 
     private fun turboConfig(): TurboConfig = TurboConfig(
+        globalSpeedLimitBytesPerSec = streamingBandwidth.bytesPerSecond.value,
         maxConnectionsPerTask = 8,
         maxConcurrentTasks = 5,
         maxTotalConnections = 48,
@@ -590,19 +598,6 @@ internal class TurboDownloadRunner : DownloadRunner {
         File(destination.parentFile, destination.name + suffix)
 
     private fun resumeMarker(partial: File): File = File(partial.parentFile, partial.name + ".source")
-
-    private fun nonVideoResponse(file: File): String? {
-        val prefix = file.inputStream().use { it.readNBytes(512) }.toString(Charsets.UTF_8)
-            .trimStart { it.isWhitespace() || it == '\uFEFF' }.lowercase(Locale.ROOT)
-        return when {
-            prefix.startsWith("<!doctype html") || prefix.startsWith("<html") || prefix.startsWith("<head") ||
-                prefix.startsWith("<body") -> "an HTML page"
-            prefix.startsWith("<?xml") || prefix.startsWith("<error>") -> "an XML response"
-            prefix.startsWith("{") && prefix.drop(1).trimStart().startsWith("\"") -> "a JSON response"
-            prefix.startsWith("#extm3u") -> "a playlist"
-            else -> null
-        }
-    }
 
     // Ignore rotating signed queries. Keep source URLs and credentials out of marker files.
     internal fun sourceIdentity(job: DownloadJob, url: String): String {

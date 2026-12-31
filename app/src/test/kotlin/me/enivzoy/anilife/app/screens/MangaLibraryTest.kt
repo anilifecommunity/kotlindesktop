@@ -1,8 +1,9 @@
 package me.enivzoy.anilife.app.screens
 
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.*
+import me.enivzoy.anilife.app.ui.LoadState
+import me.enivzoy.anilife.core.model.AnimeCard
 import androidx.compose.ui.test.*
 import kotlinx.coroutines.runBlocking
 import me.enivzoy.anilife.app.data.*
@@ -15,6 +16,43 @@ import kotlin.test.*
 
 @OptIn(ExperimentalTestApi::class)
 class MangaLibraryTest {
+    @Test
+    fun accountStatusChangesFilterCoversAndSendOnlyTheSelectedBookToDiscovery() {
+        val books = listOf(
+            ReadingItem(AnimeCard(11, "A series", aliases = listOf("Alias")), ReadingStatus.Reading, 4),
+            ReadingItem(AnimeCard(12, "Later"), ReadingStatus.Planning, 0)
+        )
+        assertEquals(books.take(1), matchingBooks(books, "ALIAS", null))
+        assertTrue(matchingBooks(books, "Alias", ReadingStatus.Planning).isEmpty())
+        var opened: ReadingItem? = null
+        runDesktopComposeUiTest(1024, 620) {
+            setContent {
+                AniLifeTheme(AppSettings(reducedMotion = true)) {
+                    var filter by remember { mutableStateOf<ReadingStatus?>(null) }
+                    Column {
+                        MangaAccountShelf("AniList", LoadState.Ready(books), "", filter, { filter = it }, {}, { opened = it })
+                    }
+                }
+            }
+            onNodeWithText("Later").assertIsDisplayed()
+            onNodeWithText("Reading").performClick()
+            onNodeWithText("Later").assertDoesNotExist()
+            onNodeWithText("A series").performClick()
+            waitForIdle()
+            assertEquals(books.first(), opened)
+        }
+    }
+
+    @Test
+    fun accountProgressSkipsReadChaptersButKeepsLaterPartialReads() {
+        val chapters = (1..6).map { MangaChapter(it, "Chapter $it", it.toDouble()) }
+        assertEquals(3, nextMangaChapter(chapters, 3))
+        assertEquals(4, nextMangaChapter(listOf(MangaChapter(20, "Prologue", 0.0)) + chapters, 3))
+        val partiallyRead = chapters.map { if (it.index == 5) it.copy(lastPageRead = 2) else it }
+        assertEquals(4, nextMangaChapter(partiallyRead, 3))
+        assertEquals(5, nextMangaChapter(partiallyRead, 5))
+    }
+
     @Test
     fun filtersCombineWithSourceSearchAndKeepBooksWithOnlySomeChaptersOffline() {
         val story = MangaEntry(8, "Zebra", "Bookshop", 4567, "234", 45, lastRead = 70,

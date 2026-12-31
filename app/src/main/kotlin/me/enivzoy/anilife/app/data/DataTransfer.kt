@@ -135,7 +135,7 @@ class DataTransfer(
                 add("Some titles were saved without their full details because AniList could not be reached. They fill in the next time you use Export MyAnimeList XML while online.")
             }
         }
-        val accountNotice = pushSavedToAccount()
+        val accountNotice = if (document.watchlist.isNotEmpty()) pushSavedToAccount() else null
         return RestoreSummary(settingsApplied, added, restoredHistory, notRestored, warnings, accountNotice?.english(), accountNotice, lookup.failedBatches > 0)
     }
 

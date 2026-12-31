@@ -56,11 +56,28 @@ jobs:
             --tests '*PlaybackDownloadIntegrationTest' --tests '*MultiAudioPlaybackTest' \
             --tests '*TurboHlsRecoveryTest' --tests '*HlsDownloadTracksTest'
       - name: Package and inspect AppImage
-        run: bash scripts/build-appimage.sh
-      - name: Launch the packaged desktop under Xvfb
-        run: xvfb-run -a bash scripts/smoke-appimage.sh
+        run: |
+          bash scripts/build-appimage.sh
+          cp app/build/readers/*.anilife dist/
+      - name: Install a disposable update and verify packaged video, audio and staging
+        env:
+          ANILIFE_TEST_APPIMAGE: ${{ github.workspace }}/dist/AniLife-x86_64.AppImage
+        run: |
+          test -x "$ANILIFE_TEST_APPIMAGE"
+          xvfb-run -a ./gradlew :app:test --tests '*AppImageUpdateTest.installsAndPlaysThePackagedAppImage' \
+            --rerun --no-configuration-cache
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          report, = Path("app/build/test-results/test").glob("TEST-*.AppImageUpdateTest.xml")
+          suite = ET.parse(report).getroot()
+          if suite.get("tests") != "1" or suite.get("skipped") != "0":
+              raise SystemExit("Packaged smoke test did not run")
+          PY
       - uses: actions/upload-artifact@v7
         with:
           name: linux-appimage
-          path: dist/AniLife-x86_64.AppImage
+          path: |
+            dist/AniLife-x86_64.AppImage
+            dist/*.anilife
           if-no-files-found: error

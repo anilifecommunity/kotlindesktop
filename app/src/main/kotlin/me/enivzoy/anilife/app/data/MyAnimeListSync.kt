@@ -1,6 +1,5 @@
 package me.enivzoy.anilife.app.data
 
-import java.awt.Desktop
 import java.net.InetSocketAddress
 import com.sun.net.httpserver.HttpServer
 import com.sun.net.httpserver.HttpExchange
@@ -324,6 +323,34 @@ object MyAnimeListSync {
         }
     }
 
+    private suspend fun mangaToken(userId: Long): String {
+        val current = checkNotNull(session)
+        check(current.user?.id == userId)
+        return accessToken(current)
+    }
+
+    private suspend fun mangaRequest(token: String, path: String, body: String? = null) = requestJson(
+        HttpRequest.newBuilder(URI.create(API + path))
+            .header("Authorization", "Bearer $token")
+            .timeout(java.time.Duration.ofSeconds(20))
+            .apply {
+                if (body != null) header("Content-Type", "application/x-www-form-urlencoded")
+                    .method("PATCH", HttpRequest.BodyPublishers.ofString(body))
+            }.build()
+    )
+
+    internal suspend fun readingList(userId: Long): List<ReadingItem> = withContext(Dispatchers.IO) {
+        MalManga.readingList { path ->
+            val token = mutex.withLock { mangaToken(userId) }
+            mangaRequest(token, path)
+        }
+    }
+
+    internal suspend fun syncMangaChapter(userId: Long, id: Long, chapter: Int) = mutex.withLock {
+        val token = mangaToken(userId)
+        MalManga.sync(id, chapter, { mangaRequest(token, it) }, { path, body -> mangaRequest(token, path, body) })
+    }
+
     private suspend fun fetchList(): List<MyAnimeListEntry> {
         val current = session ?: error("Connect a MyAnimeList account first.")
         val token = accessToken(current)
@@ -586,11 +613,7 @@ object MyAnimeListSync {
                     created.start()
                     continuation.invokeOnCancellation { created.stop(0) }
                     runCatching {
-                        if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                            Desktop.getDesktop().browse(URI.create(url))
-                        } else {
-                            throw IllegalStateException("Desktop browsing is not supported on this system.")
-                        }
+                        openDesktopBrowser(URI.create(url))
                     }.onFailure { failure ->
                         if (continuation.isActive) continuation.resumeWith(Result.failure(failure))
                     }

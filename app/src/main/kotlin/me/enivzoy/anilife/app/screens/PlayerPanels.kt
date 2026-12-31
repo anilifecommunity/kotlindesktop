@@ -158,8 +158,8 @@ private fun ColumnScope.SourcesPanel(
         OutlinedButton(onClick = if (searching) onCancel else onFindMore) {
             Text(uiText(if (searching) UiText.PLAYER_CANCEL_SEARCH else UiText.PLAYER_FIND_SERVERS))
         }
-        status?.let { Text(it, color = AniLifeColors.MutedForeground, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp)) }
     }
+    status?.let { Text(it, color = AniLifeColors.MutedForeground, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp)) }
     if (sources.isEmpty()) {
         EmptyPanelMessage(uiText(UiText.PLAYER_NO_SERVERS))
         return

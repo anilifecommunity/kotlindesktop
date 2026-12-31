@@ -86,6 +86,7 @@ fun ProvidersScreen(
     val indexSyncing by ExtensionIndexer.syncing.collectAsState()
     val indexEnabled by ExtensionIndexer.enabled.collectAsState()
     val indexChecked by ExtensionIndexer.checked.collectAsState()
+    val unavailable by ExtensionIndexer.statusUnavailable.collectAsState()
 
     fun importFiles(files: List<File>): Boolean {
         if (files.isEmpty() || editing || !indexEnabled || indexSyncing || loading) return false
@@ -122,7 +123,7 @@ fun ProvidersScreen(
 
     fun syncAndRefresh() {
         importErrors = emptyList()
-        scope.launch { ExtensionIndexer.sync() }
+        ExtensionIndexer.start()
     }
 
     val dropTarget = remember(catalog, settings.expManga, mangaDisabled, indexError) {
@@ -133,7 +134,7 @@ fun ProvidersScreen(
     }
 
     LaunchedEffect(Unit) {
-        ExtensionIndexer.sync()
+        ExtensionIndexer.start()
     }
 
     // A sync completion and a local edit each invalidate the same inventory. Keep one
@@ -200,7 +201,7 @@ fun ProvidersScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    uiText(UiText.PROVIDER_DISABLED),
+                    uiText(if (unavailable) UiText.PROVIDER_UNREACHABLE else UiText.PROVIDER_DISABLED),
                     color = AniLifeColors.Destructive,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
@@ -252,7 +253,7 @@ fun ProvidersScreen(
                         modifier = Modifier.size(52.dp),
                     )
                     Text(
-                        uiText(UiText.PROVIDER_DISABLED_DETAIL),
+                        uiText(if (unavailable) UiText.PROVIDER_UNREACHABLE_DETAIL else UiText.PROVIDER_DISABLED_DETAIL),
                         color = AniLifeColors.MutedForeground,
                         fontSize = 13.sp,
                         lineHeight = 19.sp,

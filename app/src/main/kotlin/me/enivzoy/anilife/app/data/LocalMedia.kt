@@ -22,7 +22,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runInterruptible
 import kotlin.coroutines.coroutineContext
 import java.io.File
 import java.io.IOException
@@ -649,7 +651,7 @@ object DirectMediaDownloader {
                 val request = requestBuilder.build()
                 val lease = ResourceTracker.networkOpened(request.uri().host)
                 val response = try {
-                    client.send(request, HttpResponse.BodyHandlers.ofInputStream())
+                    runInterruptible { client.send(request, HttpResponse.BodyHandlers.ofInputStream()) }
                 } catch (failure: Throwable) {
                     lease.close()
                     throw failure
@@ -671,15 +673,17 @@ object DirectMediaDownloader {
                 var downloaded = 0L
                 input.use { stream ->
                     temporary.outputStream().use { output ->
+                        val queued = coroutineContext[DownloadPlaybackGate] != null
                         while (true) {
-                            if (!coroutineContext.isActive) throw CancellationException("Download cancelled.")
-                            val read = stream.read(buffer)
+                            // A stalled read must remain interruptible even after headers arrive.
+                            val read = runInterruptible { stream.read(buffer) }
                             if (read < 0) break
-                            if (!coroutineContext.isActive) throw CancellationException("Download cancelled.")
+                            coroutineContext.ensureActive()
                             output.write(buffer, 0, read)
                             downloaded += read.toLong()
                             val fraction = totalBytes?.takeIf { it > 0L }?.let { downloadProgressFraction(downloaded, it) }
                             onProgress?.invoke(downloaded, totalBytes, fraction)
+                            if (queued) streamingBandwidth.pace(read)
                         }
                     }
                 }
@@ -689,6 +693,7 @@ object DirectMediaDownloader {
                     "The video server returned an empty file.", SourceException(SourceFailure.InvalidMedia),
                 )
                 if (totalBytes != null && totalBytes != downloaded) throw SourceException(SourceFailure.InvalidMedia)
+                nonVideoResponse(temporary)?.let { throw SourceException(SourceFailure.NotPlaylist, contentType = it) }
                 verifyDownload(temporary, anime != null)
                 try {
                     Files.move(temporary.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -703,6 +708,8 @@ object DirectMediaDownloader {
                 // A cancelled or failed attempt must not leave a complete file behind that
                 // discovery would immediately resurrect.
                 if (moved) Files.deleteIfExists(destination.toPath())
+                // JDK HttpClient wraps an interrupted body read in IOException.
+                if (error is IOException) coroutineContext.ensureActive()
                 throw error
             }
         }

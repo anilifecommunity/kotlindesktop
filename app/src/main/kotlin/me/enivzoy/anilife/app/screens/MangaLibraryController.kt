@@ -46,6 +46,8 @@ internal class MangaLibraryController(
     val transfer = mutableTransfer.asStateFlow()
     private val mutableFailure = MutableStateFlow<InterruptedDownload?>(null)
     val failure = mutableFailure.asStateFlow()
+    private val mutableSynced = MutableStateFlow(0)
+    val synced = mutableSynced.asStateFlow()
     private val mutableSyncError = MutableStateFlow(false)
     val syncError = mutableSyncError.asStateFlow()
     fun dismissSyncError() { mutableSyncError.value = false }
@@ -63,20 +65,31 @@ internal class MangaLibraryController(
         if (settings.offlineMode || page != count - 1 || book.localPath != null || book.sourceId == "0") return
         val chapter = completedChapter(number) ?: return
         val saved = shelf.entries.value?.get(book.key) ?: return
-        val account = saved.syncAccount ?: return
-        val manga = saved.mangaId ?: return
-        if (account != AniListSync.user.value?.id || book.mangaId != null && book.mangaId != manga) return
-        // The reader may turn to the next chapter while AniList is replying.
+        val ani = saved.syncAccount?.takeIf { it == AniListSync.user.value?.id && saved.mangaId != null &&
+            (book.mangaId == null || book.mangaId == saved.mangaId) }
+        val mal = saved.malSyncAccount?.takeIf { it == MyAnimeListSync.user.value?.id && saved.malMangaId != null &&
+            (book.malMangaId == null || book.malMangaId == saved.malMangaId) }
+        if (ani == null && mal == null) return
+        // Each account requires separate consent. One service failing must not prevent the other update.
         scope.launch {
-            try {
-                if (shelf.entries.value?.get(book.key)?.syncAccount != account) return@launch
-                AniListSync.syncMangaChapter(account, manga, chapter)
-                mutableSyncError.value = false
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                mutableSyncError.value = true
+            var failed = false
+            suspend fun send(block: suspend () -> Unit) {
+                try {
+                    block()
+                    mutableSynced.value++
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failed = true
+                }
             }
+            if (ani != null && shelf.entries.value?.get(book.key)?.let {
+                    it.syncAccount == ani && it.mangaId == saved.mangaId
+                } == true) send { AniListSync.syncMangaChapter(ani, checkNotNull(saved.mangaId), chapter) }
+            if (mal != null && shelf.entries.value?.get(book.key)?.let {
+                    it.malSyncAccount == mal && it.malMangaId == saved.malMangaId
+                } == true) send { MyAnimeListSync.syncMangaChapter(mal, checkNotNull(saved.malMangaId), chapter) }
+            mutableSyncError.value = failed
         }
     }
 

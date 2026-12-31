@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.DropdownMenuItem
@@ -139,7 +140,9 @@ internal fun DownloadTools(
     onAudioChange: (String) -> Unit,
     actionsEnabled: Boolean,
     downloadsEnabled: Boolean,
+    onCheckFiles: (() -> Unit)? = null,
 ) {
+    val check = onCheckFiles?.let { DownloadTool(shelfText("Check files", "检查文件"), Icons.AutoMirrored.Rounded.FactCheck, actionsEnabled, it) }
     val portable = DownloadTool(uiText(UiText.DOWNLOAD_IMPORT), Icons.Rounded.FileUpload, actionsEnabled, onImport)
     val direct = DownloadTool(uiText(UiText.DOWNLOAD_DIRECT_URL), Icons.Rounded.Link, actionsEnabled && downloadsEnabled, onDirect)
     val upscale = onUpscale?.let { DownloadTool(uiText(UiText.DOWNLOAD_UPSCALE), Icons.Rounded.HighQuality, actionsEnabled, it) }
@@ -152,7 +155,8 @@ internal fun DownloadTools(
         val wide = usable >= 880.dp
         val medium = usable >= 620.dp || autoDetect == null && usable >= 450.dp
         val showAudio = usable >= 370.dp || autoDetect == null
-        val overflow = listOfNotNull(portable.takeUnless { medium }, direct.takeUnless { medium },
+        val showCheck = usable >= 1040.dp
+        val overflow = listOfNotNull(check.takeUnless { showCheck }, portable.takeUnless { medium }, direct.takeUnless { medium },
             upscale.takeUnless { wide }, clear.takeUnless { wide }, audio.takeUnless { showAudio })
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (autoDetect != null) {
@@ -164,6 +168,7 @@ internal fun DownloadTools(
                 DownloadToolButton(direct)
             }
             if (wide && upscale != null) DownloadToolButton(upscale)
+            if (showCheck && check != null) DownloadToolButton(check)
             Spacer(Modifier.weight(1f))
             if (showAudio) DownloadToolButton(audio)
             if (wide && clear != null) DownloadToolButton(clear)

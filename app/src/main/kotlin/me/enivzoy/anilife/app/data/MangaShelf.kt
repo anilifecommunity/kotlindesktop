@@ -52,6 +52,8 @@ internal data class MangaEntry(
     val pageViews: Long = 0,
     val mangaId: Long? = null,
     val syncAccount: Long? = null,
+    val malMangaId: Long? = null,
+    val malSyncAccount: Long? = null,
 ) {
     // Paths and provider strings must never become a file name or a navigation argument.
     val key: String = UUID.nameUUIDFromBytes(
@@ -134,6 +136,8 @@ internal class MangaShelf(private val root: File = File(dependencyDirectory().pa
             getProperty("views")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
             getProperty("manga")?.toLongOrNull()?.takeIf { it > 0 },
             getProperty("syncAccount")?.toLongOrNull()?.takeIf { it > 0 },
+            getProperty("malManga")?.toLongOrNull()?.takeIf { it > 0 },
+            getProperty("malSyncAccount")?.toLongOrNull()?.takeIf { it > 0 },
         )
     }
 
@@ -164,6 +168,8 @@ internal class MangaShelf(private val root: File = File(dependencyDirectory().pa
             setProperty("finished", book.finished.joinToString(","))
             setProperty("views", book.pageViews.toString())
             book.mangaId?.let { setProperty("manga", it.toString()) }
+            book.malMangaId?.let { setProperty("malManga", it.toString()) }
+            book.malSyncAccount?.let { setProperty("malSyncAccount", it.toString()) }
             book.syncAccount?.let { setProperty("syncAccount", it.toString()) }
             for (chapter in book.downloads) {
                 setProperty("name.${chapter.id}", chapter.name)
@@ -224,6 +230,11 @@ internal class MangaShelf(private val root: File = File(dependencyDirectory().pa
         entry.copy(bookmarks = if (chapter in ids) ids - chapter else ids + chapter)
     }
 
+    suspend fun syncMalWith(book: MangaEntry, user: Long?) = change(book) {
+        require(book.localPath == null && book.malMangaId != null && (user == null || user > 0))
+        (it ?: book).copy(malMangaId = book.malMangaId, malSyncAccount = user)
+    }
+
     suspend fun syncWith(book: MangaEntry, user: Long?) = change(book) {
         require(book.localPath == null && book.mangaId != null && (user == null || user > 0))
         (it ?: book).copy(mangaId = book.mangaId, syncAccount = user)
@@ -250,6 +261,7 @@ internal class MangaShelf(private val root: File = File(dependencyDirectory().pa
                 finished = if (id > 0 && page == count - 1) current.finished + id else current.finished,
                 pageViews = current.pageViews + viewed,
                 mangaId = current.mangaId ?: book.mangaId,
+                malMangaId = current.malMangaId ?: book.malMangaId,
             )
         }
     }

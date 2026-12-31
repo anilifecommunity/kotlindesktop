@@ -59,6 +59,8 @@ configurations.configureEach {
     exclude(group = "ai.tegmentum", module = "wasmtime4j-jni")
 }
 
+val readerParser by configurations.creating
+
 dependencies {
     implementation(project(":core"))
     implementation(project(":mpv"))
@@ -74,7 +76,9 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jsoup:jsoup:1.23.2")
+    readerParser("org.jsoup:jsoup:1.23.2")
+    compileOnly(files(readerParser))
+    testImplementation(files(readerParser))
     implementation("io.coil-kt.coil3:coil-svg:3.3.0")
     implementation("io.github.oshai:kotlin-logging-jvm:5.1.4")
     implementation("ch.qos.logback:logback-classic:1.4.14")
@@ -131,7 +135,50 @@ sourceSets.main {
     resources.srcDir(generatedVersionResources)
 }
 
+// The IDE and unit tests see the full source set. Only optional packages ship reader classes.
+val readerRoot = "me/enivzoy/anilife/app/readers"
+val readerOutput = layout.buildDirectory.dir("readers")
+val readerPlatform = if (isWindows) "windows" else "linux"
+val readerPackages = listOf("light", "web", "comics").map { id ->
+    tasks.register<Jar>("package${id.replaceFirstChar(Char::uppercaseChar)}Reader") {
+        dependsOn("compileKotlin")
+        archiveFileName.set("anilife-$id-$readerPlatform.anilife")
+        destinationDirectory.set(readerOutput)
+        isPreserveFileTimestamps = false
+        isReproducibleFileOrder = true
+        from(layout.buildDirectory.dir("classes/kotlin/main")) {
+            include("$readerRoot/$id/**")
+            if (id != "comics") include("$readerRoot/text/**")
+        }
+        if (id != "comics") from({ zipTree(readerParser.singleFile) }) {
+            include("org/jsoup/**", "META-INF/jsoup/LICENSE")
+        }
+    }
+}
+val readerResources = layout.buildDirectory.dir("generated/readerResources")
+val readerHashes = tasks.register("readerHashes") {
+    val packages = readerPackages.map { it.flatMap { task -> task.archiveFile } }
+    inputs.files(packages)
+    val hashes = readerResources.map { it.file("readers.properties") }
+    outputs.file(hashes)
+    doLast {
+        hashes.get().asFile.writeText(packages.joinToString("\n") {
+            val file = it.get().asFile
+            val digest = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+            file.name + "=" + digest.joinToString("") { b -> "%02x".format(b) }
+        })
+    }
+}
+tasks.jar { exclude("$readerRoot/**") }
+tasks.test {
+    systemProperty("readerOutput", readerOutput.get().asFile.absolutePath)
+    dependsOn(tasks.jar)
+    systemProperty("desktopJar", tasks.jar.get().archiveFile.get().asFile.absolutePath)
+}
+
 tasks.processResources {
+    dependsOn(readerHashes)
+    from(readerResources)
     dependsOn(generateVersionProperties)
     exclude("upscaler/**", "ffmpeg/**", "mpv/**", "jre/**")
 }

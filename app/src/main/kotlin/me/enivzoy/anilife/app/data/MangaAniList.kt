@@ -38,21 +38,55 @@ internal class MangaAniList(
             }
         """.trimIndent(), buildJsonObject { if (search.isNotBlank()) put("search", search) })
         val nodes = data.getValue("Page").jsonObject.getValue("media").jsonArray
-        return nodes.mapNotNull { node ->
-            val item = node as? JsonObject ?: return@mapNotNull null
-            if (!item.safeManga()) return@mapNotNull null
-            val id = item["id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 } ?: return@mapNotNull null
-            val names = item["title"] as? JsonObject ?: return@mapNotNull null
-            fun title(key: String) = names[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-            val display = title("userPreferred") ?: title("english") ?: title("romaji") ?: return@mapNotNull null
-            val image = (item["coverImage"] as? JsonObject)?.get("large")?.jsonPrimitive?.contentOrNull
-            AnimeCard(id, display, title("romaji"), title("english"), title("native"),
-                cover = image?.takeIf { it.startsWith("https://") },
-                format = item["format"]?.jsonPrimitive?.contentOrNull,
-                score = item["averageScore"]?.jsonPrimitive?.doubleOrNull,
-                year = (item["startDate"] as? JsonObject)?.get("year")?.jsonPrimitive?.intOrNull,
-                aliases = (item["synonyms"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull })
-        }.distinctBy { it.id }
+        return nodes.mapNotNull { card(it as? JsonObject ?: return@mapNotNull null) }.distinctBy { it.id }
+    }
+
+    private fun card(item: JsonObject): AnimeCard? {
+        if (!item.safeManga()) return null
+        val id = item["id"]?.jsonPrimitive?.longOrNull?.takeIf { it > 0 } ?: return null
+        val names = item["title"] as? JsonObject ?: return null
+        fun title(key: String) = names[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val display = title("userPreferred") ?: title("english") ?: title("romaji") ?: return null
+        val image = (item["coverImage"] as? JsonObject)?.get("large")?.jsonPrimitive?.contentOrNull
+        return AnimeCard(id, display, title("romaji"), title("english"), title("native"),
+            cover = image?.takeIf { it.startsWith("https://") },
+            format = item["format"]?.jsonPrimitive?.contentOrNull,
+            score = item["averageScore"]?.jsonPrimitive?.doubleOrNull,
+            year = (item["startDate"] as? JsonObject)?.get("year")?.jsonPrimitive?.intOrNull,
+            aliases = (item["synonyms"] as? JsonArray).orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull })
+    }
+
+    suspend fun readingList(token: String, user: Long): List<ReadingItem> {
+        require(token.isNotBlank() && user > 0)
+        val items = linkedMapOf<Long, ReadingItem>()
+        for (page in 1..500) {
+            val data = request(token, """
+                query (${'$'}user: Int!, ${'$'}page: Int!) {
+                  Page(page: ${'$'}page, perPage: 50) {
+                    pageInfo { hasNextPage }
+                    mediaList(userId: ${'$'}user, type: MANGA, sort: UPDATED_TIME_DESC) {
+                      status progress
+                      media {
+                        id type format isAdult synonyms
+                        title { userPreferred english romaji native }
+                        coverImage { large }
+                      }
+                    }
+                  }
+                }
+            """.trimIndent(), buildJsonObject { put("user", user); put("page", page) })
+                .getValue("Page").jsonObject
+            val rows = data.getValue("mediaList").jsonArray
+            for (row in rows) {
+                val fields = row as? JsonObject ?: continue
+                val book = card(fields["media"] as? JsonObject ?: continue) ?: continue
+                val status = readingStatus(fields["status"]?.jsonPrimitive?.contentOrNull) ?: continue
+                items.putIfAbsent(book.id, ReadingItem(book, status, fields["progress"]?.jsonPrimitive?.intOrNull ?: 0))
+            }
+            if (!data.getValue("pageInfo").jsonObject.getValue("hasNextPage").jsonPrimitive.boolean) return items.values.toList()
+            check(rows.isNotEmpty())
+        }
+        error("Too many AniList manga pages")
     }
 
     suspend fun sync(token: String, mangaId: Long, chapter: Int) {

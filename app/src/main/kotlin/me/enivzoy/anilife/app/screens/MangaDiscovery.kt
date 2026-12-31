@@ -91,22 +91,49 @@ internal class MangaLookup {
                 launch {
                     val matches = linkedMapOf<Int, MangaTitle>()
                     var error: UiText? = null
-                    for (query in queries) {
+                    val pending = ArrayDeque(queries)
+                    var recovered = false
+                    while (pending.isNotEmpty()) {
+                        val query = pending.removeFirst()
                         try {
                             val books = permits.withPermit { server.search(source.id, query) }
                             // Mixed catalogs may include unrelated adult suggestions. Keep
                             // matches to the requested title and known aliases only.
                             books.filter { source.contentWarning != "MIXED" || titleKey(it.title) in keys }
                                 .forEach { matches[it.id] = it }
-                            if (books.any { titleKey(it.title) in keys }) break
+                            if (books.any { titleKey(it.title) in keys }) {
+                                error = null
+                                break
+                            }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: MangaLoginRequired) {
                             error = UiText.MANGA_LOGIN
                             break
-                        } catch (_: Exception) {
-                            error = UiText.MANGA_SEARCH_FAILED
-                            break
+                        } catch (failure: Exception) {
+                            val problem = when (failure) {
+                                is MangaSourceFailure -> failure.problem
+                                is java.net.SocketTimeoutException -> SourceProblem.TIMEOUT
+                                is java.net.SocketException -> SourceProblem.TEMPORARY
+                                else -> null
+                            }
+                            error = when (problem) {
+                                SourceProblem.DENIED -> UiText.MANGA_ACCESS_DENIED
+                                SourceProblem.LIMITED -> UiText.MANGA_RATE_LIMITED
+                                SourceProblem.TIMEOUT -> UiText.MANGA_TIMED_OUT
+                                SourceProblem.OFFLINE -> UiText.MANGA_SERVER_LOST
+                                else -> UiText.MANGA_SEARCH_FAILED
+                            }
+                            // Allow one recovery per source. Never retry access, quota or credential failures.
+                            if (recovered) break
+                            when (problem) {
+                                SourceProblem.REJECTED -> if (pending.isEmpty()) break
+                                SourceProblem.TEMPORARY -> pending.addFirst(query)
+                                SourceProblem.TIMEOUT -> if (pending.isEmpty()) pending.addFirst(query)
+                                else -> break
+                            }
+                            recovered = true
+                            kotlinx.coroutines.delay(450)
                         }
                     }
                     results[source] = SourceResult(matches.values.toList(), error)

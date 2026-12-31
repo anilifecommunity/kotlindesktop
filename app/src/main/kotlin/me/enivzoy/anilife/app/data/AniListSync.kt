@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.enivzoy.anilife.core.model.AnimeCard
-import java.awt.Desktop
 import java.io.File
 import java.net.URI
 import java.net.URLEncoder
@@ -53,10 +52,7 @@ object AniListSync {
     }
 
     fun beginAuth() {
-        check(Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-            "This system cannot open a browser for AniList sign-in."
-        }
-        Desktop.getDesktop().browse(URI.create(authorizationUrl()))
+        openDesktopBrowser(URI.create(authorizationUrl()), "This system cannot open a browser for AniList sign-in.")
     }
 
     suspend fun restore() = mutex.withLock {
@@ -147,6 +143,15 @@ object AniListSync {
     suspend fun viewerProfile(): ViewerProfile = mutex.withLock {
         val (_, auth) = requireConnected()
         api.profile(auth.accessToken)
+    }
+
+    internal suspend fun readingList(userId: Long): List<ReadingItem> {
+        val token = mutex.withLock {
+            val (account, auth) = requireConnected()
+            check(account.id == userId)
+            auth.accessToken
+        }
+        return MangaAniList().readingList(token, userId)
     }
 
     internal suspend fun syncMangaChapter(userId: Long, mangaId: Long, chapter: Int) = mutex.withLock {

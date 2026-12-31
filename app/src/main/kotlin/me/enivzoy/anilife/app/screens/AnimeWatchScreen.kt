@@ -70,7 +70,9 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import java.awt.Desktop
+import me.enivzoy.anilife.app.data.openDesktopBrowser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -85,16 +87,20 @@ internal fun caveSearchUri(title: String): URI {
 
 @Composable
 private fun CaveSearchFallback(title: String) {
+    val scope = rememberCoroutineScope()
     var failure by remember(title) { mutableStateOf<String?>(null) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text("Search Google for this title and ‘adult anime watch online’. Your browser and search provider will receive the query.", color = AniLifeColors.MutedForeground, fontSize = 12.sp)
         GlassButton(onClick = {
-            try {
-                check(Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) { "Browser opening is not available on this system." }
-                Desktop.getDesktop().browse(caveSearchUri(title))
-                failure = null
-            } catch (error: Exception) {
-                failure = error.message ?: "Couldn't open your browser."
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { openDesktopBrowser(caveSearchUri(title)) }
+                    failure = null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failure = "Couldn't open your browser."
+                }
             }
         }) { Text("Search in browser") }
         failure?.let { Text(it, color = AniLifeColors.Destructive, fontSize = 12.sp) }

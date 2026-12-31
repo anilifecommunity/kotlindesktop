@@ -10,7 +10,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import java.awt.Desktop
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.URI
@@ -77,7 +76,9 @@ object DiscordOAuth {
             val codeChallenge = generateCodeChallenge(codeVerifier)
             val stateToken = generateState()
             val url = buildAuthorizeUrl(codeChallenge, stateToken)
-            val code = awaitCallback(url, stateToken)
+            val code = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                awaitCallback(url, stateToken)
+            }
             val token = exchangeCode(code, codeVerifier)
             val user = fetchUser(token)
             storeCredentials(token, user)
@@ -149,11 +150,7 @@ object DiscordOAuth {
             server.start()
             cont.invokeOnCancellation { server.stop(0) }
             try {
-                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                    Desktop.getDesktop().browse(URI.create(url))
-                } else {
-                    throw IllegalStateException("Desktop browsing is not supported.")
-                }
+                openDesktopBrowser(URI.create(url))
             } catch (e: Throwable) {
                 server.stop(0)
                 if (cont.isActive) cont.resumeWithException(e)

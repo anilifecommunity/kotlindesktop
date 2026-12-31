@@ -144,6 +144,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -381,7 +384,7 @@ private fun AniLifeAppContent(
     val playerResolveGeneration = remember { java.util.concurrent.atomic.AtomicLong() }
     val clipboard = LocalClipboardManager.current
     var updateCheckStatus by remember { mutableStateOf<UpdateCheckStatus?>(null) }
-    var checkingForUpdates by remember { mutableStateOf(false) }
+    var updateCheckJob by remember { mutableStateOf<Job?>(null) }
     // The regular library and history are separate from private mode. No account sync or
     // network lookup is needed to create a backup.
     fun saveRecovery(beforeUpdate: Boolean) {
@@ -411,8 +414,11 @@ private fun AniLifeAppContent(
     var shareNotice by remember { mutableStateOf(false) }
 
     suspend fun checkForUpdates(showUpToDate: Boolean) {
-        if (checkingForUpdates || updateSession.state.value.busy) return
-        checkingForUpdates = true
+        if (updateSession.state.value.busy || (showUpToDate && updateCheckJob != null)) return
+        // A channel change supersedes the previous check, including a manual one.
+        val check = currentCoroutineContext().job
+        updateCheckJob?.cancel()
+        updateCheckJob = check
         updateCheckStatus = if (showUpToDate) UpdateCheckStatus.Checking else null
         shareNotice = false
         updateSession.dismiss()
@@ -436,7 +442,7 @@ private fun AniLifeAppContent(
                 "update check failed ${failure::class.java.simpleName}: ${redactForLog(detail ?: "Unknown error")}"
             }
         } finally {
-            checkingForUpdates = false
+            if (updateCheckJob === check) updateCheckJob = null
         }
     }
 
@@ -501,6 +507,7 @@ private fun AniLifeAppContent(
         if (settings.checkUpdatesOnLaunch && !settings.offlineMode) {
             checkForUpdates(showUpToDate = false)
         } else {
+            updateCheckJob?.cancel()
             updateSession.dismiss()
             updateCheckStatus = null
         }
@@ -509,7 +516,7 @@ private fun AniLifeAppContent(
     LaunchedEffect(settings.updateChannel) {
         if (lastUpdateChannel != settings.updateChannel) {
             lastUpdateChannel = settings.updateChannel
-            checkForUpdates(showUpToDate = false)
+            if (!settings.offlineMode) checkForUpdates(showUpToDate = false)
         }
     }
     var mpvBootstrapDone by remember { mutableStateOf(false) }
@@ -599,7 +606,7 @@ private fun AniLifeAppContent(
         playerFullscreen = screen is Screen.Player && settings.fullscreenOnPlayback
         if (screen !is Screen.Player) isPipMode = false
     }
-    val mangaFullscreen = mangaDisplay.fullscreen && (screen is Screen.Manga || screen is Screen.MangaLibrary)
+    val mangaFullscreen = mangaDisplay.fullscreen && (screen is Screen.Manga || screen is Screen.MangaLibrary || screen is Screen.Novels)
     LaunchedEffect(playerFullscreen, mangaFullscreen) { onPlayerFullscreen(playerFullscreen || mangaFullscreen) }
 
     fun navigateTo(next: Screen) {
@@ -1232,7 +1239,7 @@ private fun AniLifeAppContent(
             val jobs by key(queue) { queue.jobs.collectAsState() }
             AppSidebar(
                 current = screen,
-                novelsEnabled = settings.expWebNovels || settings.expLightNovels,
+                novelsEnabled = settings.readersEnabled,
                 hiddenShortcuts = settings.hiddenShortcuts,
                 onNavigate = ::navigateTo,
                 onRandom = ::pickRandom,
@@ -1337,7 +1344,7 @@ private fun AniLifeAppContent(
                         autoDetectStatus = autoDetectStatus,
                         currentVersion = Updater.currentVersion(),
                         updateCheckStatus = updateCheckStatus,
-                        checkingForUpdates = checkingForUpdates,
+                        checkingForUpdates = updateCheckJob != null,
                         onCheckForUpdates = { scope.launch { checkForUpdates(showUpToDate = true) } },
                         releaseNotifier = releaseNotifier,
                     )
@@ -1345,12 +1352,12 @@ private fun AniLifeAppContent(
                         catalog = mediaProviders, settings = settings, onSettingsChange = ::updateSettings,
                         startManga = target is Screen.MangaProviders,
                     )
-                    Screen.Novels -> me.enivzoy.anilife.app.screens.NovelReader(settings, ::goBack)
+                    Screen.Novels -> me.enivzoy.anilife.app.screens.ReaderScreen(settings, ::updateSettings, ::goBack)
                     is Screen.MangaLibrary -> MangaLibraryScreen(
                         settings, ::updateSettings, ::goBack,
                         onProviders = { navigateTo(Screen.MangaProviders) },
                         resumeKey = target.resumeKey,
-                        onOpenNovels = if (settings.expLightNovels || settings.expWebNovels) ({ navigateTo(Screen.Novels) }) else null,
+                        onOpenNovels = if (settings.readersEnabled) ({ navigateTo(Screen.Novels) }) else null,
                         onReading = if (screen === target && !isSillyMode && settings.discordPresenceEnabled) {
                             discordPresence::reportReading
                         } else null,
@@ -1900,7 +1907,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
             onNavigate = ::navigateTo,
             onDismiss = { paletteOpen = false },
             offline = settings.offlineMode, strict = settings.strictFilter,
-            novelsEnabled = settings.expWebNovels || settings.expLightNovels,
+            novelsEnabled = settings.readersEnabled,
             caveMode = isSillyMode,
             mangaEnabled = settings.expManga && !settings.caveIncognito,
         )

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,6 +17,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -30,8 +32,16 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 
-internal data class IndexAsset(val name: String, val url: String)
+internal data class IndexAsset(
+    val name: String,
+    val url: String,
+    val sha256: String? = null,
+    val previous: Set<String> = emptySet(),
+    val gitBlob: String? = null,
+)
 
 internal enum class ProviderAccess { ENABLED, DISABLED, UNAVAILABLE }
 
@@ -72,13 +82,9 @@ internal fun parseIndexAssets(body: String): List<IndexAsset> {
         if (!allowedName.matches(name)) return@mapNotNull null
         val url = (item["download_url"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("https://") }
             ?: return@mapNotNull null
-        // A central catalog must come from this repository, even though manually supplied
-        // manga indexes can live on other HTTPS hosts.
-        if (name.endsWith(".pb") || name.endsWith(".json")) {
-            val rootUrl = "https://raw.githubusercontent.com/Enivzoy/extindex/"
-            if (url != "${rootUrl}main/data/$name" && url != "${rootUrl}refs/heads/main/data/$name") return@mapNotNull null
-        }
-        IndexAsset(name, url)
+        if (url != "${INDEX_ROOT}data/$name" &&
+            url != "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/data/$name") return@mapNotNull null
+        IndexAsset(name, url, gitBlob = item["sha"]?.jsonPrimitive?.contentOrNull)
     }
 }
 
@@ -91,6 +97,8 @@ object ExtensionIndexer {
     private const val STATUS_API_URL = "https://api.github.com/repos/Enivzoy/extindex/contents/check.status?ref=main"
     private const val SCRIPT_URL = "https://raw.githubusercontent.com/Enivzoy/extindex/refs/heads/main/run.java"
     private const val INDEX_URL = "https://api.github.com/repos/Enivzoy/extindex/contents/data"
+    private const val MANIFEST_URL = "${INDEX_ROOT}manifest.json"
+    private const val MANIFEST_API = "https://api.github.com/repos/Enivzoy/extindex/contents/manifest.json?ref=main"
     private const val USER_AGENT = "AniLife-ExtensionIndex"
     private const val MAX_STATUS_BYTES = 64L * 1024
     private const val MAX_SCRIPT_BYTES = 1L * 1024 * 1024
@@ -109,12 +117,15 @@ object ExtensionIndexer {
     private var scriptProcess: Process? = null
     private var closed = false
     private val mutableSyncing = MutableStateFlow(false)
+    private val waitingForModules = MutableStateFlow(false)
     val syncing = mutableSyncing.asStateFlow()
     private val mutableEnabled = MutableStateFlow(false)
     val enabled = mutableEnabled.asStateFlow()
     private val mutableChecked = MutableStateFlow(false)
     val checked = mutableChecked.asStateFlow()
-    @Volatile private var statusUnavailable = false
+    private val unavailable = MutableStateFlow(false)
+    internal val statusUnavailable = unavailable.asStateFlow()
+    private val validator by lazy { WasmAnimeProviders() }
     private val mutableMangaIndexes = MutableStateFlow<List<IndexAsset>>(emptyList())
     internal val mangaIndexes = mutableMangaIndexes.asStateFlow()
 
@@ -128,20 +139,28 @@ object ExtensionIndexer {
 
     private fun beginSync(): Boolean {
         if (!mutableSyncing.compareAndSet(false, true)) return false
+        waitingForModules.value = true
         mutableChecked.value = false
         return true
+    }
+
+    // On a fresh install check.status may return before the first module reaches disk.
+    internal suspend fun awaitModulesIfEmpty(files: WasmProviderFileStore) {
+        if (waitingForModules.value && !files.hasModules()) {
+            kotlinx.coroutines.withTimeoutOrNull(25_000L) { waitingForModules.first { !it } }
+        }
     }
 
     // Join the startup check without waiting for the bootstrap script or module downloads.
     // A new playback request after a network failure can retry without restarting AniLife.
     internal suspend fun awaitPlaybackAccess(): ProviderAccess {
         if (isProviderSystemEnabled) return ProviderAccess.ENABLED
-        if (!checked.value || statusUnavailable) start()
-        return kotlinx.coroutines.withTimeoutOrNull(8_000L) {
+        if (!checked.value || statusUnavailable.value) start()
+        return kotlinx.coroutines.withTimeoutOrNull(9_000L) {
             checked.first { it }
             when {
                 isProviderSystemEnabled -> ProviderAccess.ENABLED
-                statusUnavailable -> ProviderAccess.UNAVAILABLE
+                statusUnavailable.value -> ProviderAccess.UNAVAILABLE
                 else -> ProviderAccess.DISABLED
             }
         } ?: ProviderAccess.UNAVAILABLE
@@ -209,7 +228,7 @@ object ExtensionIndexer {
                         )
                     }
                 }
-                statusUnavailable = ok == null
+                unavailable.value = ok == null
                 setEnabled(ok == true)
                 mutableChecked.value = true
                 if (ok != true) {
@@ -219,12 +238,24 @@ object ExtensionIndexer {
                         else "Provider system disabled by check.status; skipping extension sync")
                     return@runInterruptible
                 }
-                if (attempt("Extension bootstrap script failed") { installScript() } == null) {
-                    RuntimeDiagnostics.extensionFailed()
+            }
+            if (!isProviderSystemEnabled) return
+            // The helper does not supply the catalog. Don't hold up the first playable module.
+            coroutineScope {
+                launch {
+                    runInterruptible(Dispatchers.IO) {
+                        if (attempt("Extension bootstrap script failed") { installScript() } == null) {
+                            RuntimeDiagnostics.extensionFailed()
+                        }
+                    }
                 }
-                attempt("Extension index sync failed") { downloadProviders() }
+                val assets = runInterruptible(Dispatchers.IO) {
+                    attempt("Extension index sync failed") { fetchCatalog() }
+                }
+                if (assets != null) downloadProviders(assets)
             }
         } finally {
+            waitingForModules.value = false
             mutableSyncing.value = false
         }
     }
@@ -300,49 +331,57 @@ object ExtensionIndexer {
     private fun javaName(): String =
         if (System.getProperty("os.name").startsWith("Windows", ignoreCase = true)) "java.exe" else "java"
 
-    private fun downloadProviders() {
-        val (indexes, assets) = parseIndexAssets(getText(INDEX_URL, MAX_INDEX_BYTES))
-            .partition { it.name.endsWith(".pb") }
-        // Publish metadata only. The opt-in reader loads a selected catalog on demand.
-        mutableMangaIndexes.value = indexes
-        if (assets.isEmpty()) {
-            ProviderLog.info("Extension index has no wasm assets")
-            return
-        }
-        val store = WasmProviderFileStore()
-        val directory = store.directory()
-        Files.createDirectories(directory)
-        var downloaded = 0
-        for (asset in assets) {
-            checkRunning()
-            val json = asset.name.endsWith(".json")
-            val target = directory.resolve(if (json) asset.name.removeSuffix(".json") + ".wasm" else asset.name)
-            if (Files.isRegularFile(target)) continue
-            val temporary = Files.createTempFile(directory, ".${asset.name}-", ".part")
+    private fun fetchCatalog(): List<IndexAsset> {
+        val text = try {
+            getText(MANIFEST_URL, MAX_INDEX_BYTES)
+        } catch (_: IOException) {
             try {
-                val bytes = if (json) store.decodeProviderPayload(getText(asset.url, MAX_PROVIDER_JSON_BYTES))
-                    else getBytes(asset.url, MAX_PROVIDER_MODULE_BYTES)
-                require(bytes.size >= 8) { "Extension module is too short." }
-                require(isWasmModule(bytes)) { "Extension module has no WebAssembly header." }
-                Files.write(temporary, bytes)
-                try {
-                    Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE)
-                } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                    Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING)
-                }
-                downloaded++
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (interrupted: InterruptedException) {
-                throw interrupted
-            } catch (failure: Exception) {
-                checkRunning()
-                ProviderLog.warn("Could not download extension ${asset.name}", failure)
-            } finally {
-                Files.deleteIfExists(temporary)
+                getText(MANIFEST_API, MAX_INDEX_BYTES)
+            } catch (second: IndexHttpError) {
+                // During rollout an older ExtIndex can still bootstrap a fresh installation.
+                if (second.status != 404) throw second
+                return parseIndexAssets(getText(INDEX_URL, MAX_INDEX_BYTES))
             }
         }
-        if (downloaded > 0) ProviderLog.info("Downloaded $downloaded extension module(s)")
+        return parseProviderManifest(text)
+    }
+
+    private suspend fun downloadProviders(catalog: List<IndexAsset>) {
+        val (indexes, assets) = catalog.partition { it.name.endsWith(".pb") }
+        mutableMangaIndexes.value = indexes
+        val store = WasmProviderFileStore()
+        val preferMirror = AtomicBoolean()
+        val installer = ProviderUpdates(store, validator::validateCandidate) { asset ->
+            fetchProvider(asset, store, mirrorFirst = preferMirror.get()) { url, limit ->
+                try {
+                    getBytes(url, limit)
+                } catch (failure: IOException) {
+                    if (url == asset.url) preferMirror.set(true)
+                    throw failure
+                }
+            }
+        }
+        val installed = AtomicInteger()
+        val remaining = java.util.concurrent.ConcurrentLinkedQueue(assets)
+        coroutineScope {
+            repeat(minOf(3, assets.size)) {
+                launch(Dispatchers.IO) {
+                    while (true) {
+                        ensureActive()
+                        val asset = remaining.poll() ?: break
+                        runInterruptible {
+                            attempt("Could not update extension ${asset.name}") {
+                                if (installer.install(asset)) {
+                                    installed.incrementAndGet()
+                                    waitingForModules.value = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (installed.get() > 0) ProviderLog.info("Installed or updated ${installed.get()} extension module(s)")
     }
 
     private fun getText(url: String, limit: Long): String =
@@ -353,18 +392,23 @@ object ExtensionIndexer {
         require(uri.scheme == "https") { "Extension index requests must use HTTPS." }
         val host = uri.host?.lowercase() ?: error("Extension index URL has no host.")
         when (host) {
-            "api.github.com" -> require(url == INDEX_URL || url == STATUS_API_URL) {
+            "api.github.com" -> require(url == INDEX_URL || url == STATUS_API_URL || url == MANIFEST_API) {
                 "Extension index request has an unexpected API path."
             }
             "raw.githubusercontent.com" -> require(uri.path.orEmpty().startsWith("/Enivzoy/extindex/")) {
                 "Extension index request has an unexpected repository path."
             }
+            "cdn.jsdelivr.net" -> require(url.startsWith(INDEX_CDN)) { "Unexpected extension mirror path." }
             else -> error("Extension index host is not allowed: $host")
         }
         val request = HttpRequest.newBuilder(uri)
-            .timeout(Duration.ofSeconds(if (url == STATUS_URL || url == STATUS_API_URL) 3 else 30))
+            .timeout(Duration.ofSeconds(when (url) {
+                STATUS_URL, STATUS_API_URL -> 4
+                MANIFEST_URL, MANIFEST_API, SCRIPT_URL -> 8
+                else -> 15
+            }))
             .header("User-Agent", USER_AGENT)
-            .header("Accept", if (url == STATUS_API_URL) "application/vnd.github.raw+json" else "application/vnd.github+json, text/plain, */*")
+            .header("Accept", if (url == STATUS_API_URL || url == MANIFEST_API) "application/vnd.github.raw+json" else "application/vnd.github+json, text/plain, */*")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .GET()
             .build()
@@ -376,7 +420,7 @@ object ExtensionIndexer {
         val body = response.body()
         try {
             if (response.statusCode() !in 200..299) {
-                throw IllegalStateException("Extension index request failed (HTTP ${response.statusCode()}).")
+                throw IndexHttpError(response.statusCode())
             }
             return readCapped(body, limit)
         } finally {
@@ -399,10 +443,45 @@ object ExtensionIndexer {
         return output.toByteArray()
     }
 
-    private fun isWasmModule(bytes: ByteArray): Boolean {
-        if (bytes.size < 8) return false
-        val core = byteArrayOf(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
-        val component = byteArrayOf(0, 0x61, 0x73, 0x6d, 0x0d, 0, 1, 0)
-        return bytes.copyOfRange(0, 8).contentEquals(core) || bytes.copyOfRange(0, 8).contentEquals(component)
+}
+
+internal class IndexHttpError(val status: Int) : IOException("Extension index request failed (HTTP $status).")
+
+/** Retry a transient failure on a separate host, always verifying against GitHub's catalog. */
+internal fun fetchProvider(
+    asset: IndexAsset,
+    store: WasmProviderFileStore,
+    pause: (Long) -> Unit = Thread::sleep,
+    mirrorFirst: Boolean = false,
+    request: (String, Long) -> ByteArray,
+): ByteArray {
+    val json = asset.name.endsWith(".json")
+    val limit = if (json) MAX_PROVIDER_JSON_BYTES else MAX_PROVIDER_MODULE_BYTES
+    var last: Exception? = null
+    val mirror = INDEX_CDN + asset.name
+    val urls = if (mirrorFirst) listOf(mirror, asset.url, mirror) else listOf(asset.url, mirror, asset.url)
+    var throttled: String? = null
+    for ((attempt, url) in urls.withIndex()) {
+        if (url == throttled) break
+        if (attempt > 0) pause(250L shl (attempt - 1))
+        try {
+            val raw = request(url, limit)
+            val bytes = if (json) store.decodeProviderPayload(raw.toString(Charsets.UTF_8)) else raw
+            if (asset.sha256 != null) {
+                require(providerSha256(bytes) == asset.sha256) { "Provider checksum mismatch" }
+            } else {
+                // GitHub's legacy contents endpoint identifies the file by its Git blob ID.
+                val git = java.security.MessageDigest.getInstance("SHA-1")
+                git.update("blob ${raw.size}\u0000".toByteArray())
+                require(java.util.HexFormat.of().formatHex(git.digest(raw)) == asset.gitBlob) { "Git blob mismatch" }
+            }
+            return bytes
+        } catch (failure: IOException) {
+            if (failure is IndexHttpError && failure.status in listOf(403, 429)) throttled = url
+            last = failure
+        } catch (failure: IllegalArgumentException) {
+            last = failure
+        }
     }
+    throw IOException("Provider download failed after retries", last)
 }

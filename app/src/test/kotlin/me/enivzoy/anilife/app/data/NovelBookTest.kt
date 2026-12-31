@@ -1,5 +1,6 @@
 package me.enivzoy.anilife.app.data
 
+import me.enivzoy.anilife.app.readers.text.*
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.io.TempDir
 import java.net.InetAddress
@@ -91,14 +92,41 @@ class NovelBookTest {
     }
 
     @Test
+    fun savedMarksAreBoundedAndNeverContainBookText(@TempDir root: Path) = runBlocking {
+        val key = "https://example.org/book?token=hidden"
+        val book = NovelBook("Road", listOf(NovelChapter("Journey", listOf("A quiet train."))))
+        val heading = NovelMark(0, 0, 16)
+        val highlight = NovelMark(0, 1, 45, 2, 7)
+        val place = NovelPosition(0, 1, 18, 95, 47, listOf(heading, highlight))
+        val store = NovelPositions(root.toFile())
+        store.save(key, place)
+        assertEquals(place, store.load(key))
+        assertEquals("Journey", heading.excerpt(book))
+        assertEquals("quiet", highlight.excerpt(book))
+        assertNull(highlight.copy(end = 40).excerpt(book))
+        assertNull(highlight.copy(chapter = 8).excerpt(book))
+        assertEquals(NovelPosition(), store.load("different"))
+        val file = root.toFile().listFiles()!!.single()
+        assertTrue(file.readText().all { it.isDigit() || it == ',' || it == '\n' })
+        file.appendText("\n0,1,-1,0,0\n0,1,1,8,3\ninvalid")
+        assertEquals(place, store.load(key))
+        store.save(key, place.copy(marks = List(400) { NovelMark(0, 1, it) }))
+        assertEquals(NOVEL_MARK_LIMIT, store.load(key).marks.size)
+    }
+
+    @Test
     fun progressRoundTripsWithoutStoringAUrlAndCorruptDataFallsBack(@TempDir root: Path) = runBlocking {
         val key = "https://example.org/chapter?query=example"
         val store = NovelPositions(root.toFile())
-        val expected = NovelPosition(3, 10, 22)
+        val expected = NovelPosition(3, 10, 22, 140)
         store.save(key, expected)
         assertEquals(expected, NovelPositions(root.toFile()).load(key))
         val saved = root.toFile().listFiles().orEmpty().single()
-        assertEquals("3,10,22", saved.readText())
+        assertEquals("3,10,22,140", saved.readText())
+        saved.writeText("3,10,22")
+        assertEquals(NovelPosition(3, 10, 22), store.load(key))
+        saved.writeText("3,10,22,2147483647")
+        assertEquals(NovelPosition(3, 10, 22), store.load(key))
         assertFalse("example" in saved.name)
         saved.writeText("bad")
         assertEquals(NovelPosition(), store.load(key))

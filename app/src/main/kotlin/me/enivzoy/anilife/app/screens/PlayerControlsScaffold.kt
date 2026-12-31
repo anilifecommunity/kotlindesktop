@@ -1,5 +1,8 @@
 package me.enivzoy.anilife.app.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -57,6 +61,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import me.enivzoy.anilife.app.player.TimelinePreview
+import me.enivzoy.anilife.app.ui.appTween
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
@@ -74,6 +79,31 @@ private fun PlayerChromeBox(
             BoxWithConstraints(Modifier.fillMaxSize(), content = content)
         }
     }
+}
+
+/** Prompts have their own lifetime and must stay above the scrims but below previews and panels. */
+@Composable
+internal fun BoxScope.PlayerControlLayers(
+    visible: Boolean,
+    prompts: @Composable () -> Unit,
+    controls: @Composable () -> Unit,
+) {
+    val enter = fadeIn(appTween(180))
+    val exit = fadeOut(appTween(260))
+    AnimatedVisibility(visible, Modifier.fillMaxSize(), enter, exit) {
+        PlayerChromeBox(Modifier.fillMaxSize()) {
+            Box(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().height(150.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.76f), Color.Transparent))),
+            )
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(260.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f), Color.Black.copy(alpha = 0.96f)))),
+            )
+        }
+    }
+    Box(Modifier.align(Alignment.BottomEnd).padding(end = 36.dp, bottom = 148.dp)) { prompts() }
+    AnimatedVisibility(visible, Modifier.fillMaxSize(), enter, exit) { controls() }
 }
 
 @Composable
@@ -125,15 +155,6 @@ internal fun PlayerControlsScaffold(
         val sideButton = if (compact || docked) 40.dp else metrics.sideButtonSize
         val sideGlyph = if (compact || docked) 17.dp else metrics.sideGlyphSize
         val playButton = if (compact || docked) 52.dp else metrics.playButtonSize
-        Box(
-            Modifier.align(Alignment.TopCenter).fillMaxWidth().height(150.dp)
-                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.76f), Color.Transparent))),
-        )
-        Box(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(260.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f), Color.Black.copy(alpha = 0.96f)))),
-        )
-
         Row(
             Modifier.align(Alignment.TopStart).fillMaxWidth().padding(horizontal = metrics.horizontalPadding, vertical = metrics.barTopPadding),
             verticalAlignment = Alignment.CenterVertically,

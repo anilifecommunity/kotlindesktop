@@ -165,6 +165,7 @@ data class AppSettings(
     val backgroundMode: BackgroundMode = BackgroundMode.AURORA,
     val performanceMode: Boolean = false,
     val offlineMode: Boolean = false,
+    val streamingDownloadMiB: Int = 0,
     val playerControlLayout: String = "classic",
     val ambientCinema: Boolean = false,
     val autoplayCountdownSeconds: Int = 8,
@@ -180,6 +181,7 @@ data class AppSettings(
     val mangaShortcutOverrides: String = "",
     val expLightNovels: Boolean = false,
     val expWebNovels: Boolean = false,
+    val expComics: Boolean = false,
     val activityPill: Boolean = false,
     val compactInterface: Boolean = false,
     val hiddenShortcuts: String = "",
@@ -290,13 +292,15 @@ data class AppSettings(
         )
 
     /** Opt-in experimental features. Default-on compatibility toggles are exposed elsewhere. */
+    val readersEnabled: Boolean get() = expComics || expLightNovels || expWebNovels
+
     val experimentalFeaturesEnabled: Boolean
         get() = expAsyncFetching ||
             expPagination ||
             expInfiniteHome ||
             expServerSelectionAvailability ||
             expMenuAmbience ||
-            expManga || expWebNovels || expLightNovels ||
+            expManga || readersEnabled ||
             uiLanguage != UiLanguage.ENGLISH ||
             expSmartDownloads ||
             (expSmartDownloads && expSmartDownloadsFast4K)
@@ -311,21 +315,18 @@ data class AppSettings(
             if (expManga) add("manga")
             if (expLightNovels) add("light-novels")
             if (expWebNovels) add("web-novels")
+            if (expComics) add("local-comics")
             if (uiLanguage != UiLanguage.ENGLISH) add("interface-language")
             if (expSmartDownloads) add("smart-downloads")
             if (expSmartDownloads && expSmartDownloadsFast4K) add("smart-downloads-fast-4k")
         }
 
-    /**
-     * Diagnostics are forced on while an opt-in experimental feature is active. The saved
-     * preference is never overwritten, so disabling the last experiment restores it exactly.
-     */
+    // The stored preference survives both experimental features and Linux preview builds.
     val effectiveDiagnosticsEnabled: Boolean
-        get() = diagnosticsEnabled || experimentalFeaturesEnabled
+        get() = diagnosticsEnabled || diagnosticsLocked
 
-    /** The diagnostics toggle is locked while an opt-in experimental feature is active. */
     val diagnosticsLocked: Boolean
-        get() = experimentalFeaturesEnabled
+        get() = DiagnosticLogging.linuxPreview || experimentalFeaturesEnabled
 }
 
 private sealed interface HolidaySnapshotRead {
@@ -484,6 +485,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             themeMode = properties.getProperty("themeMode", "DEFAULT"),
             backgroundMode = BackgroundMode.parse(properties.getProperty("backgroundMode")),
             performanceMode = properties.getProperty("performanceMode")?.toBooleanStrictOrNull() ?: defaultPerformanceMode(),
+            streamingDownloadMiB = properties.getProperty("streamingDownloadMiB")?.toIntOrNull()?.takeIf { it in streamingDownloadOptions } ?: 0,
             offlineMode = properties.getProperty("offlineMode")?.toBooleanStrictOrNull() ?: false,
             playerControlLayout = properties.getProperty("playerControlLayout") ?: "classic",
             ambientCinema = properties.getProperty("ambientCinema")?.toBooleanStrictOrNull() ?: false,
@@ -501,6 +503,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             mangaShortcutOverrides = properties.getProperty("mangaShortcutOverrides", ""),
             expLightNovels = properties.getProperty("expLightNovels")?.toBooleanStrictOrNull() ?: false,
             expWebNovels = properties.getProperty("expWebNovels")?.toBooleanStrictOrNull() ?: false,
+            expComics = properties.getProperty("expComics")?.toBooleanStrictOrNull() ?: false,
             activityPill = properties.getProperty("activityPill")?.toBooleanStrictOrNull() ?: false,
             compactInterface = properties.getProperty("compactInterface")?.toBooleanStrictOrNull() ?: false,
             hiddenShortcuts = properties.getProperty("hiddenShortcuts") ?: "",
@@ -699,6 +702,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("themeMode", settings.themeMode)
             setProperty("backgroundMode", settings.backgroundMode.name)
             setProperty("performanceMode", settings.performanceMode.toString())
+            setProperty("streamingDownloadMiB", settings.streamingDownloadMiB.toString())
             setProperty("offlineMode", settings.offlineMode.toString())
             setProperty("playerControlLayout", settings.playerControlLayout)
             setProperty("ambientCinema", settings.ambientCinema.toString())
@@ -715,6 +719,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("mangaShortcutOverrides", settings.mangaShortcutOverrides)
             setProperty("expLightNovels", settings.expLightNovels.toString())
             setProperty("expWebNovels", settings.expWebNovels.toString())
+            setProperty("expComics", settings.expComics.toString())
             setProperty("activityPill", settings.activityPill.toString())
             setProperty("compactInterface", settings.compactInterface.toString())
             setProperty("hiddenShortcuts", settings.hiddenShortcuts)
@@ -843,7 +848,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         mangaPort = mangaPort.takeIf { it in 1..65535 } ?: 4567,
         mangaZoom = mangaZoom.coerceIn(50, 250),
         mangaSource = mangaSource.trim().take(128),
-        mangaMatches = mangaMatches.filter { it.matches(Regex("""\d{1,5}:\d{1,19}:-?\d{1,19}:\d{1,10}""")) }.takeLast(100),
+        mangaMatches = mangaMatches.filter { it.matches(Regex("""\d{1,5}:-?\d{1,19}:-?\d{1,19}:\d{1,10}""")) }.takeLast(100),
         mangaIndex = mangaIndex.trim().take(2048),
         audio = if (audio == "dub") "dub" else "sub",
         preferredAudioLanguage = preferredAudioLanguage?.let { AudioLanguages.parse(it)?.code }
@@ -854,6 +859,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
         contentScale = contentScale.takeIf { it in contentScales } ?: "fit",
         screenshotResolution = screenshotResolution.takeIf { it in screenshotResolutions } ?: "native",
         skipButtonSeconds = skipButtonSeconds.coerceIn(10, 180),
+        streamingDownloadMiB = streamingDownloadMiB.takeIf { it in streamingDownloadOptions } ?: 0,
         aniListSubmitPercent = aniListSubmitPercent.coerceIn(10, 100),
         volume = volume.coerceIn(0, 100),
         subtitleScale = subtitleScale.takeIf(Float::isFinite)?.coerceIn(0.5f, 2f) ?: 1f,

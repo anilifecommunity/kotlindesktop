@@ -738,15 +738,15 @@ private fun DetailContent(
         if (libraryActionError != null) notice = "Couldn't update AniList" to libraryActionError
     }
 
-    if (notice != null) {
+    notice?.let { (heading, message) ->
         AlertDialog(
             onDismissRequest = { notice = null },
             modifier = Modifier.appEnter(),
             containerColor = AniLifeColors.Card,
             titleContentColor = AniLifeColors.Foreground,
             textContentColor = AniLifeColors.MutedForeground,
-            title = { Text(notice!!.first, fontWeight = FontWeight.SemiBold) },
-            text = { Text(notice!!.second, fontSize = 14.sp, lineHeight = 21.sp) },
+            title = { Text(heading, fontWeight = FontWeight.SemiBold) },
+            text = { Text(message, fontSize = 14.sp, lineHeight = 21.sp) },
             confirmButton = {
                 TextButton(onClick = { notice = null }) {
                     Text("Close", color = AniLifeColors.Primary, fontWeight = FontWeight.SemiBold)

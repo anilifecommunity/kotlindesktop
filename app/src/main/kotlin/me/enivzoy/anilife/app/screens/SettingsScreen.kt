@@ -161,6 +161,9 @@ import me.enivzoy.anilife.app.data.AutoDetectStatus
 import me.enivzoy.anilife.app.data.AutoDetectSkipReason
 import me.enivzoy.anilife.app.data.AutoDetectSkipped
 import me.enivzoy.anilife.app.data.BackupDocument
+import me.enivzoy.anilife.app.data.BackupSettings
+import me.enivzoy.anilife.app.data.selectedSections
+import me.enivzoy.anilife.app.data.streamingDownloadOptions
 import me.enivzoy.anilife.app.data.DataTransfer
 import me.enivzoy.anilife.app.data.RestoreSummary
 import me.enivzoy.anilife.app.data.MalImportSummary
@@ -604,7 +607,8 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("Test connection", SettingsPage.App, "network latency anilist extindex", UiText.NET_TEST),
     SettingSearchEntry("Proxy", SettingsPage.App, "network socks4 socks5 http proxy rate limit", UiText.PROXY),
     SettingSearchEntry("Menu Ambience", SettingsPage.App, "experimental relaxing music background soundtrack", UiText.APP_AMBIENCE),
-    SettingSearchEntry("Manga", SettingsPage.App, "experimental reader suwayomi extensions web novels light novels webnovels lightnovels", UiText.MANGA),
+    SettingSearchEntry("Manga", SettingsPage.App, "experimental reader suwayomi extensions", UiText.MANGA),
+    SettingSearchEntry("Readers", SettingsPage.App, "experimental plugin import local comics cbz zip epub web novels light novels webnovels lightnovels", UiText.NOVELS),
     SettingSearchEntry("Interface language", SettingsPage.App, "experimental chinese english translation preview", UiText.INTERFACE_LANGUAGE),
     SettingSearchEntry("Default audio", SettingsPage.Player, "playback version audio sub dubbed language track", UiText.SETTING_AUDIO_DEFAULT),
     SettingSearchEntry("Ambient cinema", SettingsPage.Player, "video color letterbox glow", UiText.PLAYER_AMBIENT),
@@ -1733,6 +1737,17 @@ private fun DownloadSettings(
     SettingsRow(uiText(UiText.OFFLINE_MODE), uiText(UiText.OFFLINE_HELP)) {
         SettingsSwitch(settings.offlineMode) { enabled -> onSettingsChange { it.copy(offlineMode = enabled) } }
     }
+    SettingsRow(
+        shelfText("Download speed while streaming", "在线播放时的下载速度"),
+        shelfText("Limit TurboDL and compatibility downloads per engine while a video plays online. Pausing or leaving restores full speed. External FFmpeg transfers are unaffected.",
+            "在线播放时按下载引擎限速。暂停或退出播放器后恢复全速。外部 FFmpeg 传输不受影响。"),
+    ) {
+        SettingsDropdown(
+            choices = streamingDownloadOptions.map { it.toString() to if (it == 0) shelfText("Unlimited", "不限速") else "$it MiB/s" },
+            selected = settings.streamingDownloadMiB.toString(),
+            onSelect = { value -> onSettingsChange { it.copy(streamingDownloadMiB = value.toInt()) } },
+        )
+    }
     DownloadStorageCleanup()
     SettingsRow(
         uiText(UiText.DL_SETTING_FOLDER),
@@ -2570,7 +2585,7 @@ internal fun AppearanceSettings(
             val shortcuts = listOfNotNull(
                 UiText.BROWSE, UiText.SCHEDULE, UiText.LIBRARY,
                 UiText.MANGA_LIBRARY.takeIf { settings.expManga },
-                UiText.NOVELS.takeIf { settings.expLightNovels || settings.expWebNovels },
+                UiText.NOVELS.takeIf { settings.readersEnabled },
                 UiText.DOWNLOADS, UiText.PROVIDERS, UiText.SPOTIFY, UiText.RANDOM_PICK,
             )
             val hidden = settings.hiddenShortcuts.split(',')
@@ -2742,6 +2757,9 @@ internal fun AppearanceSettings(
 @Composable
 private fun TypefaceSettings(settings: AppSettings, onSettingsChange: ((AppSettings) -> AppSettings) -> Unit) {
     val chooseFontTitle = uiText(UiText.APPEARANCE_CHOOSE_FONT)
+    val fontFilesLabel = uiText(UiText.CAPTION_FONT_FILES)
+    var fontError by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val custom = settings.appFontFile.isNotBlank()
     SettingsSection(uiText(UiText.APPEARANCE_TYPEFACE)) {
         BoxWithConstraints(
@@ -2778,6 +2796,31 @@ private fun TypefaceSettings(settings: AppSettings, onSettingsChange: ((AppSetti
                 }
                 GlassButton(
                     onClick = {
+                        if (me.enivzoy.anilife.app.data.linuxHost()) {
+                            // FileDialog uses GTK on Linux, independently of the Compose renderer.
+                            fontError = false
+                            val file = try {
+                                val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
+                                val chooser = JFileChooser().apply {
+                                    dialogTitle = chooseFontTitle
+                                    isAcceptAllFileFilterUsed = false
+                                    fileFilter = FileNameExtensionFilter(fontFilesLabel, "ttf", "otf")
+                                }
+                                if (chooser.showOpenDialog(owner) != JFileChooser.APPROVE_OPTION) return@GlassButton
+                                chooser.selectedFile ?: return@GlassButton
+                            } catch (_: Exception) {
+                                fontError = true
+                                return@GlassButton
+                            }
+                            scope.launch {
+                                val valid = withContext(Dispatchers.IO) {
+                                    runCatching { java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, file) }.isSuccess
+                                }
+                                if (valid) onSettingsChange { it.copy(appFontFile = file.absolutePath) }
+                                else fontError = true
+                            }
+                            return@GlassButton
+                        }
                         val dialog = java.awt.FileDialog(null as java.awt.Frame?, chooseFontTitle, java.awt.FileDialog.LOAD)
                         try {
                             dialog.isVisible = true
@@ -2792,6 +2835,7 @@ private fun TypefaceSettings(settings: AppSettings, onSettingsChange: ((AppSetti
                     leadingIcon = Icons.Rounded.FolderOpen,
                     containerColor = AniLifeColors.SettingsControl,
                 ) { Text(uiText(UiText.APPEARANCE_CHOOSE_FONT_FILE), fontSize = 13.sp) }
+                if (fontError) Text(uiText(UiText.CAPTION_FONT_ERROR), color = AniLifeColors.Destructive)
             }
         }
     }
@@ -3117,6 +3161,11 @@ private fun DataSettings(
     SettingsNote(uiText(UiText.DATA_DOWNLOADS_HELP))
 
     pendingRestore?.let { document ->
+        val settingsCount = remember(document) { BackupSettings.applyTo(AppSettings(), document.settings).second }
+        val progressCount = remember(document) { document.history.count { !it.fromRemote } }
+        var preferences by remember(document) { mutableStateOf(settingsCount > 0) }
+        var saved by remember(document) { mutableStateOf(document.watchlist.isNotEmpty()) }
+        var progress by remember(document) { mutableStateOf(progressCount > 0) }
         AlertDialog(
             onDismissRequest = { pendingRestore = null },
             modifier = Modifier.appEnter(),
@@ -3125,15 +3174,31 @@ private fun DataSettings(
             textContentColor = AniLifeColors.MutedForeground,
             title = { Text(uiText(UiText.DATA_RESTORE_CONFIRM), fontWeight = FontWeight.SemiBold) },
             text = {
-                Text(
-                    uiText(UiText.DATA_RESTORE_CONFIRM_HELP, backupDescription(document)),
-                    fontSize = 14.sp,
-                    lineHeight = 21.sp,
-                )
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(uiText(UiText.DATA_RESTORE_CONFIRM_HELP, backupDescription(document)), fontSize = 14.sp, lineHeight = 21.sp)
+                    SettingsRow(shelfText("Settings", "设置") + " ($settingsCount)") {
+                        SettingsSwitch(preferences, enabled = settingsCount > 0) { preferences = it }
+                    }
+                    SettingsRow(shelfText("Saved anime", "已保存的动画") + " (${document.watchlist.size})") {
+                        SettingsSwitch(saved, enabled = document.watchlist.isNotEmpty()) { saved = it }
+                    }
+                    SettingsRow(shelfText("Continue Watching", "继续观看") + " ($progressCount)") {
+                        SettingsSwitch(progress, enabled = progressCount > 0) { progress = it }
+                    }
+                    if (settingsCount + document.watchlist.size + progressCount == 0) {
+                        Text(shelfText("This backup has no compatible entries.", "此备份没有兼容的条目。"))
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = { pendingRestore = null; restore(document) }) {
-                    Text(uiText(UiText.DATA_RESTORE_BUTTON), color = AniLifeColors.Primary, fontWeight = FontWeight.SemiBold)
+                TextButton(
+                    enabled = preferences || saved || progress,
+                    onClick = {
+                        pendingRestore = null
+                        restore(document.selectedSections(preferences, saved, progress))
+                    },
+                ) {
+                    Text(uiText(UiText.DATA_RESTORE_BUTTON), fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -3304,12 +3369,7 @@ private fun AppSettingsPage(
                 onSettingsChange { it.copy(mangaAutoCleanup = on) }
             }
         }
-        ExperimentalRow(uiText(UiText.WEB_NOVELS), uiText(UiText.WEB_HELP), settings.expWebNovels) { on ->
-            onSettingsChange { it.copy(expWebNovels = on) }
-        }
-        ExperimentalRow(uiText(UiText.LIGHT_NOVELS), uiText(UiText.EPUB_HELP), settings.expLightNovels) { on ->
-            onSettingsChange { it.copy(expLightNovels = on) }
-        }
+        ReaderSettings(settings, onSettingsChange)
         ExperimentalRow(
             title = uiText(UiText.APP_AMBIENCE),
             description = uiText(UiText.APP_AMBIENCE_HELP),
@@ -3470,15 +3530,19 @@ private fun DiagnosticsSettings(
     var saving by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<UiText?>(null) }
     val title = uiText(UiText.DIAG_EXPORT)
-    val requiredByExperiment = settings.diagnosticsLocked
+    val locked = settings.diagnosticsLocked
     SettingsSection(uiText(UiText.DIAGNOSTICS)) {
         SettingsRow(
             uiText(UiText.DIAGNOSTIC_LOGGING),
-            uiText(if (requiredByExperiment) UiText.DIAGNOSTIC_REQUIRED else UiText.DIAGNOSTIC_HELP),
+            uiText(when {
+                me.enivzoy.anilife.app.data.DiagnosticLogging.linuxPreview -> UiText.DIAGNOSTIC_LINUX_PREVIEW
+                locked -> UiText.DIAGNOSTIC_REQUIRED
+                else -> UiText.DIAGNOSTIC_HELP
+            }),
         ) {
             SettingsSwitch(
                 checked = settings.effectiveDiagnosticsEnabled,
-                enabled = !requiredByExperiment,
+                enabled = !locked,
             ) { enabled ->
                 onSettingsChange { it.copy(diagnosticsEnabled = enabled) }
             }
@@ -3505,7 +3569,7 @@ private fun DiagnosticsSettings(
         }
         result?.let { SettingsNote(uiText(it)) }
         SettingsNote(uiText(UiText.DIAGNOSTIC_PRIVACY))
-        if (requiredByExperiment) {
+        if (locked && !me.enivzoy.anilife.app.data.DiagnosticLogging.linuxPreview) {
             SettingsNote(uiText(UiText.DIAGNOSTIC_UNLOCK))
         }
         if (me.enivzoy.anilife.app.data.DiagnosticLogging.suppressedForSession) {

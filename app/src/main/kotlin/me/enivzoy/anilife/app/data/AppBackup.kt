@@ -48,6 +48,13 @@ data class BackupHistoryEntry(
     val fromRemote: Boolean,
 )
 
+/** Filter before looking up titles or writing to any local or connected store. */
+internal fun BackupDocument.selectedSections(settings: Boolean, saved: Boolean, progress: Boolean) = copy(
+    settings = if (settings) this.settings else JsonObject(emptyMap()),
+    watchlist = if (saved) watchlist else emptyList(),
+    history = if (progress) history else emptyList(),
+)
+
 data class BackupDocument(
     val createdAt: Long = 0L,
     val appVersion: String = "",

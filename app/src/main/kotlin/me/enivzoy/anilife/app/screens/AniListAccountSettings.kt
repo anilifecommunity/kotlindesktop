@@ -44,6 +44,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import me.enivzoy.anilife.app.data.linuxHost
+import me.enivzoy.anilife.app.ui.UiText
+import me.enivzoy.anilife.app.ui.uiText
 import me.enivzoy.anilife.app.data.AniListConnection
 import me.enivzoy.anilife.app.data.AniListRepository
 import me.enivzoy.anilife.app.data.AniListSync
@@ -53,7 +58,7 @@ import me.enivzoy.anilife.app.ui.appEnter
 
 @Composable
 fun AniListAccountSettings(repository: AniListRepository) {
-    val user by AniListSync.user.collectAsState()
+    val user = AniListSync.user.collectAsState().value
     val entries by AniListSync.entries.collectAsState()
     val syncStatus by AniListSync.status.collectAsState()
     val localEntries by repository.libraryEntries.collectAsState()
@@ -68,7 +73,8 @@ fun AniListAccountSettings(repository: AniListRepository) {
 
     val remoteIds = remember(entries) { entries.mapTo(mutableSetOf()) { it.anime.id } }
     val localOnly = remember(localEntries, remoteIds) { localEntries.filterNot { it.id in remoteIds } }
-    val connecting = syncStatus.connection == AniListConnection.CONNECTING || syncStatus.syncing
+    var opening by remember { mutableStateOf(false) }
+    val connecting = opening || syncStatus.connection == AniListConnection.CONNECTING || syncStatus.syncing
 
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -123,13 +129,13 @@ fun AniListAccountSettings(repository: AniListRepository) {
 
         if (user != null) {
             Text(
-                "Your account has ${entries.size} anime. Episode progress syncs when playback reaches the end.",
+                "Your account has ${entries.size} anime. You can adjust when episodes count as watched in Player settings.",
                 color = AniLifeColors.MutedForeground,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,
             )
             Text(
-                "Score format: ${user!!.scoreFormat.name.replace("POINT_", "").replace('_', ' ')}",
+                "Score format: ${user.scoreFormat.name.replace("POINT_", "").replace('_', ' ')}",
                 color = AniLifeColors.MutedForeground,
                 fontSize = 11.sp,
             )
@@ -178,11 +184,14 @@ fun AniListAccountSettings(repository: AniListRepository) {
                 Button(
                     onClick = {
                         actionError = null
-                        try {
-                            AniListSync.beginAuth()
-                            showTokenField = true
-                        } catch (failure: Throwable) {
-                            actionError = failure.message ?: "Couldn't open AniList sign-in."
+                        scope.launch {
+                            opening = true
+                            try {
+                                actionError = launchAniListLogin()
+                                showTokenField = actionError == null || linuxHost()
+                            } finally {
+                                opening = false
+                            }
                         }
                     },
                     enabled = !connecting,
@@ -197,6 +206,7 @@ fun AniListAccountSettings(repository: AniListRepository) {
                 }
             }
             if (showTokenField) {
+                LinuxAniListLoginLink()
                 Text(
                     "After approving access in your browser, paste the access token from the redirect URL (or paste the full URL). Tokens are private and expire.",
                     color = AniLifeColors.MutedForeground,
@@ -305,4 +315,30 @@ fun AniListAccountSettings(repository: AniListRepository) {
             textContentColor = AniLifeColors.Foreground,
         )
     }
+}
+
+internal suspend fun launchAniListLogin(): String? = try {
+    withContext(Dispatchers.IO) { AniListSync.beginAuth() }
+    null
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    "Couldn't open AniList sign-in automatically."
+}
+
+@Composable
+internal fun LinuxAniListLoginLink() {
+    if (!linuxHost()) return
+    val url = remember { runCatching { AniListSync.authorizationUrl() }.getOrNull() } ?: return
+    var showUrl by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+    TextButton(onClick = {
+        copied = runCatching {
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(url), null)
+        }.isSuccess
+        showUrl = !copied
+    }) {
+        Text(uiText(if (copied) UiText.SIGN_IN_LINK_COPIED else UiText.COPY_SIGN_IN_LINK))
+    }
+    if (showUrl) androidx.compose.foundation.text.selection.SelectionContainer { Text(url) }
 }
