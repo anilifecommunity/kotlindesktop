@@ -1,6 +1,6 @@
 name: Update
 
-# Manual only. Runs the checks, then runs build.yml, then posts a patch note to Discord.
+# Manual only. Runs build.yml (which tests), then posts a patch note to Discord.
 # Needs a repository secret named DISCORD_WEBHOOK_URL.
 on:
   workflow_dispatch:
@@ -11,85 +11,18 @@ concurrency:
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
-  check:
-    if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
-    outputs:
-      total: ${{ steps.count.outputs.total }}
-      passed: ${{ steps.count.outputs.passed }}
-      failed: ${{ steps.count.outputs.failed }}
-      skipped: ${{ steps.count.outputs.skipped }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: gradle
-
-      - name: Run checks
-        run: .\gradlew check --no-daemon --no-configuration-cache
-
-      - name: Count tests
-        id: count
-        run: |
-          $total = 0; $failed = 0; $skipped = 0
-          $files = Get-ChildItem -Recurse -Filter 'TEST-*.xml' |
-            Where-Object { $_.FullName -match '[\\/]build[\\/]test-results[\\/]' }
-          foreach ($file in $files) {
-            $suite = ([xml](Get-Content -Raw $file.FullName)).testsuite
-            $total += [int]$suite.tests
-            $failed += [int]$suite.failures + [int]$suite.errors
-            $skipped += [int]$suite.skipped
-          }
-          $passed = $total - $failed - $skipped
-          "total=$total", "passed=$passed", "failed=$failed", "skipped=$skipped" |
-            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "Tests: $passed passed, $failed failed, $skipped skipped, $total total"
-
+  # build.yml runs the tests itself, so they are not run a second time here.
   build:
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    outputs:
-      run_url: ${{ steps.build.outputs.run_url }}
-    steps:
-      - name: Run build.yml and wait for it
-        id: build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          started=$(date -u -d '-60 seconds' +%Y-%m-%dT%H:%M:%SZ)
-          gh workflow run build.yml --ref "$GITHUB_REF_NAME"
-
-          id=""
-          for _ in $(seq 1 30); do
-            id=$(gh run list --workflow build.yml --event workflow_dispatch --branch "$GITHUB_REF_NAME" \
-              --limit 10 --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
-            [ -n "$id" ] && break
-            sleep 5
-          done
-          [ -n "$id" ] || { echo "The build.yml run did not appear."; exit 1; }
-
-          echo "run_url=https://github.com/$GH_REPO/actions/runs/$id" >> "$GITHUB_OUTPUT"
-          echo "Watching build.yml run $id"
-          gh run watch "$id" --exit-status --interval 20
+    if: ${{ github.ref == 'refs/heads/main' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    secrets: inherit
 
   notify:
-    needs: [check, build]
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -102,11 +35,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          RUN_URL: ${{ needs.build.outputs.run_url }}
-          TOTAL: ${{ needs.check.outputs.total }}
-          PASSED: ${{ needs.check.outputs.passed }}
-          FAILED: ${{ needs.check.outputs.failed }}
-          SKIPPED: ${{ needs.check.outputs.skipped }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TOTAL: ${{ needs.build.outputs.total }}
+          PASSED: ${{ needs.build.outputs.passed }}
+          FAILED: ${{ needs.build.outputs.failed }}
+          SKIPPED: ${{ needs.build.outputs.skipped }}
         run: |
           set -euo pipefail
           [ -n "$WEBHOOK" ] || { echo "The DISCORD_WEBHOOK_URL secret is not set."; exit 1; }

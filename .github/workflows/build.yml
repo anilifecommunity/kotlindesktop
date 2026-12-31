@@ -4,7 +4,23 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore: ['**.md', 'docs/**']   # not applied to tag pushes
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      total:
+        value: ${{ jobs.build-windows.outputs.total }}
+      passed:
+        value: ${{ jobs.build-windows.outputs.passed }}
+      failed:
+        value: ${{ jobs.build-windows.outputs.failed }}
+      skipped:
+        value: ${{ jobs.build-windows.outputs.skipped }}
+
+# A newer push to main replaces the older build. Tags and manual runs are never cancelled.
+concurrency:
+  group: build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   linux:
@@ -12,11 +28,18 @@ jobs:
       contents: read
     uses: ./.github/workflows/linux.yml
   build-windows:
-    needs: linux
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
     runs-on: windows-latest
+    timeout-minutes: 60
     permissions:
-      contents: write   # needed for the release step on tags
+      contents: read
+    outputs:
+      version: ${{ env.VERSION }}
+      channel: ${{ env.CHANNEL }}
+      total: ${{ steps.count.outputs.total }}
+      passed: ${{ steps.count.outputs.passed }}
+      failed: ${{ steps.count.outputs.failed }}
+      skipped: ${{ steps.count.outputs.skipped }}
     defaults:
       run:
         shell: pwsh
@@ -32,6 +55,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
 
       # GitHub tag filters are globs (`v*`), not regex, so the exact tag shape is
       # enforced here. Only v<major>.<minor>.<patch>-(HOTFIX|RELEASE|PRE|TESTING)
@@ -58,7 +82,24 @@ jobs:
           }
 
       - name: Run tests
-        run: .\gradlew test --no-daemon --no-configuration-cache
+        run: .\gradlew test --no-configuration-cache
+
+      - name: Count tests
+        id: count
+        run: |
+          $total = 0; $failed = 0; $skipped = 0
+          $files = Get-ChildItem -Recurse -Filter 'TEST-*.xml' |
+            Where-Object { $_.FullName -match '[\\/]build[\\/]test-results[\\/]' }
+          foreach ($file in $files) {
+            $suite = ([xml](Get-Content -Raw $file.FullName)).testsuite
+            $total += [int]$suite.tests
+            $failed += [int]$suite.failures + [int]$suite.errors
+            $skipped += [int]$suite.skipped
+          }
+          $passed = $total - $failed - $skipped
+          "total=$total", "passed=$passed", "failed=$failed", "skipped=$skipped" |
+            Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "Tests: $passed passed, $failed failed, $skipped skipped, $total total"
 
       # Version comes from the tag (v1.2.3-RELEASE -> 1.2.3-RELEASE), otherwise
       # from app/build.gradle.kts. The suffix is kept; the numeric core is
@@ -101,7 +142,7 @@ jobs:
 
       - name: Build base installers (.msi + .exe)
         run: |
-          .\gradlew :app:packageMsi :app:packageExe "-PappVersion=$env:VERSION" --no-daemon --no-configuration-cache
+          .\gradlew :app:packageMsi :app:packageExe "-PappVersion=$env:VERSION" --no-configuration-cache
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item app/build/readers/*.anilife dist/
           $bin = "app/build/compose/binaries/main"
@@ -110,7 +151,7 @@ jobs:
 
       - name: Build portable .msi (no shortcuts, per-user)
         run: |
-          .\gradlew :app:packageMsi "-PappVersion=$env:VERSION" -Pportable=true --no-daemon --no-configuration-cache
+          .\gradlew :app:packageMsi "-PappVersion=$env:VERSION" -Pportable=true --no-configuration-cache
           $msi = Get-ChildItem "app/build/compose/binaries/main/msi/*.msi" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           Copy-Item $msi "dist/anilife-$($env:VERSION).portable.msi"
 
@@ -118,7 +159,7 @@ jobs:
       # Double-click -> unpacks to a temp folder -> launches AniLife. Nothing is installed.
       - name: Build portable .exe (self-extracting)
         run: |
-          .\gradlew :app:createDistributable "-PappVersion=$env:VERSION" --no-daemon --no-configuration-cache
+          .\gradlew :app:createDistributable "-PappVersion=$env:VERSION" --no-configuration-cache
           $img = "app/build/compose/binaries/main/app/AniLife"
           if (-not (Test-Path "$img/AniLife.exe")) { throw "App image not found at $img" }
 
@@ -164,9 +205,73 @@ jobs:
           }
           Remove-Item $pfx -Force
 
+      - name: List outputs
+        run: Get-ChildItem dist | ForEach-Object { "{0,8:N1} MB  {1}" -f ($_.Length/1MB), $_.Name }
+
+      # archive: false uploads each file as-is (no .zip). The artifact is named after the file,
+      # and each upload step must match exactly one file.
+      - name: Upload base.msi
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/anilife-${{ env.VERSION }}.base.msi
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload base.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/anilife-${{ env.VERSION }}.base.exe
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload portable.msi
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/anilife-${{ env.VERSION }}.portable.msi
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload portable.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/anilife-${{ env.VERSION }}.portable.exe
+          archive: false
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-readers
+          path: dist/*.anilife
+          if-no-files-found: error
+
+  # Needs both platforms, so it runs after them. They build in parallel.
+  publish:
+    needs: [linux, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write   # needed for the release step on tags
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.build-windows.outputs.version }}
+      CHANNEL: ${{ needs.build-windows.outputs.channel }}
+    steps:
       - uses: actions/download-artifact@v8
         with:
           name: linux-appimage
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-readers
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: anilife-*
+          merge-multiple: true
           path: dist
 
       - name: Write update metadata
@@ -212,51 +317,12 @@ jobs:
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $PWD "dist/version.json")
 
-      - name: List outputs
-        run: Get-ChildItem dist | ForEach-Object { "{0,8:N1} MB  {1}" -f ($_.Length/1MB), $_.Name }
-
-      # archive: false uploads each file as-is (no .zip). The artifact is named after the file,
-      # and each upload step must match exactly one file.
-      - name: Upload base.msi
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/anilife-${{ env.VERSION }}.base.msi
-          archive: false
-          if-no-files-found: error
-
-      - name: Upload base.exe
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/anilife-${{ env.VERSION }}.base.exe
-          archive: false
-          if-no-files-found: error
-
-      - name: Upload portable.msi
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/anilife-${{ env.VERSION }}.portable.msi
-          archive: false
-          if-no-files-found: error
-
-      - name: Upload portable.exe
-        uses: actions/upload-artifact@v7
-        with:
-          path: dist/anilife-${{ env.VERSION }}.portable.exe
-          archive: false
-          if-no-files-found: error
-
       - name: Upload update metadata
         uses: actions/upload-artifact@v7
         with:
           path: |
             dist/latest.json
             dist/version.json
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: desktop-readers
-          path: dist/*.anilife
           if-no-files-found: error
 
       # Publish all raw files and metadata to GitHub Releases on version tags.
