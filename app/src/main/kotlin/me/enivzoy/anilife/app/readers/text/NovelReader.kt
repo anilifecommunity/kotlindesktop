@@ -1,4 +1,6 @@
-package me.enivzoy.anilife.app.screens
+package me.enivzoy.anilife.app.readers.text
+
+import me.enivzoy.anilife.app.screens.*
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,7 +63,7 @@ internal fun NovelReader(settings: AppSettings, onBack: () -> Unit) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp).onPreviewKeyEvent {
                 if (it.type == KeyEventType.KeyDown && it.key == Key.Escape) { onBack(); true } else false
             }, verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                MangaHeading(uiText(UiText.NOVELS), "AniLife", onBack)
+                MangaHeading(uiText(if (settings.expLightNovels) UiText.LIGHT_NOVELS else UiText.WEB_NOVELS), "AniLife", onBack)
                 if (!settings.expLightNovels && !settings.expWebNovels) {
                     MangaNote(shelfText("Enable a novel reader in Settings.", "请在设置中启用小说阅读器。"))
                     return@Column

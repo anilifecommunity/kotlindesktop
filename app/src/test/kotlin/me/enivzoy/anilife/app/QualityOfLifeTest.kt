@@ -19,11 +19,11 @@ class QualityOfLifeTest {
             assertEquals("LIQUID_GLASS", initial.themeMode)
             assertEquals(30, initial.autoplayCountdownSeconds)
             assertFalse(initial.mangaAutoCleanup || initial.activityPill || initial.autoSkipFiller)
-            assertFalse(initial.expWebNovels || initial.expLightNovels || initial.normalizeVolume)
+            assertFalse(initial.readersEnabled || initial.normalizeVolume)
             store.update { it.copy(
                 autoplayCountdownSeconds = 3, compactInterface = true, historySuggestions = false,
                 activityPill = true, hiddenShortcuts = "SPOTIFY,BROWSE", recoverSession = false,
-                expLightNovels = true, expWebNovels = true, mangaAutoCleanup = true,
+                expLightNovels = true, expWebNovels = true, expComics = true, mangaAutoCleanup = true,
                 mangaDoublePage = true, mangaCropMargins = true, normalizeVolume = true,
                 autoSkipFiller = true, autoQualityOnSlowConnections = true,
             ) }
@@ -32,7 +32,7 @@ class QualityOfLifeTest {
             assertEquals("SPOTIFY,BROWSE", next.hiddenShortcuts)
             assertTrue(next.compactInterface && next.activityPill && !next.historySuggestions && !next.recoverSession)
             assertTrue(next.mangaDoublePage && next.mangaCropMargins && next.mangaAutoCleanup)
-            assertTrue(next.expWebNovels && next.expLightNovels && next.normalizeVolume)
+            assertTrue(next.expComics && next.expWebNovels && next.expLightNovels && next.normalizeVolume)
             assertTrue(next.autoSkipFiller && next.autoQualityOnSlowConnections)
         } finally { root.deleteRecursively() }
     }

@@ -1,4 +1,6 @@
-package me.enivzoy.anilife.app.data
+package me.enivzoy.anilife.app.readers.text
+
+import me.enivzoy.anilife.app.data.*
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -55,7 +57,9 @@ internal class NovelBook(
             }
             val type = file.extension.lowercase()
             require(settings.expWebNovels && type in setOf("txt", "htm", "html"))
-            val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.bounded(if (type == "txt") 8 * MIB else 2 * MIB) }
+            val size = Files.size(path)
+            require(size in 1L..(if (type == "txt") 8L else 2L) * MIB)
+            val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readExact(size.toInt()) }
             if (type == "txt") plain(bytes, file.nameWithoutExtension)
             else requireNotNull(html(bytes, file.nameWithoutExtension, null))
         }
@@ -93,6 +97,11 @@ internal class NovelBook(
 
         private fun InputStream.bounded(limit: Int) = readNBytes(limit + 1).also { require(it.size in 1..limit) }
 
+        // Local files and ZIP entries declare their size. Avoid a second full-size copy.
+        private fun InputStream.readExact(size: Int) = ByteArray(size).also {
+            require(readNBytes(it, 0, size) == size && read() == -1)
+        }
+
         private fun plain(bytes: ByteArray, title: String): NovelBook {
             val chapters = mutableListOf<NovelChapter>()
             var label = title
@@ -102,7 +111,7 @@ internal class NovelBook(
                 lines = mutableListOf()
                 require(chapters.size <= MAX_CHAPTERS)
             }
-            for (line in paragraphs(bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF"))) {
+            forEachParagraph(bytes.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")) { line ->
                 if (heading.matches(line)) {
                     finish()
                     label = line
@@ -112,16 +121,23 @@ internal class NovelBook(
             return NovelBook(title, chapters)
         }
 
-        private fun paragraphs(text: String): List<String> {
-            val result = mutableListOf<String>()
+        private inline fun forEachParagraph(text: String, accept: (String) -> Unit) {
+            var count = 0
             for (raw in text.lineSequence()) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 val line = raw.trim()
                 if (line.isEmpty()) continue
                 require('\u0000' !in line)
-                result.addAll(line.chunked(1800))
-                require(result.size <= MAX_PARAGRAPHS)
+                if (line.length <= 1800) {
+                    require(++count <= MAX_PARAGRAPHS)
+                    accept(line)
+                } else {
+                    for (start in line.indices step 1800) {
+                        require(++count <= MAX_PARAGRAPHS)
+                        accept(line.substring(start, minOf(start + 1800, line.length)))
+                    }
+                }
             }
-            return result
         }
 
         private fun parse(bytes: ByteArray, xml: Boolean): org.jsoup.nodes.Document {
@@ -158,7 +174,7 @@ internal class NovelBook(
                     if (node is Element && node.isBlock) text.appendLine()
                 }
             })
-            val lines = paragraphs(text.toString())
+            val lines = buildList { forEachParagraph(text.toString()) { add(it) } }
             val content = if (lines.size > 1 && lines.first() == title) lines.drop(1) else lines
             if (content.isEmpty()) return null
             return NovelBook(title, listOf(NovelChapter(title, content)), previous, next)
@@ -172,8 +188,7 @@ internal class NovelBook(
             fun read(path: String, limit: Int): ByteArray {
                 val entry = requireNotNull(zip.getEntry(path))
                 require(!entry.isDirectory && entry.size in 1L..minOf(limit, remaining).toLong())
-                val bytes = zip.getInputStream(entry).use { it.bounded(entry.size.toInt()) }
-                require(bytes.size.toLong() == entry.size)
+                val bytes = zip.getInputStream(entry).use { it.readExact(entry.size.toInt()) }
                 remaining -= bytes.size
                 return bytes
             }
@@ -232,19 +247,6 @@ internal fun publicChapterUri(url: String): URI {
     require('.' in host && host.substringAfterLast('.').any { it in 'a'..'z' } && ':' !in host)
     require(listOf(".localhost", ".local", ".internal", ".home", ".onion").none { host.endsWith(it) })
     return URI.create(uri.toASCIIString().substringBefore('#'))
-}
-
-internal fun isPublicChapterAddress(address: InetAddress): Boolean {
-    if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
-        address.isSiteLocalAddress || address.isMulticastAddress) return false
-    val bytes = address.address.map { it.toInt() and 255 }
-    val (a, b, c) = bytes
-    if (bytes.size == 16) {
-        if (a !in 0x20..0x3f || (a == 0x20 && b == 2)) return false
-        return !(a == 0x20 && b == 1 && (c < 2 || (c == 13 && bytes[3] == 184)))
-    }
-    return a in 1..223 && !(a == 100 && b in 64..127) && !(a == 192 && (b == 0 || b == 88 && c == 99)) &&
-        !(a == 198 && (b == 18 || b == 19 || b == 51 && c == 100)) && !(a == 203 && b == 0 && c == 113)
 }
 
 private val webClient by lazy {

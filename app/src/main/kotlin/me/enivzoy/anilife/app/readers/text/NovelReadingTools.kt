@@ -1,4 +1,6 @@
-package me.enivzoy.anilife.app.screens
+package me.enivzoy.anilife.app.readers.text
+
+import me.enivzoy.anilife.app.screens.*
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*

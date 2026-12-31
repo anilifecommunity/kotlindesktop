@@ -181,6 +181,7 @@ data class AppSettings(
     val mangaShortcutOverrides: String = "",
     val expLightNovels: Boolean = false,
     val expWebNovels: Boolean = false,
+    val expComics: Boolean = false,
     val activityPill: Boolean = false,
     val compactInterface: Boolean = false,
     val hiddenShortcuts: String = "",
@@ -291,13 +292,15 @@ data class AppSettings(
         )
 
     /** Opt-in experimental features. Default-on compatibility toggles are exposed elsewhere. */
+    val readersEnabled: Boolean get() = expComics || expLightNovels || expWebNovels
+
     val experimentalFeaturesEnabled: Boolean
         get() = expAsyncFetching ||
             expPagination ||
             expInfiniteHome ||
             expServerSelectionAvailability ||
             expMenuAmbience ||
-            expManga || expWebNovels || expLightNovels ||
+            expManga || readersEnabled ||
             uiLanguage != UiLanguage.ENGLISH ||
             expSmartDownloads ||
             (expSmartDownloads && expSmartDownloadsFast4K)
@@ -312,6 +315,7 @@ data class AppSettings(
             if (expManga) add("manga")
             if (expLightNovels) add("light-novels")
             if (expWebNovels) add("web-novels")
+            if (expComics) add("local-comics")
             if (uiLanguage != UiLanguage.ENGLISH) add("interface-language")
             if (expSmartDownloads) add("smart-downloads")
             if (expSmartDownloads && expSmartDownloadsFast4K) add("smart-downloads-fast-4k")
@@ -499,6 +503,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             mangaShortcutOverrides = properties.getProperty("mangaShortcutOverrides", ""),
             expLightNovels = properties.getProperty("expLightNovels")?.toBooleanStrictOrNull() ?: false,
             expWebNovels = properties.getProperty("expWebNovels")?.toBooleanStrictOrNull() ?: false,
+            expComics = properties.getProperty("expComics")?.toBooleanStrictOrNull() ?: false,
             activityPill = properties.getProperty("activityPill")?.toBooleanStrictOrNull() ?: false,
             compactInterface = properties.getProperty("compactInterface")?.toBooleanStrictOrNull() ?: false,
             hiddenShortcuts = properties.getProperty("hiddenShortcuts") ?: "",
@@ -714,6 +719,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("mangaShortcutOverrides", settings.mangaShortcutOverrides)
             setProperty("expLightNovels", settings.expLightNovels.toString())
             setProperty("expWebNovels", settings.expWebNovels.toString())
+            setProperty("expComics", settings.expComics.toString())
             setProperty("activityPill", settings.activityPill.toString())
             setProperty("compactInterface", settings.compactInterface.toString())
             setProperty("hiddenShortcuts", settings.hiddenShortcuts)

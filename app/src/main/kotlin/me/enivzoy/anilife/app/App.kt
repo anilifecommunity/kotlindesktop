@@ -606,7 +606,7 @@ private fun AniLifeAppContent(
         playerFullscreen = screen is Screen.Player && settings.fullscreenOnPlayback
         if (screen !is Screen.Player) isPipMode = false
     }
-    val mangaFullscreen = mangaDisplay.fullscreen && (screen is Screen.Manga || screen is Screen.MangaLibrary)
+    val mangaFullscreen = mangaDisplay.fullscreen && (screen is Screen.Manga || screen is Screen.MangaLibrary || screen is Screen.Novels)
     LaunchedEffect(playerFullscreen, mangaFullscreen) { onPlayerFullscreen(playerFullscreen || mangaFullscreen) }
 
     fun navigateTo(next: Screen) {
@@ -1239,7 +1239,7 @@ private fun AniLifeAppContent(
             val jobs by key(queue) { queue.jobs.collectAsState() }
             AppSidebar(
                 current = screen,
-                novelsEnabled = settings.expWebNovels || settings.expLightNovels,
+                novelsEnabled = settings.readersEnabled,
                 hiddenShortcuts = settings.hiddenShortcuts,
                 onNavigate = ::navigateTo,
                 onRandom = ::pickRandom,
@@ -1352,12 +1352,12 @@ private fun AniLifeAppContent(
                         catalog = mediaProviders, settings = settings, onSettingsChange = ::updateSettings,
                         startManga = target is Screen.MangaProviders,
                     )
-                    Screen.Novels -> me.enivzoy.anilife.app.screens.NovelReader(settings, ::goBack)
+                    Screen.Novels -> me.enivzoy.anilife.app.screens.ReaderScreen(settings, ::updateSettings, ::goBack)
                     is Screen.MangaLibrary -> MangaLibraryScreen(
                         settings, ::updateSettings, ::goBack,
                         onProviders = { navigateTo(Screen.MangaProviders) },
                         resumeKey = target.resumeKey,
-                        onOpenNovels = if (settings.expLightNovels || settings.expWebNovels) ({ navigateTo(Screen.Novels) }) else null,
+                        onOpenNovels = if (settings.readersEnabled) ({ navigateTo(Screen.Novels) }) else null,
                         onReading = if (screen === target && !isSillyMode && settings.discordPresenceEnabled) {
                             discordPresence::reportReading
                         } else null,
@@ -1907,7 +1907,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
             onNavigate = ::navigateTo,
             onDismiss = { paletteOpen = false },
             offline = settings.offlineMode, strict = settings.strictFilter,
-            novelsEnabled = settings.expWebNovels || settings.expLightNovels,
+            novelsEnabled = settings.readersEnabled,
             caveMode = isSillyMode,
             mangaEnabled = settings.expManga && !settings.caveIncognito,
         )

@@ -103,6 +103,7 @@ jobs:
         run: |
           .\gradlew :app:packageMsi :app:packageExe "-PappVersion=$env:VERSION" --no-daemon --no-configuration-cache
           New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item app/build/readers/*.anilife dist/
           $bin = "app/build/compose/binaries/main"
           Copy-Item (Get-ChildItem "$bin/msi/*.msi" | Select-Object -First 1) "dist/anilife-$($env:VERSION).base.msi"
           Copy-Item (Get-ChildItem "$bin/exe/*.exe" | Select-Object -First 1) "dist/anilife-$($env:VERSION).base.exe"
@@ -250,6 +251,12 @@ jobs:
           path: |
             dist/latest.json
             dist/version.json
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-readers
+          path: dist/*.anilife
           if-no-files-found: error
 
       # Publish all raw files and metadata to GitHub Releases on version tags.

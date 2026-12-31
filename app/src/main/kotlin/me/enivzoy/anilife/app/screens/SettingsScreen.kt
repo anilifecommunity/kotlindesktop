@@ -607,7 +607,8 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("Test connection", SettingsPage.App, "network latency anilist extindex", UiText.NET_TEST),
     SettingSearchEntry("Proxy", SettingsPage.App, "network socks4 socks5 http proxy rate limit", UiText.PROXY),
     SettingSearchEntry("Menu Ambience", SettingsPage.App, "experimental relaxing music background soundtrack", UiText.APP_AMBIENCE),
-    SettingSearchEntry("Manga", SettingsPage.App, "experimental reader suwayomi extensions web novels light novels webnovels lightnovels", UiText.MANGA),
+    SettingSearchEntry("Manga", SettingsPage.App, "experimental reader suwayomi extensions", UiText.MANGA),
+    SettingSearchEntry("Readers", SettingsPage.App, "experimental plugin import local comics cbz zip epub web novels light novels webnovels lightnovels", UiText.NOVELS),
     SettingSearchEntry("Interface language", SettingsPage.App, "experimental chinese english translation preview", UiText.INTERFACE_LANGUAGE),
     SettingSearchEntry("Default audio", SettingsPage.Player, "playback version audio sub dubbed language track", UiText.SETTING_AUDIO_DEFAULT),
     SettingSearchEntry("Ambient cinema", SettingsPage.Player, "video color letterbox glow", UiText.PLAYER_AMBIENT),
@@ -2584,7 +2585,7 @@ internal fun AppearanceSettings(
             val shortcuts = listOfNotNull(
                 UiText.BROWSE, UiText.SCHEDULE, UiText.LIBRARY,
                 UiText.MANGA_LIBRARY.takeIf { settings.expManga },
-                UiText.NOVELS.takeIf { settings.expLightNovels || settings.expWebNovels },
+                UiText.NOVELS.takeIf { settings.readersEnabled },
                 UiText.DOWNLOADS, UiText.PROVIDERS, UiText.SPOTIFY, UiText.RANDOM_PICK,
             )
             val hidden = settings.hiddenShortcuts.split(',')
@@ -3368,12 +3369,7 @@ private fun AppSettingsPage(
                 onSettingsChange { it.copy(mangaAutoCleanup = on) }
             }
         }
-        ExperimentalRow(uiText(UiText.WEB_NOVELS), uiText(UiText.WEB_HELP), settings.expWebNovels) { on ->
-            onSettingsChange { it.copy(expWebNovels = on) }
-        }
-        ExperimentalRow(uiText(UiText.LIGHT_NOVELS), uiText(UiText.EPUB_HELP), settings.expLightNovels) { on ->
-            onSettingsChange { it.copy(expLightNovels = on) }
-        }
+        ReaderSettings(settings, onSettingsChange)
         ExperimentalRow(
             title = uiText(UiText.APP_AMBIENCE),
             description = uiText(UiText.APP_AMBIENCE_HELP),

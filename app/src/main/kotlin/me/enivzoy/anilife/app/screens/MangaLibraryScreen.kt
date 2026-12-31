@@ -219,7 +219,7 @@ internal fun MangaLibraryScreen(
             Box(Modifier.weight(1f)) { MangaHeading(shelfText("Manga library", "漫画书架"), uiText(UiText.MANGA), onBack) }
             MangaStats(entries.orEmpty().values)
             if (onOpenNovels != null) GlassButton(onOpenNovels, compact = true, leadingIcon = Icons.AutoMirrored.Rounded.Article) {
-                Text(shelfText("Novels", "小说"))
+                Text(shelfText("Readers", "阅读器"))
             }
             if (!settings.offlineMode) GlassButton({ discover = "" }, compact = true, accent = true,
                 leadingIcon = Icons.Rounded.Explore) { Text(shelfText("Discover", "发现")) }
