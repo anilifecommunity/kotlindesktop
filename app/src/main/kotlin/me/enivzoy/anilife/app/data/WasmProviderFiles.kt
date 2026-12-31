@@ -111,6 +111,7 @@ class WasmProviderFileStore(private val directory: Path = providerDirectory()) {
             val temporary = directory.resolve(".${UUID.randomUUID()}.tmp")
             try {
                 Files.copy(wasmSource, temporary)
+                markManualProvider(destination)
                 try {
                     Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE)
                 } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
@@ -145,6 +146,9 @@ class WasmProviderFileStore(private val directory: Path = providerDirectory()) {
         val data = obj["data"]?.jsonPrimitive?.content ?: error("Provider JSON is missing its data field.")
         require(data.length <= MAX_PROVIDER_BASE64_CHARS) { "Provider JSON data must decode to at most 4 MiB." }
         val bytes = runCatching { Base64.getDecoder().decode(data) }.getOrElse { error("Provider JSON data is not valid base64.") }
+        obj["sha256"]?.jsonPrimitive?.contentOrNull?.let {
+            require(it.equals(providerSha256(bytes), ignoreCase = true)) { "Provider JSON checksum mismatch." }
+        }
         require(bytes.size in WASM_HEADER_SIZE..MAX_PROVIDER_MODULE_BYTES) { "The decoded WebAssembly file must be between 8 bytes and 4 MiB." }
         return bytes
     }
@@ -168,6 +172,7 @@ class WasmProviderFileStore(private val directory: Path = providerDirectory()) {
             "That file isn't an imported provider module."
         }
         Files.deleteIfExists(target)
+        forgetManagedProvider(target)
     }
 
     private fun validateHeader(path: Path) {

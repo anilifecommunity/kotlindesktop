@@ -240,6 +240,12 @@ internal class WasmAnimeProviders(
         result
     }
 
+    internal fun validateCandidate(path: Path) = synchronized(COMPONENT_LOCK) {
+        check(ExtensionIndexer.isProviderSystemEnabled) { "ExtIndex access unavailable" }
+        val result = validateImportedUncached(path)
+        require(result.state == ImportedProviderState.Ready) { result.reason ?: "Invalid provider" }
+    }
+
     private fun validateImportedUncached(path: Path): ProviderValidation {
         if (!Files.isRegularFile(path)) return ProviderValidation(ImportedProviderState.Invalid, "The provider file is missing.")
         val size = runCatching { Files.size(path) }.getOrElse {

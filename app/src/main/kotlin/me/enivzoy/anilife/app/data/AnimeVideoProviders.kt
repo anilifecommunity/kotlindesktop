@@ -426,6 +426,7 @@ class AnimeVideoProviders(
             val startedAt = System.nanoTime()
             ActionBreadcrumbs.record("Resolving stream URL for episode: $episode")
             val title = WasmAnimeTitle(anilistId, malId, titles.filter(String::isNotBlank).distinct())
+            ExtensionIndexer.awaitModulesIfEmpty(files)
             val index = try {
                 wasmProviders.providerIndex(adult)
             } catch (cancelled: CancellationException) {

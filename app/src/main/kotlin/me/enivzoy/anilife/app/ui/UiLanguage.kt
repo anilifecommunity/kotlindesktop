@@ -61,7 +61,7 @@ internal enum class UiText(val english: String, val chinese: String) {
     PLAYER_GESTURES("Double-click the sides to seek 10 seconds or the center for fullscreen. With default keys, tap Space to pause or resume. Hold Space or Shift for 2× speed.", "双击两侧快进或快退 10 秒，双击中间全屏。默认按空格键暂停或继续，按住空格或 Shift 键以 2 倍速播放。"),
     PLAYER_SERIES("Remember speed, audio and subtitles per series", "按作品记住倍速、音轨和字幕"),
     PLAYER_SERIES_HELP("Saves manual choices locally, including subtitle delay per server. Skips private playback.", "按作品保存手动选择，包括各服务器的字幕延迟。隐私播放除外。"),
-    NOVELS("Novels", "小说"),
+    NOVELS("Readers", "阅读器"),
     POSTER_OPEN("Open details", "打开详情"),
     POSTER_COPY("Copy title", "复制标题"),
     POSTER_COPY_FAILED("Clipboard unavailable", "无法使用剪贴板"),
@@ -965,6 +965,8 @@ internal enum class UiText(val english: String, val chinese: String) {
     // Providers browser and inspector; INSPECTOR_* keys are also shared with servers.
     PROVIDER_SCREEN_DESCRIPTION("The video providers AniLife plays through.", "AniLife 用于播放视频的提供商。"),
     PROVIDER_DISABLED("Provider system is currently disabled by the developer. No extensions will load.", "开发者目前已禁用提供商系统，不会加载任何扩展。"),
+    PROVIDER_UNREACHABLE("AniLife couldn't reach ExtIndex. Providers are blocked until access can be verified.", "无法连接 ExtIndex。验证访问权限之前无法使用提供商。"),
+    PROVIDER_UNREACHABLE_DETAIL("Check your connection and try again. Your installed providers are still on disk.", "请检查网络连接并重试。已安装的提供商仍保存在磁盘上。"),
     PROVIDER_CHECKING("Checking provider status…", "正在检查提供商状态……"),
     PROVIDER_LOADING_STATUS("Loading provider status…", "正在加载提供商状态……"),
     PROVIDER_LOADING("Loading providers…", "正在加载提供商……"),

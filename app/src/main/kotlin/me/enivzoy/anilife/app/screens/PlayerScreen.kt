@@ -4,10 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -368,6 +365,7 @@ fun PlayerScreen(
                 headers = if (prankActive) emptyMap() else headers,
                 externalAudioUrl = if (prankActive) null else audioUrl,
                 fallbackDurationSeconds = fallbackDurationSeconds,
+                episodeMinutes = durationMinutes.takeIf { !prankActive && detail != null && episode != null },
                 serverSubtitles = if (prankActive) emptyList() else selectedSource?.subtitles.orEmpty(),
                 trackLanguages = if (prankActive) emptyList() else selectedSource?.trackLanguages.orEmpty(),
                 startPositionSeconds = if (prankActive) 0.0 else resumePosition,
@@ -930,7 +928,7 @@ fun PlayerScreen(
         }
     }
     var showStats by remember { mutableStateOf(false) }
-    val allowAutoplay = !sleep.expired && !sleep.stopAfterCurrent &&
+    val allowAutoplay = engine?.error == null && !sleep.expired && !sleep.stopAfterCurrent &&
         canAutoplayEpisode(settings.autoplayNextEpisode, upNextDismissed, prankActive)
     LaunchedEffect(engine, engine?.hasEnded, allowAutoplay, next) {
         if (engine?.hasEnded == true && allowAutoplay) next?.let(requestEpisodeChange)
@@ -1032,7 +1030,8 @@ fun PlayerScreen(
             kotlinx.coroutines.delay(1000)
             if (privacyLatch.isPrivate) return@LaunchedEffect
             val duration = player.durationSeconds
-            if (duration > 0.0 && player.positionSeconds / duration * 100.0 >= settings.aniListSubmitPercent) {
+            if (!player.isLoading && player.error == null && duration > 0.0 &&
+                player.positionSeconds / duration * 100.0 >= settings.aniListSubmitPercent) {
                 aniListSubmitted = true
                 privacyLatch.whenAllowedSuspending {
                     AniListSync.syncCompletedEpisode(anime, watched)
@@ -1308,39 +1307,28 @@ fun PlayerScreen(
             )
         }
 
-        val shownSkip = if (skipOverlayVisible) activeSkip else null
-        if (shownSkip != null) {
-            val skip = shownSkip
-            Box(Modifier.align(Alignment.BottomEnd).padding(end = 36.dp, bottom = 148.dp)) {
-                PlayerSkipAction(
-                    label = if (autoSkipCountdown != null) "${skip.label} ($autoSkipCountdown)" else skip.label,
-                    onClick = {
-                        if (activeSkipKey != null) handledSkipKeys = handledSkipKeys + activeSkipKey
-                        autoSkipCountdown = null
-                        val target = skipTarget(skip, durationSeconds)
-                        engine?.seekTo(target)
-                    },
-                )
-            }
-        }
-
-        if (upNextDue && !prankActive) {
-            val nextNumber = next
-            Box(Modifier.align(Alignment.BottomEnd).padding(end = 36.dp, bottom = 148.dp)) {
-                PlayerUpNextCard(
-                    label = nextNumber?.let { "Episode ${formatEpisodeNumber(it)}" } ?: "Next episode",
-                    countdown = upNextCountdown,
-                    onPlay = { nextNumber?.let(requestEpisodeChange) },
-                    onStay = { upNextDismissed = true },
-                )
-            }
-        }
-
-        AnimatedVisibility(
+        PlayerControlLayers(
             visible = controlsVisible && !isCapturingScreenshot && !prankActive,
-            modifier = Modifier.fillMaxSize(),
-            enter = fadeIn(appTween(180)),
-            exit = fadeOut(appTween(260)),
+            prompts = {
+                if (upNextDue && !prankActive) {
+                    val nextNumber = next
+                    PlayerUpNextCard(
+                        label = nextNumber?.let { "Episode ${formatEpisodeNumber(it)}" } ?: "Next episode",
+                        countdown = upNextCountdown,
+                        onPlay = { nextNumber?.let(requestEpisodeChange) },
+                        onStay = { upNextDismissed = true },
+                    )
+                } else if (skipOverlayVisible) {
+                    PlayerSkipAction(
+                        label = autoSkipCountdown?.let { "${activeSkip.label} ($it)" } ?: activeSkip.label,
+                        onClick = {
+                            if (activeSkipKey != null) handledSkipKeys = handledSkipKeys + activeSkipKey
+                            autoSkipCountdown = null
+                            engine?.seekTo(skipTarget(activeSkip, durationSeconds))
+                        },
+                    )
+                }
+            },
         ) {
         PlayerControlsScaffold(
             skipTimes = skipTimes,
@@ -1661,9 +1649,11 @@ internal fun nextEpisodeDue(position: Double, duration: Double, outro: Window?):
 
 @Composable
 internal fun PlayerSkipAction(label: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(999.dp)
     Row(
-        Modifier.clip(RoundedCornerShape(999.dp))
-            .background(Color.Black.copy(alpha = 0.62f))
+        Modifier.clip(shape)
+            .background(Color.Black.copy(alpha = 0.78f))
+            .border(1.dp, Color.White.copy(alpha = 0.22f), shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

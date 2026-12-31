@@ -9,6 +9,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import xyz.orbitary.perigee.activity.ActivityType
+import xyz.orbitary.perigee.protocol.ActivityPayload
 
 class DiscordPresenceTest {
     @Test
@@ -27,7 +28,8 @@ class DiscordPresenceTest {
         val next = book.copy(page = 5).activity(start)
         assertEquals(start, assertNotNull(next.timestamps()).start())
         assertEquals("Chapter 10.5 · Page 5/24", next.state())
-        val payload = xyz.orbitary.perigee.protocol.ActivityPayload.toMap(next)
+        val payload = ActivityPayload.toMap(next)
+        assertNull(payload["status_display_type"])
         assertEquals("Reading manga · Series", payload["details"])
         assertEquals("Chapter 10.5 · Page 5/24", payload["state"])
     }
@@ -76,6 +78,24 @@ class DiscordPresenceTest {
         assertEquals("Ep: 3/12", episodeLabel(3.0, 12))
         assertEquals("Ep: 10.5/12", episodeLabel(10.5, 12))
         assertEquals("Ep: 3", episodeLabel(3.0, null))
+    }
+
+    @Test
+    fun memberListUsesAnimeTitleWhileProfileKeepsAniLifeAndEpisodeDetails() {
+        for (paused in listOf(false, true)) {
+            val payload = ActivityPayload.toMap(buildActivity(playing(paused = paused, episodeTitle = "The News")))
+            assertEquals(2, payload["status_display_type"])
+            assertEquals("My Series", payload["details"])
+            assertEquals("AniLife", payload["name"])
+            assertEquals("Ep: 3/12 - The News", payload["state"])
+            assertEquals(2, (payload["buttons"] as List<*>).size)
+        }
+    }
+
+    @Test
+    fun idleUsesDefaultMemberListStatus() {
+        val payload = ActivityPayload.toMap(buildDiscordPresenceActivity(null, Instant.EPOCH))
+        assertNull(payload["status_display_type"])
     }
 
     @Test

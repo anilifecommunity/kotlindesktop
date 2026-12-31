@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import xyz.orbitary.perigee.activity.Activity
 import xyz.orbitary.perigee.activity.ActivityType
+import xyz.orbitary.perigee.activity.StatusDisplayType
 import xyz.orbitary.perigee.activity.Timestamps
 import java.time.Instant
 import java.util.concurrent.TimeoutException
@@ -203,11 +204,11 @@ internal fun buildActivity(p: Presence): Activity {
     val state = p.episodeTitle?.trim()?.takeIf(String::isNotBlank)
         ?.let { "$label - $it" } ?: label
 
-    // Pause state stays in `state`; the card is still a normal "Watching AniLife" presence.
-    // The large image is the vertical AniList cover for the anime currently playing.
+    // Use the title in member lists while keeping "Watching AniLife" on the profile.
     val builder = Activity.builder()
         .name("AniLife")
         .type(ActivityType.WATCHING)
+        .statusDisplay(StatusDisplayType.DETAILS)
         .details(p.title.trim().ifBlank { "Anime" }.discordText())
         .state(state.discordText())
 
