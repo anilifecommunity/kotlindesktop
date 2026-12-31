@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -38,6 +39,7 @@ import me.enivzoy.anilife.app.ui.AniLifeIcon
 import me.enivzoy.anilife.app.ui.AniLifeTheme
 import me.enivzoy.anilife.app.ui.GlassHost
 import me.enivzoy.anilife.app.ui.GlassShowcase
+import me.enivzoy.anilife.app.ui.LinuxWebLinkHandler
 import me.enivzoy.anilife.app.ui.ProvideHighRefresh
 import me.enivzoy.anilife.app.ui.FrameProbe
 import me.enivzoy.anilife.app.ui.ErrorPanel
@@ -434,6 +436,7 @@ fun main() {
                         LinuxAppImageSmoke { exitApplication() }
                     } else if (target is StartupTarget.Home) androidx.compose.runtime.CompositionLocalProvider(
                         LocalWindowInactive provides inactive,
+                        LocalUriHandler provides (if (linuxHost()) LinuxWebLinkHandler else LocalUriHandler.current),
                     ) { AniLifeApp(settingsStore = settingsStore, stores = target.stores, onPlayerFullscreen = { fullscreen ->
                     val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("windows")
                     if (isWindows) {
