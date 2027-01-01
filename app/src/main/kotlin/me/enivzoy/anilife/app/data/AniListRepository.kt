@@ -106,6 +106,8 @@ class AniListRepository internal constructor(
 
     fun setPreferEnglishTitles(preferEnglish: Boolean) = setTitleLanguage(if (preferEnglish) "english" else "romaji")
 
+    internal fun refreshCatalog() = client.refreshCatalog()
+
     fun cachedHome(): Home? = homeCache
 
     internal fun cachedHomeFor(disco: Boolean, strict: Boolean): Home? = synchronized(homeModeLock) {

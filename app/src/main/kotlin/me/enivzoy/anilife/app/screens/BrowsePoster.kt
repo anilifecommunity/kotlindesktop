@@ -64,6 +64,8 @@ import me.enivzoy.anilife.app.ui.UiText
 import me.enivzoy.anilife.app.ui.cardMeta
 import me.enivzoy.anilife.app.ui.genreText
 import me.enivzoy.anilife.app.ui.parseAnimeColor
+import me.enivzoy.anilife.app.ui.coverAnchor
+import me.enivzoy.anilife.app.ui.LocalCoverPreviews
 import me.enivzoy.anilife.app.ui.posterContext
 import me.enivzoy.anilife.app.ui.rememberAppEnterAlpha
 import me.enivzoy.anilife.app.ui.theme.LocalAppearance
@@ -84,7 +86,7 @@ internal fun BrowsePoster(
     val hovered by interaction.collectIsHoveredAsState()
     var focused by remember(anime.id) { mutableStateOf(false) }
     var preview by remember(anime.id, hovered, compact) { mutableStateOf(false) }
-    if (hovered && !compact) {
+    if (hovered && !compact && LocalCoverPreviews.current == null) {
         // Don't build glass layers for posters the pointer only passes over.
         LaunchedEffect(anime.id) {
             delay(280)
@@ -274,7 +276,7 @@ private fun BrowseListRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box {
-                RemoteImage(anime.cover, null, Modifier.size(72.dp, 108.dp).clip(RoundedCornerShape(6.dp)))
+                RemoteImage(anime.cover, null, Modifier.size(72.dp, 108.dp).coverAnchor(anime, onOpen, menuAt == null).clip(RoundedCornerShape(6.dp)))
                 if (anime.isAdult) AdultTag(Modifier.padding(4.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -306,7 +308,7 @@ private fun BrowseListRow(
         }
         if (fraction != null) PosterProgress(fraction, Modifier.align(Alignment.BottomCenter))
         menuAt?.let { anchor ->
-            Box(Modifier.offset { anchor }) { PosterActions(anime.title, onOpen, null) { menuAt = null } }
+            Box(Modifier.offset { anchor }) { PosterActions(anime, onOpen, null) { menuAt = null } }
         }
     }
 }

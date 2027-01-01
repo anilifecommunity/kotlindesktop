@@ -1296,6 +1296,13 @@ private fun AniLifeAppContent(
                 contentKey = { target -> target.animatedContentKey() },
                 label = "screen",
             ) { target ->
+                me.enivzoy.anilife.app.ui.CoverHost(
+                    repository, settings, continueStore, if (isSillyMode) caveLibrary else null,
+                    enabled = target == screen && !paletteOpen && !showIntro,
+                    onWatch = { quickPlay(it, target) },
+                    onRead = { navigateTo(Screen.Manga(it)) },
+                    onEnableManga = { updateSettings { it.copy(expManga = true) } },
+                ) {
                 Box(Modifier.fillMaxSize()) {
                 when (target) {
                     Screen.Home -> holder.SaveableStateProvider("home") { HomeScreen(
@@ -1866,6 +1873,7 @@ alternatives = me.enivzoy.anilife.app.data.prioritizeServers(target.alternatives
                 }
             }
         }
+    }
     }
     }
         if (settings.activityPill && !mangaFullscreen && !showIntro && !isSillyMode && screen !is Screen.Player && screen !is Screen.Watch) {

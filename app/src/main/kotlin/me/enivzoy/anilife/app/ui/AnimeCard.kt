@@ -24,6 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
@@ -127,6 +131,7 @@ internal fun AnimePosterTile(
     Column(
         modifier = modifier
             .then(if (width != null) Modifier.width(width) else Modifier)
+            .coverAnchor(anime, onClick, menuAt == null)
             // The cover clips its own contents. Clipping the whole tile cuts off its halo.
             .then(if (hoverTint == null) Modifier.clip(RoundedCornerShape(10.dp)) else Modifier)
             .posterContext { menuAt = it }
@@ -182,7 +187,7 @@ internal fun AnimePosterTile(
             }
             menuAt?.let { anchor ->
                 Box(Modifier.offset { anchor }) {
-                    PosterActions(anime.title, onClick, onEditEntry) { menuAt = null }
+                    PosterActions(anime, onClick, onEditEntry) { menuAt = null }
                 }
             }
         }
@@ -234,19 +239,40 @@ private fun PosterTitle(title: String, showTooltip: Boolean) {
 }
 
 @Composable
-internal fun PosterActions(title: String, onOpen: () -> Unit, onEdit: (() -> Unit)?, dismiss: () -> Unit) {
+internal fun PosterActions(anime: AnimeCard, onOpen: () -> Unit, onEdit: (() -> Unit)?, dismiss: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     var copyFailed by remember { mutableStateOf(false) }
+    val commands = LocalCoverCommands.current
+    fun run(action: CoverAction) {
+        dismiss()
+        commands?.perform(action, anime)
+    }
     AppDropdownMenu(expanded = true, onDismissRequest = dismiss) {
-        if (onEdit != null) PosterAction(UiText.DETAIL_EDIT, Icons.Rounded.Edit) { dismiss(); onEdit() }
+        if (commands != null) {
+            if (anime.status != "NOT_YET_RELEASED" && anime.status != "CANCELLED") {
+                PosterAction(UiText.COVER_WATCH, Icons.Rounded.PlayArrow) { run(CoverAction.Watch) }
+            }
+            if (!commands.cave && !commands.settings.caveIncognito && !anime.isAdult) {
+                PosterAction(UiText.COVER_READ, Icons.AutoMirrored.Rounded.MenuBook) { run(CoverAction.Read) }
+            }
+        }
+        if (onEdit != null) {
+            PosterAction(UiText.DETAIL_EDIT, Icons.Rounded.Edit) { dismiss(); onEdit() }
+        } else if (commands != null) {
+            if (commands.listed(anime)) PosterAction(UiText.DETAIL_EDIT, Icons.Rounded.Edit) { run(CoverAction.Edit) }
+            else PosterAction(UiText.COVER_ADD, Icons.Rounded.Add) { run(CoverAction.Add) }
+        }
         PosterAction(UiText.POSTER_OPEN, Icons.Rounded.Info) { dismiss(); onOpen() }
         PosterAction(UiText.POSTER_COPY, Icons.Rounded.ContentCopy) {
             try {
-                clipboard.setText(AnnotatedString(title))
+                clipboard.setText(AnnotatedString(anime.title))
                 dismiss()
             } catch (_: IllegalStateException) {
                 copyFailed = true
             }
+        }
+        if (commands != null && !commands.settings.offlineMode) {
+            PosterAction(UiText.COVER_REFRESH, Icons.Rounded.Refresh) { run(CoverAction.Refresh) }
         }
         if (copyFailed) Text(uiText(UiText.POSTER_COPY_FAILED), Modifier.padding(12.dp), fontSize = 12.sp, color = AniLifeColors.Destructive)
     }
