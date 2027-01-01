@@ -127,7 +127,7 @@ fun HomeScreen(
         mutableStateOf<LoadState<Home>>(if (cached != null) LoadState.Ready(cached) else LoadState.Loading)
     }
 
-    LaunchedEffect(repository, attempt, settings.strictFilter, caveMode) {
+    LaunchedEffect(repository, attempt, settings.strictFilter, caveMode, me.enivzoy.anilife.app.ui.LocalCoverRefresh.current) {
         repository.setContentFilter(disco = caveMode, strict = settings.strictFilter)
         if (attempt == 0) {
             repository.loadCachedHome()?.let { state = LoadState.Ready(it) }
@@ -352,6 +352,7 @@ private fun HomeContent(
                 item(key = "featured") {
                     Hero(
                         items = heroItems,
+                        loadedDetail = heroDetail,
                         loading = false,
                         onOpen = onOpen,
                         synopsis = heroDetail?.description?.replace(remember { Regex("<[^>]*>") }, "")?.trim(),

@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import me.enivzoy.anilife.app.ui.CoverArtwork
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -131,7 +132,7 @@ fun ScheduleScreen(
             now = Instant.now().epochSecond
         }
     }
-    LaunchedEffect(repository, windowAnchor, zone, attempt) {
+    LaunchedEffect(repository, windowAnchor, zone, attempt, me.enivzoy.anilife.app.ui.LocalCoverRefresh.current) {
         state = LoadState.Loading
         val (from, until) = scheduleRangeBounds(windowAnchor, zone)
         state = loadState { repository.schedule(from, until) }
@@ -543,8 +544,9 @@ private fun ScheduleEpisodeCard(entry: AiringEntry, modifier: Modifier, onClick:
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (wide) 18.dp else 12.dp),
         ) {
-            RemoteImage(anime.cover, null, Modifier.width(if (wide) 74.dp else 60.dp).fillMaxHeight()
-                .clip(RoundedCornerShape(11.dp)), placeholderColor = tint)
+            CoverArtwork(anime, onClick, Modifier.width(if (wide) 74.dp else 60.dp).fillMaxHeight()) {
+                RemoteImage(anime.cover, null, Modifier.fillMaxSize().clip(RoundedCornerShape(11.dp)), placeholderColor = tint)
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(uiText(UiText.PLAYER_EPISODE, entry.episode) + anime.episodes?.let { " / $it" }.orEmpty(),
                     color = AniLifeColors.Primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -691,12 +693,10 @@ private fun FromLibraryCard(entries: List<AiringEntry>, zone: ZoneId, onOpen: (L
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        RemoteImage(
-                            url = entry.anime.cover,
-                            contentDescription = entry.anime.title,
-                            modifier = Modifier.width(34.dp).height(48.dp).clip(RoundedCornerShape(8.dp)),
-                            placeholderColor = AniLifeColors.CardHover,
-                        )
+                        CoverArtwork(entry.anime, { onOpen(entry.anime.id) }, Modifier.width(34.dp).height(48.dp)) {
+                            RemoteImage(entry.anime.cover, entry.anime.title, Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                                placeholderColor = AniLifeColors.CardHover)
+                        }
                         Column(Modifier.weight(1f)) {
                             Text(
                                 entry.anime.title,

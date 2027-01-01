@@ -164,6 +164,7 @@ data class AppSettings(
     val themeMode: String = "DEFAULT",
     val backgroundMode: BackgroundMode = BackgroundMode.AURORA,
     val performanceMode: Boolean = false,
+    val coverPreviews: Boolean = true,
     val offlineMode: Boolean = false,
     val streamingDownloadMiB: Int = 0,
     val playerControlLayout: String = "classic",
@@ -485,6 +486,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             themeMode = properties.getProperty("themeMode", "DEFAULT"),
             backgroundMode = BackgroundMode.parse(properties.getProperty("backgroundMode")),
             performanceMode = properties.getProperty("performanceMode")?.toBooleanStrictOrNull() ?: defaultPerformanceMode(),
+            coverPreviews = properties.getProperty("coverPreviews")?.toBooleanStrictOrNull() ?: true,
             streamingDownloadMiB = properties.getProperty("streamingDownloadMiB")?.toIntOrNull()?.takeIf { it in streamingDownloadOptions } ?: 0,
             offlineMode = properties.getProperty("offlineMode")?.toBooleanStrictOrNull() ?: false,
             playerControlLayout = properties.getProperty("playerControlLayout") ?: "classic",
@@ -702,6 +704,7 @@ class AppSettingsStore(private val file: File = settingsFile(), private val toda
             setProperty("themeMode", settings.themeMode)
             setProperty("backgroundMode", settings.backgroundMode.name)
             setProperty("performanceMode", settings.performanceMode.toString())
+            setProperty("coverPreviews", settings.coverPreviews.toString())
             setProperty("streamingDownloadMiB", settings.streamingDownloadMiB.toString())
             setProperty("offlineMode", settings.offlineMode.toString())
             setProperty("playerControlLayout", settings.playerControlLayout)

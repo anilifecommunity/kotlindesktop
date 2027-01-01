@@ -201,7 +201,7 @@ internal fun BrowseContent(
     val scope = rememberCoroutineScope()
 
     var firstVisit by remember { mutableStateOf(true) }
-    LaunchedEffect(query, criteria, reload) {
+    LaunchedEffect(query, criteria, reload, me.enivzoy.anilife.app.ui.LocalCoverRefresh.current) {
         val cached = firstVisit && cursor?.next(query, criteria) != null && state is LoadState.Ready
         firstVisit = false
         if (cached) return@LaunchedEffect

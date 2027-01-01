@@ -76,6 +76,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import me.enivzoy.anilife.app.ui.CoverArtwork
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -753,12 +754,11 @@ private fun DownloadSeriesHeader(
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RemoteImage(
-            url = series.cover,
-            contentDescription = series.title,
-            modifier = Modifier.size(width = 54.dp, height = 72.dp).clip(RoundedCornerShape(8.dp)),
-            placeholderColor = parseAnimeColor(series.color),
-        )
+        CoverArtwork(series.animeId?.takeIf { it > 0 }?.let { me.enivzoy.anilife.core.model.AnimeCard(it, series.title, cover = series.cover) },
+            onOpen, Modifier.size(54.dp, 72.dp)) {
+            RemoteImage(series.cover, series.title, Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                placeholderColor = parseAnimeColor(series.color))
+        }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(series.title, color = DownloadText, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -827,12 +827,11 @@ private fun DownloadsHomeCard(
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RemoteImage(
-            url = item.cover,
-            contentDescription = item.title,
-            modifier = Modifier.size(width = 60.dp, height = 90.dp).clip(RoundedCornerShape(8.dp)),
-            placeholderColor = parseAnimeColor(item.color),
-        )
+        CoverArtwork(item.localEpisode?.anime ?: item.job?.anime,
+            onOpenDetail, Modifier.size(60.dp, 90.dp)) {
+            RemoteImage(item.cover, item.title, Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                placeholderColor = parseAnimeColor(item.color))
+        }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
@@ -1950,12 +1949,9 @@ private fun DownloadAnimeCard(
                 .clip(RoundedCornerShape(8.dp))
                 .background(parseAnimeColor(anime.color)),
         ) {
-            RemoteImage(
-                url = anime.cover,
-                contentDescription = anime.title,
-                modifier = Modifier.fillMaxSize(),
-                placeholderColor = parseAnimeColor(anime.color),
-            )
+            CoverArtwork(anime, onClick, Modifier.fillMaxSize()) {
+                RemoteImage(anime.cover, anime.title, Modifier.fillMaxSize(), placeholderColor = parseAnimeColor(anime.color))
+            }
             Text(
                 text = totalEpisodes?.let { "$downloadedCount / $it" } ?: "$downloadedCount",
                 color = AniLifeColors.Foreground,

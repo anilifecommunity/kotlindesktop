@@ -601,6 +601,7 @@ private val settingSearchEntries = listOf(
     SettingSearchEntry("Session recovery", SettingsPage.Data, "crash restore resume", UiText.SESSION_RESTORE),
     SettingSearchEntry("Recently viewed", SettingsPage.Data, "clear recent anime history privacy browsing", UiText.RECENT_ANIME),
     SettingSearchEntry("Export diagnostics", SettingsPage.Diagnostics, "report runtime memory", UiText.DIAG_EXPORT),
+    SettingSearchEntry("Anime hover previews", SettingsPage.Appearance, "cover poster hover trailer preview banner", UiText.COVER_PREVIEWS),
     SettingSearchEntry("Performance mode", SettingsPage.Appearance, "performance hardware low power", UiText.PERFORMANCE_MODE),
     SettingSearchEntry("Wallpaper", SettingsPage.Appearance, "image background blur dim artwork adaptive", UiText.APPEARANCE_IMAGE),
     SettingSearchEntry("DNS provider", SettingsPage.App, "network cloudflare google quad9 dns over https privacy", UiText.DNS_PROVIDER),
@@ -2612,6 +2613,9 @@ internal fun AppearanceSettings(
     }
 
     SettingsSection(uiText(UiText.APPEARANCE_MOTION)) {
+        SettingsRow(uiText(UiText.COVER_PREVIEWS), uiText(UiText.COVER_HELP)) {
+            SettingsSwitch(settings.coverPreviews) { enabled -> onSettingsChange { it.copy(coverPreviews = enabled) } }
+        }
         SettingsRow(uiText(UiText.PERFORMANCE_MODE), uiText(UiText.PERFORMANCE_HELP)) {
             SettingsSwitch(settings.performanceMode) { enabled -> onSettingsChange { it.copy(performanceMode = enabled) } }
         }

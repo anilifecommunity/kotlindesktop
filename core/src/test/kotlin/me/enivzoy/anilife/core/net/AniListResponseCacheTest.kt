@@ -69,6 +69,17 @@ class AniListResponseCacheTest {
     }
 
     @Test
+    fun manualRefreshRevalidatesEvenFreshEntriesThenReusesTheNewResponse() = runBlocking {
+        val client = client(MemoryCache { now })
+        client.search("frieren")
+        now += 100
+        client.refreshCatalog()
+        client.search("frieren")
+        client.search("frieren")
+        assertEquals(2, requests)
+    }
+
+    @Test
     fun uncachedRequestsSkipBothCacheReadsAndWrites() = runBlocking {
         val client = client(object : ResponseCache {
             override fun get(key: String): CachedResponse? = error("unexpected read")

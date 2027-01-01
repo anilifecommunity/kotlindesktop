@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import me.enivzoy.anilife.app.ui.CoverArtwork
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -1040,12 +1041,14 @@ private fun WatchingCard(item: WatchingItem, onClick: () -> Unit) {
             .hoverScale()
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
     ) {
-        AsyncImage(
-            model = item.cover,
-            contentDescription = item.title,
-            modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(14.dp)).background(AniLifeColors.SurfaceVariant),
-            contentScale = ContentScale.Crop,
-        )
+        CoverArtwork(item.anime, onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
+            AsyncImage(
+                model = item.cover,
+                contentDescription = item.title,
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(AniLifeColors.SurfaceVariant),
+                contentScale = ContentScale.Crop,
+            )
+        }
         Spacer(Modifier.height(7.dp))
         Text(
             item.title,
@@ -1085,12 +1088,14 @@ private fun ActivityRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AsyncImage(
-            model = item.anime.cover,
-            contentDescription = item.anime.title,
-            modifier = Modifier.width(52.dp).height(72.dp).clip(RoundedCornerShape(8.dp)).background(AniLifeColors.SurfaceVariant),
-            contentScale = ContentScale.Crop,
-        )
+        CoverArtwork(item.anime, { onOpenAnime(item.anime) }, Modifier.width(52.dp).height(72.dp)) {
+            AsyncImage(
+                model = item.anime.cover,
+                contentDescription = item.anime.title,
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(AniLifeColors.SurfaceVariant),
+                contentScale = ContentScale.Crop,
+            )
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(item.anime.title, color = AniLifeColors.Foreground, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(profileActivityLabel(item.status, item.progress, LocalUiLanguage.current), color = AniLifeColors.MutedForeground, fontSize = 13.sp, maxLines = 1)

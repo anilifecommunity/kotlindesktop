@@ -1,6 +1,12 @@
 package me.enivzoy.anilife.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.graphicsLayer
+import me.enivzoy.anilife.app.player.VideoCanvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -52,6 +58,10 @@ fun ContinueCard(
         (entry.progress.position / entry.progress.duration).coerceIn(0.0, 1.0) else 0.0
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var menuAt by remember(anime.id) { mutableStateOf<IntOffset?>(null) }
+    val expanded = delayedCoverHover(anime.id, hovered && menuAt == null && LocalCoverPreviews.current != null)
+    val frames = if (expanded) rememberTrailerVideo(rememberCoverDetail(anime)) else null
+    val zoom by rememberAppFloat(if (expanded) 1.045f else 1f, useSpring = false, durationMillis = 200)
     val tint = remember(anime.color) { parseAnimeColor(anime.color) }
 
     Column(
@@ -62,10 +72,18 @@ fun ContinueCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
+                .graphicsLayer { scaleX = zoom; scaleY = zoom }
+                .posterContext { menuAt = it }
                 .clip(RoundedCornerShape(8.dp))
                 .background(tint),
         ) {
-            RemoteImage(
+            menuAt?.let { at ->
+                Box(Modifier.offset { at }) {
+                    PosterActions(anime, { onDetails(anime.id) }, null) { menuAt = null }
+                }
+            }
+            if (frames != null) VideoCanvas(frames, Modifier.fillMaxSize())
+            else RemoteImage(
                 url = anime.banner ?: anime.cover,
                 contentDescription = anime.title,
                 modifier = Modifier.fillMaxSize(),
@@ -78,7 +96,7 @@ fun ContinueCard(
                     .pointerHoverIcon(PointerIcon.Hand),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                if (frames == null) Icon(
                     Icons.Rounded.PlayArrow,
                     contentDescription = "Resume",
                     tint = Color.White,

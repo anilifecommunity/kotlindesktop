@@ -211,7 +211,7 @@ internal fun DetailScreen(
         }
     }
 
-    LaunchedEffect(id, attempt) {
+    LaunchedEffect(id, attempt, me.enivzoy.anilife.app.ui.LocalCoverRefresh.current) {
         state = LoadState.Loading
         val result = loadState { repository.detail(id) }
         state = result

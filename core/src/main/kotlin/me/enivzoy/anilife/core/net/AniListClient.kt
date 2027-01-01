@@ -638,6 +638,14 @@ class AniListClient(
             .orEmpty()
     }
 
+    // A manual refresh should revalidate subsequent requests, while retaining
+    // the last good response for the existing network failure fallback.
+    @Volatile private var refreshSinceMillis = 0L
+
+    fun refreshCatalog() {
+        refreshSinceMillis = clock()
+    }
+
     private suspend fun execute(
         query: String,
         variables: JsonObject = buildJsonObject { },
@@ -649,7 +657,7 @@ class AniListClient(
         if (cache == null || maxAgeSeconds <= 0) return@withContext fetch(query, variables)
         val key = cacheKey(query, cacheVariables)
         val cached = cache.get(key)
-        if (cached != null && cached.savedAtMillis >= freshSinceMillis &&
+        if (cached != null && cached.savedAtMillis >= maxOf(freshSinceMillis, refreshSinceMillis) &&
             clock() - cached.savedAtMillis in 0L..(maxAgeSeconds * 1_000L)
         ) {
             return@withContext cached.data
